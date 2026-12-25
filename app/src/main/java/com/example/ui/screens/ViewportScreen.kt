@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Polyline
@@ -51,6 +52,7 @@ fun ViewportScreen(
   onToggleAutoRotate: () -> Unit,
   onToggleGrid: () -> Unit,
   onClearStageTexture: () -> Unit,
+  onOpenSource: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val sceneItems =
@@ -176,6 +178,16 @@ fun ViewportScreen(
                   onClick = onClearStageTexture,
                   leadingIcon = { Icon(Icons.Default.LayersClear, contentDescription = null, modifier = Modifier.size(16.dp)) },
                   label = { Text("Tex: ${uiState.stageTexture.name}") },
+                )
+              }
+            }
+            if (uiState.activeTextItem != null) {
+              item {
+                FilterChip(
+                  selected = false,
+                  onClick = onOpenSource,
+                  leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Source") },
                 )
               }
             }

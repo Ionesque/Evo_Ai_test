@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,15 +26,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewInAr
@@ -41,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -93,13 +101,35 @@ fun LibraryScreen(
   onInspectPod: (MountedPodInfo) -> Unit,
   onDismissPodDetail: () -> Unit,
   onBrowsePodEntries: (MountedPodInfo) -> Unit,
+  onClearPodFilter: () -> Unit,
+  onToggleSelectionMode: () -> Unit,
+  onToggleAssetSelection: (EvoAssetItem) -> Unit,
+  onSelectAllVisible: (List<EvoAssetItem>) -> Unit,
+  onSelectAllInPod: (MountedPodInfo) -> Unit,
+  onClearSelection: () -> Unit,
+  onExtractToZip: () -> Unit,
+  onExtractToFolder: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var showAccessHelp by remember { mutableStateOf(false) }
 
   val filteredItems =
-    remember(uiState.catalog, uiState.selectedCategory, uiState.searchQuery) {
+    remember(
+      uiState.catalog,
+      uiState.selectedCategory,
+      uiState.searchQuery,
+      uiState.activePodFilter,
+    ) {
+      val podFilter = uiState.activePodFilter
       uiState.catalog.filter { item ->
+        val matchesPod =
+          podFilter == null ||
+            (item.type != EvoAssetType.ARCHIVE_POD &&
+              (item.id.startsWith("${podFilter.id}:") ||
+                item.relativePath.startsWith("${podFilter.sourceLabel}/", ignoreCase = true) ||
+                (podFilter.id.startsWith("demo_pod:") &&
+                  item.relativePath.startsWith("${podFilter.archive.name}/", ignoreCase = true))))
+
         val matchesCategory =
           when (uiState.selectedCategory) {
             AssetFilterCategory.ALL -> true
@@ -120,7 +150,7 @@ fun LibraryScreen(
           q.isEmpty() ||
             item.name.contains(q, ignoreCase = true) ||
             item.relativePath.contains(q, ignoreCase = true)
-        matchesCategory && matchesQuery
+        matchesPod && matchesCategory && matchesQuery
       }
     }
 
@@ -140,7 +170,7 @@ fun LibraryScreen(
     }
 
     item {
-      AnimatedVisibility(visible = uiState.isLoading) {
+      AnimatedVisibility(visible = uiState.isLoading || uiState.isExtracting) {
         LinearProgressIndicator(
           modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
           color = TrailAmber,
@@ -149,26 +179,70 @@ fun LibraryScreen(
     }
 
     item {
-      OutlinedTextField(
-        value = uiState.searchQuery,
-        onValueChange = onSearchChange,
-        placeholder = { Text("Filter SMF, LVL, RAW, ACT, TGA, WAV, POD...") },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search assets") },
-        trailingIcon = {
-          if (uiState.searchQuery.isNotEmpty()) {
-            IconButton(onClick = { onSearchChange("") }) {
-              Icon(Icons.Default.Clear, contentDescription = "Clear search")
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        OutlinedTextField(
+          value = uiState.searchQuery,
+          onValueChange = onSearchChange,
+          placeholder = { Text("Filter SMF, LVL, RAW, WAV, POD...") },
+          leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search assets") },
+          trailingIcon = {
+            if (uiState.searchQuery.isNotEmpty()) {
+              IconButton(onClick = { onSearchChange("") }) {
+                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+              }
             }
-          }
-        },
-        singleLine = true,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().testTag("asset_search_input"),
-      )
+          },
+          singleLine = true,
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.weight(1f).testTag("asset_search_input"),
+        )
+        FilterChip(
+          selected = uiState.isSelectionMode,
+          onClick = onToggleSelectionMode,
+          leadingIcon = {
+            Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+          },
+          label = { Text(if (uiState.isSelectionMode) "Done" else "Select") },
+          modifier = Modifier.testTag("toggle_select_mode_chip"),
+        )
+      }
+    }
+
+    item {
+      AnimatedVisibility(visible = uiState.isSelectionMode) {
+        ExtractionActionBar(
+          selectedCount = uiState.selectedAssetIds.size,
+          isExtracting = uiState.isExtracting,
+          onSelectVisible = { onSelectAllVisible(filteredItems) },
+          onClearSelection = onClearSelection,
+          onExtractToFolder = onExtractToFolder,
+          onExtractToZip = onExtractToZip,
+        )
+      }
     }
 
     item {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        uiState.activePodFilter?.let { pod ->
+          item {
+            FilterChip(
+              selected = true,
+              onClick = onClearPodFilter,
+              leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
+              trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Clear POD filter", modifier = Modifier.size(16.dp)) },
+              label = { Text("POD: ${pod.archive.name}") },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = CanyonRust.copy(alpha = 0.25f),
+                  selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+          }
+        }
         items(AssetFilterCategory.entries) { category ->
           val selected = category == uiState.selectedCategory
           FilterChip(
@@ -196,10 +270,15 @@ fun LibraryScreen(
           )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(uiState.mountedPods, key = { it.id }) { pod ->
+              val isActivePod = uiState.activePodFilter?.id == pod.id
               Surface(
                 shape = MaterialTheme.shapes.small,
-                color = CanyonRust.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, CanyonRust.copy(alpha = 0.45f)),
+                color = if (isActivePod) CanyonRust.copy(alpha = 0.24f) else CanyonRust.copy(alpha = 0.14f),
+                border =
+                  BorderStroke(
+                    width = if (isActivePod) 1.5.dp else 1.dp,
+                    color = if (isActivePod) TrailAmber else CanyonRust.copy(alpha = 0.45f),
+                  ),
                 modifier =
                   Modifier.clip(MaterialTheme.shapes.small)
                     .clickable { onInspectPod(pod) }
@@ -233,7 +312,24 @@ fun LibraryScreen(
       }
     } else {
       items(filteredItems, key = { it.id }) { item ->
-        AssetRowCard(item = item, onClick = { onOpenAsset(item) })
+        val isSelected = item.id in uiState.selectedAssetIds
+        AssetRowCard(
+          item = item,
+          selectionMode = uiState.isSelectionMode,
+          isSelected = isSelected,
+          onClick = {
+            if (uiState.isSelectionMode && item.type != EvoAssetType.ARCHIVE_POD) {
+              onToggleAssetSelection(item)
+            } else {
+              onOpenAsset(item)
+            }
+          },
+          onLongClick = {
+            if (item.type != EvoAssetType.ARCHIVE_POD) {
+              onToggleAssetSelection(item)
+            }
+          },
+        )
       }
     }
   }
@@ -244,6 +340,7 @@ fun LibraryScreen(
       pod = podDetail,
       onDismiss = onDismissPodDetail,
       onBrowseEntries = { onBrowsePodEntries(podDetail) },
+      onSelectAllForExtract = { onSelectAllInPod(podDetail) },
     )
   }
 
@@ -263,56 +360,74 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun AccessGuideDialog(
-  onDismiss: () -> Unit,
-  onOpenFolder: () -> Unit,
-  onImportFiles: () -> Unit,
+private fun ExtractionActionBar(
+  selectedCount: Int,
+  isExtracting: Boolean,
+  onSelectVisible: () -> Unit,
+  onClearSelection: () -> Unit,
+  onExtractToFolder: () -> Unit,
+  onExtractToZip: () -> Unit,
 ) {
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    icon = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = TrailAmber) },
-    title = { Text("How to Give Access to .POD Files") },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Card(
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    border = BorderStroke(1.dp, TrailAmber.copy(alpha = 0.5f)),
+  ) {
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
         Text(
-          text = "1. Grant Folder Access (Recommended):",
+          text = "$selectedCount file(s) staged for extraction",
           style = MaterialTheme.typography.titleMedium,
           color = TrailAmber,
         )
-        Text(
-          text = "Copy your 4x4 Evolution Demo folder to Android Downloads or internal storage, tap 'Game Folder', and press 'Use this folder' -> 'Allow'. Android grants direct access to all .POD files inside.",
-          style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-          text = "2. If an Uploader Says 'File Type Not Supported':",
-          style = MaterialTheme.typography.titleMedium,
-          color = SageTeal,
-        )
-        Text(
-          text = "Some browsers/uploaders reject raw .pod extensions. Compress your .pod files into a .zip archive, transfer the .zip to Android Downloads, and tap 'POD / ZIP' to mount the .pod archives inside automatically.",
-          style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-          text = "3. Open From Files App:",
-          style = MaterialTheme.typography.titleMedium,
-          color = TelemetryBlue,
-        )
-        Text(
-          text = "You can also share or open any .zip or .pod file from the Android Files app directly into Evo4x4 Loader.",
-          style = MaterialTheme.typography.bodyMedium,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          TextButton(onClick = onSelectVisible, enabled = !isExtracting) {
+            Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Visible")
+          }
+          TextButton(onClick = onClearSelection, enabled = !isExtracting) {
+            Text("Clear")
+          }
+        }
       }
-    },
-    confirmButton = {
-      Button(onClick = onOpenFolder) { Text("Select Game Folder") }
-    },
-    dismissButton = {
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = onImportFiles) { Text("Pick POD/ZIP") }
-        TextButton(onClick = onDismiss) { Text("Close") }
+
+      Text(
+        text = "Files keep their <POD_Name>/<Path> subfolder so multiple versions never overwrite each other.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Button(
+          onClick = onExtractToFolder,
+          enabled = selectedCount > 0 && !isExtracting,
+          colors = ButtonDefaults.buttonColors(containerColor = TrailAmber),
+          modifier = Modifier.weight(1f).testTag("extract_to_folder_button"),
+        ) {
+          Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Extract to Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        OutlinedButton(
+          onClick = onExtractToZip,
+          enabled = selectedCount > 0 && !isExtracting,
+          modifier = Modifier.weight(1f).testTag("extract_to_zip_button"),
+        ) {
+          Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Export .ZIP", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
       }
-    },
-  )
+    }
+  }
 }
 
 @Composable
@@ -320,6 +435,7 @@ private fun PodArchiveDetailDialog(
   pod: MountedPodInfo,
   onDismiss: () -> Unit,
   onBrowseEntries: () -> Unit,
+  onSelectAllForExtract: () -> Unit,
 ) {
   val archive = pod.archive
   AlertDialog(
@@ -362,12 +478,70 @@ private fun PodArchiveDetailDialog(
     },
     confirmButton = {
       Button(onClick = onBrowseEntries, modifier = Modifier.testTag("browse_pod_entries_button")) {
-        Text("Browse Entries")
+        Text("Filter Entries")
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text("Close")
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onSelectAllForExtract, modifier = Modifier.testTag("select_pod_extract_button")) {
+          Text("Stage All")
+        }
+        TextButton(onClick = onDismiss) {
+          Text("Close")
+        }
+      }
+    },
+  )
+}
+
+@Composable
+private fun AccessGuideDialog(
+  onDismiss: () -> Unit,
+  onOpenFolder: () -> Unit,
+  onImportFiles: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = TrailAmber) },
+    title = { Text("How to Give Access to .POD Files") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "1. Grant Folder Access (Recommended):",
+          style = MaterialTheme.typography.titleMedium,
+          color = TrailAmber,
+        )
+        Text(
+          text = "Copy your 4x4 Evolution Demo folder to Android Downloads or internal storage, tap 'Game Folder', and press 'Use this folder' -> 'Allow'. Android grants direct access to all .POD files inside.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+          text = "2. Multi-POD Version Comparison:",
+          style = MaterialTheme.typography.titleMedium,
+          color = SageTeal,
+        )
+        Text(
+          text = "Tap 'POD / ZIP' to load multiple .POD files from different game builds into one workspace, then tap 'Select' (or long-press any file) to extract selected entries into folders or a .ZIP.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+          text = "3. Open From Files App:",
+          style = MaterialTheme.typography.titleMedium,
+          color = TelemetryBlue,
+        )
+        Text(
+          text = "You can also share or open any .zip or .pod file from the Android Files app directly into Evo4x4 Loader.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      }
+    },
+    confirmButton = {
+      Button(onClick = onOpenFolder) { Text("Select Game Folder") }
+    },
+    dismissButton = {
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onImportFiles) { Text("Pick POD/ZIP") }
+        TextButton(onClick = onDismiss) { Text("Close") }
       }
     },
   )
@@ -434,7 +608,7 @@ private fun HeroBannerCard(
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Plain-text SMF models, LVL tracks, uncompressed RAW/ACT/TGA textures, WAV/PCM audio & POD1-POD5 archives.",
+            text = "Plain-text SMF models, LVL tracks, uncompressed RAW/ACT/TGA textures, WAV/PCM audio & POD1-POD5 extraction.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -493,28 +667,51 @@ private fun HeroBannerCard(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AssetRowCard(item: EvoAssetItem, onClick: () -> Unit) {
+private fun AssetRowCard(
+  item: EvoAssetItem,
+  selectionMode: Boolean,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+) {
   val (icon, accentColor) = assetVisuals(item.type)
   Surface(
     shape = MaterialTheme.shapes.medium,
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClick = onClick).testTag("asset_card_${item.name}"),
+    color = if (isSelected) TrailAmber.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainer,
+    border =
+      BorderStroke(
+        width = if (isSelected) 1.5.dp else 1.dp,
+        color = if (isSelected) TrailAmber else MaterialTheme.colorScheme.outlineVariant,
+      ),
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(MaterialTheme.shapes.medium)
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        .testTag("asset_card_${item.name}"),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = accentColor.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-        modifier = Modifier.size(44.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(icon, contentDescription = item.type.label, tint = accentColor, modifier = Modifier.size(22.dp))
+      if (selectionMode && item.type != EvoAssetType.ARCHIVE_POD) {
+        Checkbox(
+          checked = isSelected,
+          onCheckedChange = { onClick() },
+          modifier = Modifier.testTag("checkbox_${item.name}"),
+        )
+      } else {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = accentColor.copy(alpha = 0.14f),
+          border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+          modifier = Modifier.size(44.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = item.type.label, tint = accentColor, modifier = Modifier.size(22.dp))
+          }
         }
       }
 

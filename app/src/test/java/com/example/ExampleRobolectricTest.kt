@@ -77,4 +77,77 @@ class ExampleRobolectricTest {
     val text = repo.readAssetText(smfEntry!!.source)
     assertTrue(text.contains("version 2"))
   }
+
+  @Test
+  fun `extract selected entries from multiple PODs into distinct version folders in ZIP`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    fun buildPodBytes(payloadText: String): ByteArray {
+      val payload = payloadText.toByteArray(Charsets.US_ASCII)
+      val strTable = "models\\truck.smf\u0000".toByteArray(Charsets.US_ASCII)
+      val dataStart = 96 + 20 + strTable.size
+      val buf = ByteBuffer.allocate(dataStart + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+      buf.put("POD2".toByteArray(Charsets.US_ASCII))
+      buf.putInt(0)
+      buf.put("Version Diff POD".toByteArray(Charsets.US_ASCII).copyOf(80))
+      buf.putInt(1)
+      buf.putInt(0)
+      buf.putInt(0)
+      buf.putInt(payload.size)
+      buf.putInt(dataStart)
+      buf.putInt(0)
+      buf.putInt(0)
+      buf.put(strTable)
+      buf.put(payload)
+      return buf.array()
+    }
+
+    val zipInBytes = ByteArrayOutputStream()
+    ZipOutputStream(zipInBytes).use { zos ->
+      zos.putNextEntry(ZipEntry("build5/startup.pod"))
+      zos.write(buildPodBytes("version 1 // build 5\nnumVerts 0\n"))
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("retail/startup.pod"))
+      zos.write(buildPodBytes("version 2 // retail\nnumVerts 0\n"))
+      zos.closeEntry()
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(
+      inputStream = ByteArrayInputStream(zipInBytes.toByteArray()),
+      zipName = "versions.zip",
+      cacheKey = "diffzip",
+      outItems = items,
+      outPods = pods,
+    )
+
+    assertEquals(2, pods.size)
+    val selectedTrucks = items.filter { it.name == "truck.smf" }
+    assertEquals(2, selectedTrucks.size)
+
+    val outZipBytes = ByteArrayOutputStream()
+    val result = repo.writeItemsToZipStream(selectedTrucks, outZipBytes)
+    assertEquals(2, result.extractedCount)
+    assertTrue(result.failedNames.isEmpty())
+
+    val extractedContents = mutableMapOf<String, String>()
+    java.util.zip.ZipInputStream(ByteArrayInputStream(outZipBytes.toByteArray())).use { zis ->
+      var entry = zis.nextEntry
+      while (entry != null) {
+        extractedContents[entry.name] = zis.readBytes().toString(Charsets.US_ASCII)
+        zis.closeEntry()
+        entry = zis.nextEntry
+      }
+    }
+
+    assertEquals(2, extractedContents.size)
+    assertTrue(
+      extractedContents.keys.any { it.contains("build5/startup.pod/models/truck.smf") } &&
+        extractedContents.keys.any { it.contains("retail/startup.pod/models/truck.smf") }
+    )
+    assertTrue(extractedContents.values.any { it.contains("build 5") })
+    assertTrue(extractedContents.values.any { it.contains("retail") })
+  }
 }

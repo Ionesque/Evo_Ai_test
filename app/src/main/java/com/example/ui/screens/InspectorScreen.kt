@@ -21,11 +21,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +51,7 @@ import com.example.ui.theme.TrailAmber
 fun InspectorScreen(
   uiState: EvoStudioUiState,
   onSelectTextAsset: (EvoAssetItem) -> Unit,
+  onExportActiveFile: (EvoAssetItem) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val textAssets =
@@ -123,22 +126,35 @@ fun InspectorScreen(
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Column(modifier = Modifier.padding(12.dp)) {
+          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                text = uiState.activeTextItem?.name ?: "Plain-Text Source",
-                style = MaterialTheme.typography.titleMedium,
-                color = TrailAmber,
-              )
-              Text(
-                text = "${lines.size} lines shown",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = uiState.activeTextItem?.name ?: "Plain-Text Source",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = TrailAmber,
+                )
+                Text(
+                  text = "${lines.size} lines shown • ${uiState.activeTextItem?.relativePath ?: ""}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              uiState.activeTextItem?.let { activeItem ->
+                OutlinedButton(
+                  onClick = { onExportActiveFile(activeItem) },
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("export_source_file_button"),
+                ) {
+                  Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Export", style = MaterialTheme.typography.labelMedium)
+                }
+              }
             }
           }
         }

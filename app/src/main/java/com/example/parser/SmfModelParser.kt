@@ -11,7 +11,9 @@ import kotlin.math.sqrt
 
 /**
  * Parses 4x4 Evolution plain-text 3D models (.SMF - Simple Model Format),
- * TRI plain-text geometry blocks, and standard Wavefront .OBJ fallbacks.
+ * including Build 5 Demo / Nocturne / MTM2 plain-text SMF dialects
+ * (per-face UVs, unlabeled vertex/face counts, indexed lines "0: ...", quads,
+ * 1-based face indices, separate UV/normal lists), and Wavefront .OBJ fallbacks.
  */
 object SmfModelParser {
 
@@ -29,10 +31,11 @@ object SmfModelParser {
 
     val isObj =
       fileName.endsWith(".obj", ignoreCase = true) ||
-        cleanedLines.any { it.startsWith("v ") || it.startsWith("vn ") || it.startsWith("f ") }
+        (cleanedLines.any { it.startsWith("v ") || it.startsWith("vn ") || it.startsWith("f ") } &&
+          !containsSmfKeywords(cleanedLines))
 
     val parsed =
-      if (isObj && !containsSmfKeywords(cleanedLines)) {
+      if (isObj) {
         parseObj(fileName, cleanedLines)
       } else {
         parseSmf(fileName, cleanedLines)
@@ -45,11 +48,17 @@ object SmfModelParser {
     return lines.any { line ->
       val lower = line.lowercase()
       lower.startsWith("numverts") ||
+        lower.startsWith("numvertices") ||
         lower.startsWith("verts") ||
         lower.startsWith("vertexcount") ||
+        lower.startsWith("vertexlist") ||
         lower.startsWith("numfaces") ||
+        lower.startsWith("numtris") ||
+        lower.startsWith("numpolys") ||
         lower.startsWith("tris") ||
         lower.startsWith("faces") ||
+        lower.startsWith("polys") ||
+        lower.startsWith("trilist") ||
         lower.startsWith("smf") ||
         lower.startsWith("part ") ||
         lower.startsWith("submodel")
@@ -64,37 +73,75 @@ object SmfModelParser {
     var currentTexture: String? = null
     var expectedVerts = -1
     var expectedFaces = -1
+    var expectedTextures = -1
+    var expectedNormals = -1
+    var expectedUvs = -1
 
     var mode = ParseMode.HEADER
     var currentVerts = mutableListOf<EvoVertex>()
     var currentFaces = mutableListOf<EvoFace>()
+    val separateNormals = mutableListOf<Vec3>()
+    val separateUvs = mutableListOf<Pair<Float, Float>>()
     val summaryNotes = mutableListOf<String>()
 
     fun flushSubMeshIfReady() {
       if (currentVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
+        val mergedVerts = mergeSeparateAttributes(currentVerts, separateNormals, separateUvs)
+        val normalizedFaces = normalizeFaceIndexBase(currentFaces, mergedVerts.size)
         subMeshes +=
           EvoSubMesh(
             name = currentPartName,
             textureName = currentTexture ?: textureRefs.firstOrNull(),
-            vertices = currentVerts.toList(),
-            faces = currentFaces.toList(),
+            vertices = mergedVerts,
+            faces = normalizedFaces,
           )
         currentVerts = mutableListOf()
         currentFaces = mutableListOf()
+        separateNormals.clear()
+        separateUvs.clear()
       }
     }
 
-    for (line in lines) {
+    for (lineIdx in lines.indices) {
+      val line = lines[lineIdx]
       val tokens = splitTokens(line)
       if (tokens.isEmpty()) continue
       val key = tokens[0].lowercase().trimEnd(':', '=')
+      val nextLineTokens = lines.getOrNull(lineIdx + 1)?.let { splitTokens(it) }.orEmpty()
 
-      // Check section/header switches first
       when (key) {
         "smf",
         "version",
+        "smfversion",
         "frames",
-        "numframes" -> {
+        "numframes",
+        "framecount",
+        "lod" -> {
+          summaryNotes += line
+          // Handle inline "numFrames 1" or "version 2"
+          continue
+        }
+        "frame" -> {
+          // If frame > 0 appears after frame 0 already produced geometry, stop overwriting frame 0
+          val frameNum = tokens.getOrNull(1)?.toIntOrNull() ?: 0
+          if (frameNum > 0 && currentVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
+            flushSubMeshIfReady()
+            break
+          }
+          continue
+        }
+        "center",
+        "pivot",
+        "origin",
+        "offset",
+        "bounds",
+        "bbox",
+        "boundingbox",
+        "radius",
+        "sphere",
+        "scale",
+        "shadow",
+        "flags" -> {
           summaryNotes += line
           continue
         }
@@ -103,31 +150,43 @@ object SmfModelParser {
         "texturename",
         "diffuse",
         "bitmap",
-        "raw" -> {
-          val tex = tokens.drop(1).joinToString(" ").trim('"', '\'')
-          if (tex.isNotEmpty() && !tex.equals("none", ignoreCase = true)) {
-            currentTexture = tex
-            if (tex !in textureRefs) textureRefs += tex
+        "raw",
+        "material" -> {
+          val texFromExt = extractTextureFilename(tokens.drop(1))
+          val texFallback =
+            if (key != "diffuse" && key != "material") {
+              tokens.drop(1).firstOrNull { tok -> tok.toFloatOrNull() == null }
+            } else {
+              null
+            }
+          val cleanTex = (texFromExt ?: texFallback).orEmpty().trim('"', '\'')
+          if (cleanTex.isNotEmpty() && !cleanTex.equals("none", ignoreCase = true)) {
+            currentTexture = cleanTex
+            if (cleanTex !in textureRefs) textureRefs += cleanTex
           }
           continue
         }
         "textures",
         "texturecount",
-        "numtextures" -> {
-          val count = tokens.getOrNull(1)?.toIntOrNull()
-          if (count != null) {
-            mode = ParseMode.TEXTURES
-            summaryNotes += "Texture slots: $count"
-          }
+        "numtextures",
+        "texcount",
+        "texturelist",
+        "materials",
+        "nummaterials" -> {
+          expectedTextures = tokens.getOrNull(1)?.toIntOrNull() ?: -1
+          mode = ParseMode.TEXTURES
+          if (expectedTextures > 0) summaryNotes += "Textures: $expectedTextures"
           continue
         }
         "part",
         "submodel",
         "group",
         "mesh",
-        "object" -> {
+        "object",
+        "submesh" -> {
           flushSubMeshIfReady()
-          currentPartName = tokens.drop(1).joinToString(" ").trim('"', '\'').ifEmpty { "Part ${subMeshes.size + 1}" }
+          currentPartName =
+            tokens.drop(1).joinToString(" ").trim('"', '\'').ifEmpty { "Part ${subMeshes.size + 1}" }
           mode = ParseMode.HEADER
           continue
         }
@@ -135,7 +194,11 @@ object SmfModelParser {
         "verts",
         "vertices",
         "vertexcount",
-        "numvertices" -> {
+        "numvertices",
+        "numpoints",
+        "points",
+        "vertexlist",
+        "vertlist" -> {
           if (currentFaces.isNotEmpty() && currentVerts.isNotEmpty()) {
             flushSubMeshIfReady()
           }
@@ -143,84 +206,167 @@ object SmfModelParser {
           mode = ParseMode.VERTICES
           continue
         }
+        "numnormals",
+        "normals",
+        "normallist" -> {
+          expectedNormals = tokens.getOrNull(1)?.toIntOrNull() ?: -1
+          mode = ParseMode.NORMALS
+          continue
+        }
+        "numuvs",
+        "uvs",
+        "texcoords",
+        "uvlist" -> {
+          expectedUvs = tokens.getOrNull(1)?.toIntOrNull() ?: -1
+          mode = ParseMode.UVS
+          continue
+        }
         "numfaces",
         "tris",
         "faces",
         "facecount",
         "numtris",
-        "triangles" -> {
+        "triangles",
+        "numpolys",
+        "polys",
+        "polycount",
+        "polygons",
+        "trilist",
+        "facelist",
+        "polylist" -> {
           expectedFaces = tokens.getOrNull(1)?.toIntOrNull() ?: -1
           mode = ParseMode.FACES
           continue
         }
       }
 
-      // If in TEXTURES block and line looks like a filename
-      if (mode == ParseMode.TEXTURES) {
-        val maybeTex = line.trim('"', '\'')
-        if (maybeTex.contains('.')) {
-          if (currentTexture == null) currentTexture = maybeTex
-          if (maybeTex !in textureRefs) textureRefs += maybeTex
-          continue
-        }
-      }
-
-      // Handle explicit prefixed lines like "v x y z ..." or "f i0 i1 i2"
+      // Explicit prefixed lines like "v x y z ..." or "vn ..." or "vt ..." or "f ..."
       if (key == "v" || key == "vert" || key == "vertex") {
         parseVertexTokens(tokens.drop(1))?.let { currentVerts += it }
         continue
       }
-      if (key == "f" || key == "tri" || key == "face") {
-        parseFaceTokens(tokens.drop(1), currentVerts.size)?.let { currentFaces += it }
+      if (key == "vn" || key == "normal") {
+        val nums = tokens.drop(1).mapNotNull { it.toFloatOrNull() }
+        if (nums.size >= 3) separateNormals += Vec3(nums[0], nums[1], nums[2])
+        continue
+      }
+      if (key == "vt" || key == "uv" || key == "texcoord") {
+        val nums = tokens.drop(1).mapNotNull { it.toFloatOrNull() }
+        if (nums.size >= 2) separateUvs += nums[0] to nums[1]
+        continue
+      }
+      if (key == "f" || key == "tri" || key == "face" || key == "poly") {
+        parseFaceInto(tokens.drop(1), currentVerts, currentFaces)
         continue
       }
 
-      // Positional parsing inside VERTICES or FACES blocks
+      // Check for bare single-integer count headers via 1-line lookahead
+      val singleInt = if (tokens.size == 1) tokens[0].toIntOrNull() else null
+      if (singleInt != null && singleInt > 0) {
+        val lookaheadKind = classifyLookahead(nextLineTokens, currentVerts.isNotEmpty())
+        when (lookaheadKind) {
+          LookaheadKind.TEXTURE -> {
+            expectedTextures = singleInt
+            mode = ParseMode.TEXTURES
+            continue
+          }
+          LookaheadKind.VERTEX -> {
+            if (currentFaces.isNotEmpty() && currentVerts.isNotEmpty()) {
+              flushSubMeshIfReady()
+            }
+            expectedVerts = singleInt
+            mode = ParseMode.VERTICES
+            continue
+          }
+          LookaheadKind.FACE -> {
+            expectedFaces = singleInt
+            mode = ParseMode.FACES
+            continue
+          }
+          LookaheadKind.NONE -> Unit
+        }
+      }
+
       when (mode) {
+        ParseMode.TEXTURES -> {
+          val texToken = extractTextureFilename(tokens)
+          if (texToken != null) {
+            if (currentTexture == null) currentTexture = texToken
+            if (texToken !in textureRefs) textureRefs += texToken
+            if (expectedTextures > 0 && textureRefs.size >= expectedTextures) {
+              mode = ParseMode.HEADER
+            }
+            continue
+          }
+        }
         ParseMode.VERTICES -> {
-          val v = parseVertexTokens(tokens)
+          val v = parseVertexTokens(stripOptionalIndexPrefix(tokens))
           if (v != null) {
             currentVerts += v
             if (expectedVerts > 0 && currentVerts.size >= expectedVerts) {
               mode = ParseMode.HEADER
             }
-          } else {
-            // Could be a face count line without label
-            val intTokens = tokens.mapNotNull { it.toIntOrNull() }
-            if (intTokens.size == 1 && currentVerts.isNotEmpty()) {
-              expectedFaces = intTokens[0]
-              mode = ParseMode.FACES
+            continue
+          }
+        }
+        ParseMode.NORMALS -> {
+          val nums = stripOptionalIndexPrefix(tokens).mapNotNull { it.toFloatOrNull() }
+          if (nums.size >= 3) {
+            separateNormals += Vec3(nums[0], nums[1], nums[2])
+            if (expectedNormals > 0 && separateNormals.size >= expectedNormals) {
+              mode = ParseMode.HEADER
             }
+            continue
+          }
+        }
+        ParseMode.UVS -> {
+          val nums = stripOptionalIndexPrefix(tokens).mapNotNull { it.toFloatOrNull() }
+          if (nums.size >= 2) {
+            separateUvs += nums[0] to nums[1]
+            if (expectedUvs > 0 && separateUvs.size >= expectedUvs) {
+              mode = ParseMode.HEADER
+            }
+            continue
           }
         }
         ParseMode.FACES -> {
-          val f = parseFaceTokens(tokens, currentVerts.size)
-          if (f != null) {
-            currentFaces += f
+          if (parseFaceInto(stripOptionalIndexPrefix(tokens), currentVerts, currentFaces)) {
             if (expectedFaces > 0 && currentFaces.size >= expectedFaces) {
               mode = ParseMode.HEADER
             }
+            continue
           }
         }
-        ParseMode.HEADER,
-        ParseMode.TEXTURES -> {
-          // Heuristic: 5..8 floats in a row -> vertex; 3..4 ints -> face
-          val floats = tokens.mapNotNull { it.toFloatOrNull() }
-          val ints = tokens.mapNotNull { it.toIntOrNull() }
-          if (floats.size >= 5 && tokens.size == floats.size) {
-            parseVertexTokens(tokens)?.let {
-              mode = ParseMode.VERTICES
-              currentVerts += it
-            }
-          } else if (ints.size in 3..4 && tokens.size == ints.size && currentVerts.isNotEmpty()) {
-            parseFaceTokens(tokens, currentVerts.size)?.let {
-              mode = ParseMode.FACES
-              currentFaces += it
-            }
-          } else if (line.contains('.') && (line.endsWith(".raw", true) || line.endsWith(".tga", true) || line.endsWith(".bmp", true))) {
-            val tex = line.trim('"', '\'')
-            if (currentTexture == null) currentTexture = tex
-            if (tex !in textureRefs) textureRefs += tex
+        ParseMode.HEADER -> Unit
+      }
+
+      // Heuristic fallback when in HEADER or section transitioned implicitly
+      val stripped = stripOptionalIndexPrefix(tokens)
+      val texCandidate = extractTextureFilename(tokens)
+      val floats = stripped.mapNotNull { it.toFloatOrNull() }
+      val ints = stripped.mapNotNull { it.substringBefore('/').toIntOrNull() }
+
+      when {
+        texCandidate != null -> {
+          if (currentTexture == null) currentTexture = texCandidate
+          if (texCandidate !in textureRefs) textureRefs += texCandidate
+        }
+        currentVerts.isNotEmpty() && looksLikePerFaceUvLine(stripped) -> {
+          if (parseFaceInto(stripped, currentVerts, currentFaces)) {
+            mode = ParseMode.FACES
+          }
+        }
+        floats.size >= 3 &&
+          stripped.size == floats.size &&
+          (stripped.any { it.contains('.') } || floats.size >= 5) -> {
+          parseVertexTokens(stripped)?.let {
+            mode = ParseMode.VERTICES
+            currentVerts += it
+          }
+        }
+        ints.size >= 3 && currentVerts.isNotEmpty() -> {
+          if (parseFaceInto(stripped, currentVerts, currentFaces)) {
+            mode = ParseMode.FACES
           }
         }
       }
@@ -229,8 +375,20 @@ object SmfModelParser {
     flushSubMeshIfReady()
 
     val formatLabel =
-      if (subMeshes.isNotEmpty()) "TRI Plain-Text SMF (${subMeshes.size} mesh${if (subMeshes.size > 1) "es" else ""})"
-      else "Unrecognized Mesh Layout"
+      when {
+        subMeshes.isNotEmpty() ->
+          "TRI Plain-Text SMF (${subMeshes.size} mesh${if (subMeshes.size > 1) "es" else ""})"
+        currentVerts.isNotEmpty() ->
+          "Partial SMF (${currentVerts.size} vertices, ${currentFaces.size} faces)"
+        else -> "Unrecognized Mesh Layout"
+      }
+
+    val finalSummary =
+      if (subMeshes.isEmpty() && currentVerts.isNotEmpty()) {
+        "Parsed ${currentVerts.size} vertices, ${currentFaces.size} faces — inspect Source tab"
+      } else {
+        summaryNotes.joinToString(" • ").ifEmpty { "Plain-text SMF geometry" }
+      }
 
     return EvoModel3D(
       name = fileName,
@@ -239,8 +397,110 @@ object SmfModelParser {
       textureRefs = textureRefs,
       minBounds = Vec3(0f, 0f, 0f),
       maxBounds = Vec3(0f, 0f, 0f),
-      rawSummary = summaryNotes.joinToString(" • ").ifEmpty { "Plain-text SMF geometry" },
+      rawSummary = finalSummary,
     )
+  }
+
+  private fun parseFaceInto(
+    tokens: List<String>,
+    verts: MutableList<EvoVertex>,
+    faces: MutableList<EvoFace>,
+  ): Boolean {
+    if (tokens.size < 3) return false
+    val vertCount = verts.size
+    if (vertCount <= 0) return false
+
+    // Case A: Face line contains per-face UVs (common in TRI Build 5 / MTM2 / Nocturne SMF):
+    // e.g. "i0 i1 i2 u0 v0 u1 v1 u2 v2" (9 nums)
+    // or   "texIdx i0 i1 i2 u0 v0 u1 v1 u2 v2" (10 nums)
+    // or   "3 i0 i1 i2 u0 v0 u1 v1 u2 v2 [texIdx]" (10-11 nums)
+    val floats = tokens.mapNotNull { it.toFloatOrNull() }
+    val ints = tokens.mapNotNull { it.substringBefore('/').toIntOrNull() }
+
+    if (floats.size >= 9 && tokens.size == floats.size) {
+      val (i0, i1, i2, uvStart, texIdx) =
+        when {
+          // Leading polygon count "3 i0 i1 i2 u0 v0 u1 v1 u2 v2 [texIdx]"
+          tokens[0].toIntOrNull() == 3 &&
+            floats.size >= 10 &&
+            tokens[1].toIntOrNull() != null &&
+            tokens[2].toIntOrNull() != null &&
+            tokens[3].toIntOrNull() != null ->
+            FaceSpec(
+              tokens[1].toInt(),
+              tokens[2].toInt(),
+              tokens[3].toInt(),
+              4,
+              tokens.getOrNull(10)?.toIntOrNull() ?: 0,
+            )
+          // Trailing UVs: first 3 tokens are integer vertex indices, next 6 are float UVs
+          tokens[0].toIntOrNull() != null &&
+            tokens[1].toIntOrNull() != null &&
+            tokens[2].toIntOrNull() != null &&
+            tokens.slice(3..8).any { it.contains('.') } ->
+            FaceSpec(
+              tokens[0].toInt(),
+              tokens[1].toInt(),
+              tokens[2].toInt(),
+              3,
+              tokens.getOrNull(9)?.toIntOrNull() ?: 0,
+            )
+          // Leading texture index: "texIdx i0 i1 i2 u0 v0 u1 v1 u2 v2"
+          tokens.size >= 10 &&
+            tokens[0].toIntOrNull() != null &&
+            tokens[1].toIntOrNull() != null &&
+            tokens[2].toIntOrNull() != null &&
+            tokens[3].toIntOrNull() != null ->
+            FaceSpec(
+              tokens[1].toInt(),
+              tokens[2].toInt(),
+              tokens[3].toInt(),
+              4,
+              tokens[0].toInt(),
+            )
+          else -> return false
+        }
+
+      if (i0 in 0 until vertCount && i1 in 0 until vertCount && i2 in 0 until vertCount && uvStart + 5 < floats.size) {
+        val baseIdx = verts.size
+        val v0 = verts[i0].copy(u = floats[uvStart], v = floats[uvStart + 1])
+        val v1 = verts[i1].copy(u = floats[uvStart + 2], v = floats[uvStart + 3])
+        val v2 = verts[i2].copy(u = floats[uvStart + 4], v = floats[uvStart + 5])
+        verts += v0
+        verts += v1
+        verts += v2
+        faces += EvoFace(baseIdx, baseIdx + 1, baseIdx + 2, texIdx)
+        return true
+      }
+    }
+
+    if (ints.size < 3) return false
+
+    // Case B: Quad with explicit count "4 i0 i1 i2 i3"
+    if (ints.size >= 5 && ints[0] == 4 && ints.slice(1..4).all { it in 0 until vertCount }) {
+      val texIdx = ints.getOrElse(5) { 0 }
+      faces += EvoFace(ints[1], ints[2], ints[3], texIdx)
+      faces += EvoFace(ints[1], ints[3], ints[4], texIdx)
+      return true
+    }
+
+    // Case C: Triangle with explicit count "3 i0 i1 i2 [texIdx]"
+    if (ints.size >= 4 && ints[0] == 3 && ints.slice(1..3).all { it in 0 until vertCount }) {
+      val texIdx = ints.getOrElse(4) { 0 }
+      faces += EvoFace(ints[1], ints[2], ints[3], texIdx)
+      return true
+    }
+
+    // Case D: Standard "i0 i1 i2 [texIdx]" (allow up to vertCount for 1-based detection later)
+    val i0 = ints[0]
+    val i1 = ints[1]
+    val i2 = ints[2]
+    val texIdx = ints.getOrElse(3) { 0 }
+    if (i0 in 0..vertCount && i1 in 0..vertCount && i2 in 0..vertCount) {
+      faces += EvoFace(i0, i1, i2, texIdx)
+      return true
+    }
+    return false
   }
 
   private fun parseObj(fileName: String, lines: List<String>): EvoModel3D {
@@ -257,20 +517,22 @@ object SmfModelParser {
       when (tokens[0]) {
         "v" -> {
           if (tokens.size >= 4) {
-            positions += Vec3(
-              tokens[1].toFloatOrNull() ?: 0f,
-              tokens[2].toFloatOrNull() ?: 0f,
-              tokens[3].toFloatOrNull() ?: 0f,
-            )
+            positions +=
+              Vec3(
+                tokens[1].toFloatOrNull() ?: 0f,
+                tokens[2].toFloatOrNull() ?: 0f,
+                tokens[3].toFloatOrNull() ?: 0f,
+              )
           }
         }
         "vn" -> {
           if (tokens.size >= 4) {
-            normals += Vec3(
-              tokens[1].toFloatOrNull() ?: 0f,
-              tokens[2].toFloatOrNull() ?: 1f,
-              tokens[3].toFloatOrNull() ?: 0f,
-            )
+            normals +=
+              Vec3(
+                tokens[1].toFloatOrNull() ?: 0f,
+                tokens[2].toFloatOrNull() ?: 1f,
+                tokens[3].toFloatOrNull() ?: 0f,
+              )
           }
         }
         "vt" -> {
@@ -334,6 +596,8 @@ object SmfModelParser {
     return when {
       nums.size >= 8 ->
         EvoVertex(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], nums[6], nums[7])
+      nums.size >= 6 ->
+        EvoVertex(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], 0f, 0f)
       nums.size >= 5 ->
         EvoVertex(nums[0], nums[1], nums[2], 0f, 0f, 0f, nums[3], nums[4])
       nums.size >= 3 ->
@@ -342,25 +606,95 @@ object SmfModelParser {
     }
   }
 
-  private fun parseFaceTokens(tokens: List<String>, vertexCount: Int): EvoFace? {
-    val ints =
-      tokens.mapNotNull { tok ->
-        tok.substringBefore('/').toIntOrNull()
-      }
-    if (ints.size < 3) return null
-
-    // Support "3 i0 i1 i2" polygon count prefix if present
-    val (i0, i1, i2, texIdx) =
-      if (ints.size >= 4 && ints[0] == 3 && ints.drop(1).all { it in 0 until vertexCount }) {
-        listOf(ints[1], ints[2], ints[3], ints.getOrElse(4) { 0 })
-      } else {
-        listOf(ints[0], ints[1], ints[2], ints.getOrElse(3) { 0 })
-      }
-
-    if (i0 !in 0 until vertexCount || i1 !in 0 until vertexCount || i2 !in 0 until vertexCount) {
-      return null
+  private fun mergeSeparateAttributes(
+    verts: List<EvoVertex>,
+    normals: List<Vec3>,
+    uvs: List<Pair<Float, Float>>,
+  ): List<EvoVertex> {
+    if (normals.isEmpty() && uvs.isEmpty()) return verts
+    return verts.mapIndexed { idx, v ->
+      val n = normals.getOrNull(idx)
+      val uv = uvs.getOrNull(idx)
+      v.copy(
+        nx = n?.x ?: v.nx,
+        ny = n?.y ?: v.ny,
+        nz = n?.z ?: v.nz,
+        u = uv?.first ?: v.u,
+        v = uv?.second ?: v.v,
+      )
     }
-    return EvoFace(i0, i1, i2, texIdx)
+  }
+
+  private fun normalizeFaceIndexBase(faces: List<EvoFace>, vertCount: Int): List<EvoFace> {
+    if (faces.isEmpty()) return faces
+    val minIdx = faces.minOf { minOf(it.i0, it.i1, it.i2) }
+    val maxIdx = faces.maxOf { maxOf(it.i0, it.i1, it.i2) }
+    val isOneBased = minIdx >= 1 && maxIdx == vertCount
+    val shifted =
+      if (isOneBased) {
+        faces.map { it.copy(i0 = it.i0 - 1, i1 = it.i1 - 1, i2 = it.i2 - 1) }
+      } else {
+        faces
+      }
+    return shifted.filter { it.i0 in 0 until vertCount && it.i1 in 0 until vertCount && it.i2 in 0 until vertCount }
+  }
+
+  private fun looksLikePerFaceUvLine(tokens: List<String>): Boolean {
+    if (tokens.size < 9) return false
+    val floats = tokens.mapNotNull { it.toFloatOrNull() }
+    if (floats.size != tokens.size) return false
+    val nineTokenUv =
+      tokens[0].toIntOrNull() != null &&
+        tokens[1].toIntOrNull() != null &&
+        tokens[2].toIntOrNull() != null &&
+        tokens.slice(3..8).any { it.contains('.') }
+    val tenTokenUv =
+      tokens.size >= 10 &&
+        tokens[0].toIntOrNull() != null &&
+        tokens[1].toIntOrNull() != null &&
+        tokens[2].toIntOrNull() != null &&
+        tokens[3].toIntOrNull() != null &&
+        tokens.slice(4..9).any { it.contains('.') }
+    return nineTokenUv || tenTokenUv
+  }
+
+  private fun classifyLookahead(nextTokens: List<String>, hasVertices: Boolean): LookaheadKind {
+    if (nextTokens.isEmpty()) return LookaheadKind.NONE
+    if (extractTextureFilename(nextTokens) != null) return LookaheadKind.TEXTURE
+    val cleaned = stripOptionalIndexPrefix(nextTokens)
+    val floats = cleaned.mapNotNull { it.toFloatOrNull() }
+    val ints = cleaned.mapNotNull { it.toIntOrNull() }
+    return when {
+      hasVertices && looksLikePerFaceUvLine(cleaned) -> LookaheadKind.FACE
+      hasVertices && ints.size >= 3 && ints.size == cleaned.size -> LookaheadKind.FACE
+      floats.size >= 3 && cleaned.any { it.contains('.') } -> LookaheadKind.VERTEX
+      !hasVertices && floats.size >= 3 -> LookaheadKind.VERTEX
+      else -> LookaheadKind.NONE
+    }
+  }
+
+  private fun stripOptionalIndexPrefix(tokens: List<String>): List<String> {
+    if (tokens.size >= 2 && tokens[0].endsWith(":") && tokens[0].dropLast(1).toIntOrNull() != null) {
+      return tokens.drop(1)
+    }
+    return tokens
+  }
+
+  private fun extractTextureFilename(tokens: List<String>): String? {
+    for (tok in tokens) {
+      val clean = tok.trim('"', '\'', ',')
+      if (
+        clean.endsWith(".raw", true) ||
+          clean.endsWith(".tga", true) ||
+          clean.endsWith(".bmp", true) ||
+          clean.endsWith(".tif", true) ||
+          clean.endsWith(".png", true) ||
+          clean.endsWith(".jpg", true)
+      ) {
+        return clean
+      }
+    }
+    return null
   }
 
   private fun finalizeBoundsAndNormals(model: EvoModel3D): EvoModel3D {
@@ -392,7 +726,6 @@ object SmfModelParser {
         if (hasNormals) {
           mesh
         } else {
-          // Compute smooth vertex normals
           val nxAcc = FloatArray(mesh.vertices.size)
           val nyAcc = FloatArray(mesh.vertices.size)
           val nzAcc = FloatArray(mesh.vertices.size)
@@ -450,7 +783,7 @@ object SmfModelParser {
   }
 
   private fun splitTokens(line: String): List<String> {
-    return line.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
+    return line.replace("(", " ").replace(")", " ").split(Regex("[,\\s]+")).filter { it.isNotBlank() }
   }
 
   private fun emptyModel(fileName: String, summary: String): EvoModel3D {
@@ -465,10 +798,27 @@ object SmfModelParser {
     )
   }
 
+  private data class FaceSpec(
+    val i0: Int,
+    val i1: Int,
+    val i2: Int,
+    val uvStart: Int,
+    val texIdx: Int,
+  )
+
+  private enum class LookaheadKind {
+    NONE,
+    TEXTURE,
+    VERTEX,
+    FACE,
+  }
+
   private enum class ParseMode {
     HEADER,
     TEXTURES,
     VERTICES,
+    NORMALS,
+    UVS,
     FACES,
   }
 }

@@ -153,6 +153,27 @@ fun Evo4x4StudioApp(
       }
     }
 
+  val extractZipLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+      uri?.let { viewModel.extractSelectedToZip(it) }
+    }
+
+  val extractFolderLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+      uri?.let { viewModel.extractSelectedToFolder(it) }
+    }
+
+  val exportSingleLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+      uri?.let { viewModel.exportActiveTextFile(it) }
+    }
+
   LaunchedEffect(uiState.statusBanner, uiState.errorMessage) {
     val msg = uiState.errorMessage ?: uiState.statusBanner
     if (msg != null) {
@@ -236,6 +257,14 @@ fun Evo4x4StudioApp(
                 onInspectPod = { pod -> viewModel.inspectPodArchive(pod) },
                 onDismissPodDetail = { viewModel.dismissPodDetail() },
                 onBrowsePodEntries = { pod -> viewModel.filterByPod(pod) },
+                onClearPodFilter = { viewModel.clearPodFilter() },
+                onToggleSelectionMode = { viewModel.toggleSelectionMode() },
+                onToggleAssetSelection = { item -> viewModel.toggleAssetSelection(item) },
+                onSelectAllVisible = { visible -> viewModel.selectAllVisible(visible) },
+                onSelectAllInPod = { pod -> viewModel.selectAllInPod(pod) },
+                onClearSelection = { viewModel.clearSelection() },
+                onExtractToZip = { extractZipLauncher.launch("evo_pod_extract.zip") },
+                onExtractToFolder = { extractFolderLauncher.launch(null) },
               )
             }
 
@@ -247,6 +276,7 @@ fun Evo4x4StudioApp(
                 onToggleAutoRotate = { viewModel.toggleAutoRotate() },
                 onToggleGrid = { viewModel.toggleGrid() },
                 onClearStageTexture = { viewModel.applyTextureToStage(null) },
+                onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
               )
             }
 
@@ -282,6 +312,7 @@ fun Evo4x4StudioApp(
               InspectorScreen(
                 uiState = uiState,
                 onSelectTextAsset = { item -> viewModel.openAsset(item) },
+                onExportActiveFile = { item -> exportSingleLauncher.launch(item.name) },
               )
             }
           }

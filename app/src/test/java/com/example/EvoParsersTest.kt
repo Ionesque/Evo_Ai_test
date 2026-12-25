@@ -44,6 +44,73 @@ class EvoParsersTest {
   }
 
   @Test
+  fun `parse Build 5 Demo SMF with per-face UVs and 3-float vertices`() {
+    val smf =
+      """
+      // Build 5 Demo style SMF with 3-float vertices and per-face UVs
+      1
+      chevy_b5.raw
+      center 0.0 0.5 0.0
+      4
+      -1.0 0.0 0.0
+       1.0 0.0 0.0
+       1.0 2.0 0.0
+      -1.0 2.0 0.0
+      2
+      0 1 2 0.0 0.0 1.0 0.0 1.0 1.0
+      3 0 2 0.0 1.0 0.0 0.0 1.0 1.0 0
+      """.trimIndent()
+
+    val model = SmfModelParser.parse("chevy_b5.smf", smf)
+    assertEquals(1, model.subMeshes.size)
+    assertEquals(2, model.totalFaces)
+    assertEquals(listOf("chevy_b5.raw"), model.textureRefs)
+    val mesh = model.subMeshes[0]
+    assertEquals("chevy_b5.raw", mesh.textureName)
+    assertEquals(2, mesh.faces.size)
+    // Verify second face expanded UVs rather than aborting on vertex index 3
+    val f1v0 = mesh.vertices[mesh.faces[1].i0]
+    assertEquals(-1.0f, f1v0.x, 0.001f)
+    assertEquals(1.0f, f1v0.v, 0.001f)
+  }
+
+  @Test
+  fun `parse SMF with indexed prefixes 1-based faces and explicit quads`() {
+    val smf =
+      """
+      textures 1
+      0 trail.tga
+      numVerts 4
+      0: -2.0 0.0 -2.0 0.0 0.0
+      1:  2.0 0.0 -2.0 1.0 0.0
+      2:  2.0 0.0  2.0 1.0 1.0
+      3: -2.0 0.0  2.0 0.0 1.0
+      numPolys 1
+      4 0 1 2 3
+      """.trimIndent()
+
+    val model = SmfModelParser.parse("pad_quad.smf", smf)
+    assertEquals(1, model.subMeshes.size)
+    assertEquals(4, model.totalVertices)
+    assertEquals(2, model.totalFaces)
+    assertEquals(listOf("trail.tga"), model.textureRefs)
+
+    val oneBasedSmf =
+      """
+      numVerts 3
+      0.0 0.0 0.0
+      1.0 0.0 0.0
+      0.0 1.0 0.0
+      numFaces 1
+      1 2 3
+      """.trimIndent()
+    val oneBasedModel = SmfModelParser.parse("onebased.smf", oneBasedSmf)
+    assertEquals(1, oneBasedModel.totalFaces)
+    assertEquals(0, oneBasedModel.subMeshes[0].faces[0].i0)
+    assertEquals(2, oneBasedModel.subMeshes[0].faces[0].i2)
+  }
+
+  @Test
   fun `parse plain text LVL track with heightmap raw`() {
     val lvl =
       """

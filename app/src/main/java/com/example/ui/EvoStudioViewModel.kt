@@ -37,10 +37,14 @@ data class EvoStudioUiState(
   val catalog: List<EvoAssetItem> = emptyList(),
   val mountedPods: List<MountedPodInfo> = emptyList(),
   val selectedPodDetail: MountedPodInfo? = null,
+  val activePodFilter: MountedPodInfo? = null,
   val selectedCategory: AssetFilterCategory = AssetFilterCategory.ALL,
   val searchQuery: String = "",
+  val isSelectionMode: Boolean = false,
+  val selectedAssetIds: Set<String> = emptySet(),
   val workspaceLabel: String = "Heritage Demo Pack",
   val isLoading: Boolean = false,
+  val isExtracting: Boolean = false,
   val statusBanner: String? = null,
   val errorMessage: String? = null,
 
@@ -326,8 +330,157 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
       it.copy(
         selectedPodDetail = null,
         selectedCategory = AssetFilterCategory.ALL,
-        searchQuery = pod.archive.name,
+        activePodFilter = pod,
       )
+    }
+  }
+
+  fun clearPodFilter() {
+    _uiState.update { it.copy(activePodFilter = null) }
+  }
+
+  fun toggleSelectionMode() {
+    _uiState.update { st ->
+      val next = !st.isSelectionMode
+      st.copy(
+        isSelectionMode = next,
+        selectedAssetIds = if (next) st.selectedAssetIds else emptySet(),
+      )
+    }
+  }
+
+  fun toggleAssetSelection(item: EvoAssetItem) {
+    if (item.type == EvoAssetType.ARCHIVE_POD) return
+    _uiState.update { st ->
+      val nextSet = st.selectedAssetIds.toMutableSet()
+      if (!nextSet.add(item.id)) {
+        nextSet.remove(item.id)
+      }
+      st.copy(
+        isSelectionMode = true,
+        selectedAssetIds = nextSet,
+      )
+    }
+  }
+
+  fun selectAllVisible(visibleItems: List<EvoAssetItem>) {
+    val selectableIds =
+      visibleItems
+        .filter { it.type != EvoAssetType.ARCHIVE_POD }
+        .map { it.id }
+    _uiState.update { st ->
+      st.copy(
+        isSelectionMode = true,
+        selectedAssetIds = st.selectedAssetIds + selectableIds,
+      )
+    }
+  }
+
+  fun selectAllInPod(pod: MountedPodInfo) {
+    val podEntries =
+      _uiState.value.catalog.filter { item ->
+        item.type != EvoAssetType.ARCHIVE_POD &&
+          (item.id.startsWith("${pod.id}:") ||
+            item.relativePath.startsWith("${pod.sourceLabel}/", ignoreCase = true) ||
+            (pod.id.startsWith("demo_pod:") &&
+              item.relativePath.startsWith("${pod.archive.name}/", ignoreCase = true)))
+      }
+    val ids = podEntries.map { it.id }
+    _uiState.update { st ->
+      st.copy(
+        selectedPodDetail = null,
+        isSelectionMode = true,
+        selectedAssetIds = st.selectedAssetIds + ids,
+        statusBanner = "Added ${ids.size} file(s) from ${pod.archive.name} to extraction queue",
+      )
+    }
+  }
+
+  fun clearSelection() {
+    _uiState.update { it.copy(isSelectionMode = false, selectedAssetIds = emptySet()) }
+  }
+
+  fun extractSelectedToZip(destZipUri: Uri) {
+    val selected = selectedItemsFromState()
+    if (selected.isEmpty()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExtracting = true, errorMessage = null) }
+      runCatching { repository.extractItemsToZip(selected, destZipUri) }
+        .onSuccess { res ->
+          _uiState.update {
+            it.copy(
+              isExtracting = false,
+              statusBanner =
+                "Extracted ${res.extractedCount} file(s) (${formatSize(res.totalBytes)}) to ZIP",
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isExtracting = false,
+              errorMessage = err.localizedMessage ?: "ZIP extraction failed",
+            )
+          }
+        }
+    }
+  }
+
+  fun extractSelectedToFolder(destTreeUri: Uri) {
+    val selected = selectedItemsFromState()
+    if (selected.isEmpty()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExtracting = true, errorMessage = null) }
+      runCatching { repository.extractItemsToTree(selected, destTreeUri) }
+        .onSuccess { res ->
+          val failNote =
+            if (res.failedNames.isNotEmpty()) " (${res.failedNames.size} failed)" else ""
+          _uiState.update {
+            it.copy(
+              isExtracting = false,
+              statusBanner =
+                "Extracted ${res.extractedCount} file(s) (${formatSize(res.totalBytes)}) to folder$failNote",
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isExtracting = false,
+              errorMessage = err.localizedMessage ?: "Folder extraction failed",
+            )
+          }
+        }
+    }
+  }
+
+  fun exportActiveTextFile(destUri: Uri) {
+    val item = _uiState.value.activeTextItem ?: return
+    viewModelScope.launch {
+      runCatching { repository.exportSingleItem(item, destUri) }
+        .onSuccess { bytes ->
+          _uiState.update {
+            it.copy(statusBanner = "Exported ${item.name} (${formatSize(bytes)})")
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(errorMessage = err.localizedMessage ?: "Export failed")
+          }
+        }
+    }
+  }
+
+  private fun selectedItemsFromState(): List<EvoAssetItem> {
+    val ids = _uiState.value.selectedAssetIds
+    return _uiState.value.catalog.filter { it.id in ids }
+  }
+
+  private fun formatSize(bytes: Long): String {
+    return when {
+      bytes < 1024L -> "$bytes B"
+      bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+      else -> String.format("%.1f MB", bytes / (1024f * 1024f))
     }
   }
 

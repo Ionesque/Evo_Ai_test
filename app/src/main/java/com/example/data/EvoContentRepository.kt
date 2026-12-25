@@ -22,13 +22,22 @@ import com.example.parser.UncompressedAudioParser
 import com.example.parser.UncompressedImageDecoder
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 data class LoadedWorkspace(
   val items: List<EvoAssetItem>,
   val mountedPods: List<MountedPodInfo>,
+)
+
+data class ExtractionResult(
+  val extractedCount: Int,
+  val totalBytes: Long,
+  val failedNames: List<String>,
 )
 
 class EvoContentRepository(private val context: Context) {
@@ -663,6 +672,170 @@ class EvoContentRepository(private val context: Context) {
         }
       }
       else -> EvoAssetType.PLAIN_TEXT
+    }
+  }
+
+  suspend fun extractItemsToZip(items: List<EvoAssetItem>, destZipUri: Uri): ExtractionResult =
+    withContext(Dispatchers.IO) {
+      val outStream =
+        context.contentResolver.openOutputStream(destZipUri)
+          ?: return@withContext ExtractionResult(0, 0L, items.map { it.name })
+      outStream.use { writeItemsToZipStream(items, it) }
+    }
+
+  suspend fun writeItemsToZipStream(items: List<EvoAssetItem>, outputStream: OutputStream): ExtractionResult =
+    withContext(Dispatchers.IO) {
+      var count = 0
+      var totalBytes = 0L
+      val failed = mutableListOf<String>()
+      val usedPaths = HashSet<String>()
+
+      ZipOutputStream(outputStream).use { zos ->
+        for (item in items) {
+          runCatching {
+            val bytes = readAssetBytes(item.source)
+            val basePath = sanitizeRelativeExportPath(item.relativePath, item.name)
+            val uniquePath = deduplicatePath(basePath, usedPaths)
+            zos.putNextEntry(ZipEntry(uniquePath))
+            zos.write(bytes)
+            zos.closeEntry()
+            count++
+            totalBytes += bytes.size.toLong()
+          }.onFailure {
+            failed += item.name
+          }
+        }
+      }
+      ExtractionResult(count, totalBytes, failed)
+    }
+
+  suspend fun extractItemsToTree(items: List<EvoAssetItem>, destTreeUri: Uri): ExtractionResult =
+    withContext(Dispatchers.IO) {
+      val rootDocId = DocumentsContract.getTreeDocumentId(destTreeUri)
+      val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(destTreeUri, rootDocId)
+      val folderCache = HashMap<String, Uri>()
+      folderCache[""] = rootDocUri
+
+      var count = 0
+      var totalBytes = 0L
+      val failed = mutableListOf<String>()
+
+      for (item in items) {
+        runCatching {
+          val rel = sanitizeRelativeExportPath(item.relativePath, item.name)
+          val segments = rel.split('/').filter { it.isNotEmpty() }
+          val fileName = segments.lastOrNull() ?: item.name
+          val dirSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
+
+          var parentUri = rootDocUri
+          var pathAcc = ""
+          for (dir in dirSegments) {
+            pathAcc = if (pathAcc.isEmpty()) dir else "$pathAcc/$dir"
+            parentUri =
+              folderCache.getOrPut(pathAcc) {
+                findOrCreateSubdir(destTreeUri, parentUri, dir)
+              }
+          }
+
+          val bytes = readAssetBytes(item.source)
+          val mime = mimeTypeForExtension(item.extension)
+          val createdUri =
+            DocumentsContract.createDocument(context.contentResolver, parentUri, mime, fileName)
+              ?: error("Failed to create $fileName")
+          context.contentResolver.openOutputStream(createdUri)?.use { out ->
+            out.write(bytes)
+          } ?: error("Failed to write $fileName")
+          count++
+          totalBytes += bytes.size.toLong()
+        }.onFailure {
+          failed += item.name
+        }
+      }
+      ExtractionResult(count, totalBytes, failed)
+    }
+
+  suspend fun exportSingleItem(item: EvoAssetItem, destUri: Uri): Long =
+    withContext(Dispatchers.IO) {
+      val bytes = readAssetBytes(item.source)
+      context.contentResolver.openOutputStream(destUri)?.use { out ->
+        out.write(bytes)
+      } ?: error("Unable to open output stream for ${item.name}")
+      bytes.size.toLong()
+    }
+
+  private fun findOrCreateSubdir(treeUri: Uri, parentDocUri: Uri, dirName: String): Uri {
+    val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+    val projection =
+      arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+      )
+    context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+      val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+      val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+      val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+      while (cursor.moveToNext()) {
+        if (
+          cursor.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR &&
+            cursor.getString(nameCol) == dirName
+        ) {
+          return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idCol))
+        }
+      }
+    }
+    return DocumentsContract.createDocument(
+      context.contentResolver,
+      parentDocUri,
+      DocumentsContract.Document.MIME_TYPE_DIR,
+      dirName,
+    ) ?: error("Unable to create folder $dirName")
+  }
+
+  private fun sanitizeRelativeExportPath(relativePath: String, fallbackName: String): String {
+    val cleanSegments =
+      relativePath
+        .replace('\\', '/')
+        .split('/')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
+    return if (cleanSegments.isEmpty()) fallbackName else cleanSegments.joinToString("/")
+  }
+
+  private fun deduplicatePath(path: String, used: MutableSet<String>): String {
+    if (used.add(path)) return path
+    val dir = path.substringBeforeLast('/', "")
+    val name = path.substringAfterLast('/')
+    val stem = name.substringBeforeLast('.', name)
+    val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
+    var idx = 2
+    while (true) {
+      val candidateName = "${stem}_$idx$ext"
+      val candidate = if (dir.isEmpty()) candidateName else "$dir/$candidateName"
+      if (used.add(candidate)) return candidate
+      idx++
+    }
+  }
+
+  private fun mimeTypeForExtension(ext: String): String {
+    return when (ext.lowercase()) {
+      "smf",
+      "lvl",
+      "sit",
+      "scn",
+      "trk",
+      "txt",
+      "ini",
+      "cfg",
+      "lst" -> "text/plain"
+      "wav" -> "audio/wav"
+      "bmp" -> "image/bmp"
+      "png" -> "image/png"
+      "jpg",
+      "jpeg" -> "image/jpeg"
+      "zip" -> "application/zip"
+      else -> "application/octet-stream"
     }
   }
 }
