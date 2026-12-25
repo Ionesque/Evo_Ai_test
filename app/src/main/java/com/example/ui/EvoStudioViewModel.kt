@@ -1,0 +1,468 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioPlaybackState
+import com.example.audio.PcmAudioPlayer
+import com.example.data.EvoContentRepository
+import com.example.model.DecodedAudio
+import com.example.model.DecodedTexture
+import com.example.model.EvoAssetItem
+import com.example.model.EvoAssetType
+import com.example.model.EvoModel3D
+import com.example.model.EvoTrackData
+import com.example.model.EvoTruckSpec
+import com.example.model.MountedPodInfo
+import com.example.model.RawPixelFormat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AssetFilterCategory(val label: String) {
+  ALL("All"),
+  MODELS("3D Models"),
+  TRACKS("Tracks"),
+  TEXTURES("Textures"),
+  AUDIO("Audio"),
+  TEXT_SPECS("Specs & Text"),
+  ARCHIVES("POD"),
+}
+
+data class EvoStudioUiState(
+  val catalog: List<EvoAssetItem> = emptyList(),
+  val mountedPods: List<MountedPodInfo> = emptyList(),
+  val selectedPodDetail: MountedPodInfo? = null,
+  val selectedCategory: AssetFilterCategory = AssetFilterCategory.ALL,
+  val searchQuery: String = "",
+  val workspaceLabel: String = "Heritage Demo Pack",
+  val isLoading: Boolean = false,
+  val statusBanner: String? = null,
+  val errorMessage: String? = null,
+
+  // 3D Stage State
+  val activeModelItem: EvoAssetItem? = null,
+  val activeModel: EvoModel3D? = null,
+  val activeTrackItem: EvoAssetItem? = null,
+  val activeTrack: EvoTrackData? = null,
+  val stageTexture: DecodedTexture? = null,
+  val wireframeEnabled: Boolean = false,
+  val autoRotateEnabled: Boolean = true,
+  val showGridEnabled: Boolean = true,
+
+  // Texture Workbench State
+  val activeTextureItem: EvoAssetItem? = null,
+  val decodedTexture: DecodedTexture? = null,
+  val rawWidthOverride: Int? = null,
+  val rawHeightOverride: Int? = null,
+  val rawFormatOverride: RawPixelFormat? = null,
+  val selectedActPaletteItem: EvoAssetItem? = null,
+  val crispPixelFilter: Boolean = true,
+
+  // Audio Deck State
+  val activeAudioItem: EvoAssetItem? = null,
+  val decodedAudio: DecodedAudio? = null,
+  val rawPcmSampleRate: Int = 22050,
+  val rawPcmChannels: Int = 1,
+  val rawPcmBits: Int = 16,
+
+  // Plain-text Inspector State
+  val activeTextItem: EvoAssetItem? = null,
+  val activeTextContent: String = "",
+  val activeTruckSpec: EvoTruckSpec? = null,
+)
+
+class EvoStudioViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val repository = EvoContentRepository(application)
+  private val audioPlayer = PcmAudioPlayer()
+
+  private val _uiState = MutableStateFlow(EvoStudioUiState())
+  val uiState: StateFlow<EvoStudioUiState> = _uiState.asStateFlow()
+
+  val audioPlaybackState: StateFlow<AudioPlaybackState> = audioPlayer.state
+
+  init {
+    loadHeritageDemo()
+  }
+
+  fun loadHeritageDemo() {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+      runCatching { repository.loadBundledDemoAssets() }
+        .onSuccess { workspace ->
+          _uiState.update {
+            it.copy(
+              catalog = workspace.items,
+              mountedPods = workspace.mountedPods,
+              workspaceLabel = "Heritage Demo (${workspace.mountedPods.size} POD, ${workspace.items.size} assets)",
+              isLoading = false,
+              statusBanner = "Loaded bundled 4x4 Evolution format demo assets",
+            )
+          }
+          preloadInitialItems(workspace.items)
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Failed to load demo pack")
+          }
+        }
+    }
+  }
+
+  fun importFolderTree(treeUri: Uri) {
+    runCatching {
+      getApplication<Application>().contentResolver.takePersistableUriPermission(
+        treeUri,
+        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+      )
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+      runCatching { repository.scanTreeUri(treeUri) }
+        .onSuccess { workspace ->
+          if (workspace.items.isEmpty()) {
+            _uiState.update {
+              it.copy(
+                isLoading = false,
+                statusBanner = "No files found in selected folder",
+              )
+            }
+          } else {
+            val podNote =
+              if (workspace.mountedPods.isNotEmpty()) "${workspace.mountedPods.size} PODs, " else ""
+            _uiState.update {
+              it.copy(
+                catalog = workspace.items,
+                mountedPods = workspace.mountedPods,
+                workspaceLabel = "Game Folder ($podNote${workspace.items.size} assets)",
+                isLoading = false,
+                statusBanner =
+                  "Indexed ${workspace.items.size} assets across ${workspace.mountedPods.size} .POD archive(s)",
+              )
+            }
+            preloadInitialItems(workspace.items)
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Failed to scan folder")
+          }
+        }
+    }
+  }
+
+  fun importFiles(uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+      runCatching { repository.importDocumentUris(uris) }
+        .onSuccess { workspace ->
+          val imported = workspace.items
+          val merged = (imported + _uiState.value.catalog.filterNot { existing -> imported.any { it.id == existing.id } })
+          val mergedPods =
+            (workspace.mountedPods + _uiState.value.mountedPods.filterNot { existing ->
+              workspace.mountedPods.any { it.id == existing.id }
+            })
+          _uiState.update {
+            it.copy(
+              catalog = merged,
+              mountedPods = mergedPods,
+              workspaceLabel = "Workspace (${mergedPods.size} PODs, ${merged.size} assets)",
+              isLoading = false,
+              statusBanner =
+                if (workspace.mountedPods.isNotEmpty()) {
+                  "Mounted ${workspace.mountedPods.size} .POD archive(s) (${imported.size} entries)"
+                } else {
+                  "Imported ${imported.size} asset(s)"
+                },
+            )
+          }
+          imported.firstOrNull { it.type != EvoAssetType.ARCHIVE_POD }?.let { openAsset(it) }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Failed to import files")
+          }
+        }
+    }
+  }
+
+  fun setCategory(category: AssetFilterCategory) {
+    _uiState.update { it.copy(selectedCategory = category) }
+  }
+
+  fun setSearchQuery(query: String) {
+    _uiState.update { it.copy(searchQuery = query) }
+  }
+
+  fun clearBanner() {
+    _uiState.update { it.copy(statusBanner = null, errorMessage = null) }
+  }
+
+  fun openAsset(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)? = null) {
+    viewModelScope.launch {
+      when (item.type) {
+        EvoAssetType.MODEL_3D -> {
+          val (model, tex) = repository.loadModel3D(item, _uiState.value.catalog)
+          val text = repository.readAssetText(item.source)
+          _uiState.update {
+            it.copy(
+              activeModelItem = item,
+              activeModel = model,
+              activeTrack = null,
+              activeTrackItem = null,
+              stageTexture = tex ?: it.stageTexture,
+              activeTextItem = item,
+              activeTextContent = text,
+              activeTruckSpec = null,
+            )
+          }
+          onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
+        }
+        EvoAssetType.TRACK_DEF -> {
+          val (track, tex) = repository.loadTrackData(item, _uiState.value.catalog)
+          val text = repository.readAssetText(item.source)
+          _uiState.update {
+            it.copy(
+              activeTrackItem = item,
+              activeTrack = track,
+              activeModel = null,
+              activeModelItem = null,
+              stageTexture = tex,
+              activeTextItem = item,
+              activeTextContent = text,
+              activeTruckSpec = null,
+            )
+          }
+          onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
+        }
+        EvoAssetType.TEXTURE_RAW,
+        EvoAssetType.TEXTURE_IMAGE,
+        EvoAssetType.PALETTE_ACT -> {
+          val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog)
+          _uiState.update {
+            it.copy(
+              activeTextureItem = item,
+              decodedTexture = decoded,
+              rawWidthOverride = decoded?.width,
+              rawHeightOverride = decoded?.height,
+              rawFormatOverride = null,
+              selectedActPaletteItem =
+                if (item.type == EvoAssetType.PALETTE_ACT) item else it.selectedActPaletteItem,
+            )
+          }
+          onNavigateRoute?.invoke(EvoRoute.TEXTURES)
+        }
+        EvoAssetType.AUDIO_WAV,
+        EvoAssetType.AUDIO_PCM -> {
+          val st = _uiState.value
+          val decoded =
+            repository.decodeAudio(
+              item,
+              sampleRate = st.rawPcmSampleRate,
+              channels = st.rawPcmChannels,
+              bitsPerSample = st.rawPcmBits,
+            )
+          audioPlayer.stop()
+          _uiState.update {
+            it.copy(
+              activeAudioItem = item,
+              decodedAudio = decoded,
+            )
+          }
+          onNavigateRoute?.invoke(EvoRoute.AUDIO)
+        }
+        EvoAssetType.TRUCK_DEF,
+        EvoAssetType.PLAIN_TEXT -> {
+          val text = repository.readAssetText(item.source)
+          val truckSpec =
+            if (item.type == EvoAssetType.TRUCK_DEF) repository.loadTruckSpec(item) else null
+          _uiState.update {
+            it.copy(
+              activeTextItem = item,
+              activeTextContent = text,
+              activeTruckSpec = truckSpec,
+            )
+          }
+          onNavigateRoute?.invoke(EvoRoute.INSPECTOR)
+        }
+        EvoAssetType.ARCHIVE_POD -> {
+          val matchingPod =
+            _uiState.value.mountedPods.firstOrNull {
+              it.archive.name.equals(item.name, ignoreCase = true) ||
+                it.sourceLabel.equals(item.relativePath, ignoreCase = true)
+            }
+          if (matchingPod != null) {
+            _uiState.update { it.copy(selectedPodDetail = matchingPod) }
+          } else {
+            _uiState.update {
+              it.copy(
+                statusBanner = "${item.name} contents are listed in the archive browser",
+                selectedCategory = AssetFilterCategory.ALL,
+                searchQuery = item.name,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fun inspectPodArchive(pod: MountedPodInfo) {
+    _uiState.update { it.copy(selectedPodDetail = pod) }
+  }
+
+  fun dismissPodDetail() {
+    _uiState.update { it.copy(selectedPodDetail = null) }
+  }
+
+  fun filterByPod(pod: MountedPodInfo) {
+    _uiState.update {
+      it.copy(
+        selectedPodDetail = null,
+        selectedCategory = AssetFilterCategory.ALL,
+        searchQuery = pod.archive.name,
+      )
+    }
+  }
+
+  fun toggleWireframe() {
+    _uiState.update { it.copy(wireframeEnabled = !it.wireframeEnabled) }
+  }
+
+  fun toggleAutoRotate() {
+    _uiState.update { it.copy(autoRotateEnabled = !it.autoRotateEnabled) }
+  }
+
+  fun toggleGrid() {
+    _uiState.update { it.copy(showGridEnabled = !it.showGridEnabled) }
+  }
+
+  fun applyTextureToStage(texture: DecodedTexture?) {
+    _uiState.update {
+      it.copy(
+        stageTexture = texture,
+        statusBanner =
+          if (texture != null) "Applied ${texture.name} to 3D Stage" else "Cleared 3D Stage texture",
+      )
+    }
+  }
+
+  fun updateRawDecoding(
+    width: Int? = _uiState.value.rawWidthOverride,
+    height: Int? = _uiState.value.rawHeightOverride,
+    format: RawPixelFormat? = _uiState.value.rawFormatOverride,
+    paletteItem: EvoAssetItem? = _uiState.value.selectedActPaletteItem,
+  ) {
+    val item = _uiState.value.activeTextureItem ?: return
+    viewModelScope.launch {
+      val decoded =
+        repository.decodeTextureAuto(
+          item = item,
+          catalog = _uiState.value.catalog,
+          overrideWidth = width,
+          overrideHeight = height,
+          overrideFormat = format,
+          overridePaletteItem = paletteItem,
+        )
+      _uiState.update {
+        it.copy(
+          decodedTexture = decoded,
+          rawWidthOverride = width,
+          rawHeightOverride = height,
+          rawFormatOverride = format,
+          selectedActPaletteItem = paletteItem,
+        )
+      }
+    }
+  }
+
+  fun toggleCrispPixelFilter() {
+    _uiState.update { it.copy(crispPixelFilter = !it.crispPixelFilter) }
+  }
+
+  fun updateRawPcmConfig(sampleRate: Int, channels: Int, bitsPerSample: Int) {
+    val item = _uiState.value.activeAudioItem ?: return
+    viewModelScope.launch {
+      audioPlayer.stop()
+      val decoded = repository.decodeAudio(item, sampleRate, channels, bitsPerSample)
+      _uiState.update {
+        it.copy(
+          rawPcmSampleRate = sampleRate,
+          rawPcmChannels = channels,
+          rawPcmBits = bitsPerSample,
+          decodedAudio = decoded,
+        )
+      }
+    }
+  }
+
+  fun togglePlayAudio() {
+    val audio = _uiState.value.decodedAudio ?: return
+    if (audioPlaybackState.value.isPlaying) {
+      audioPlayer.stop()
+    } else {
+      audioPlayer.play(audio)
+    }
+  }
+
+  fun toggleLoopAudio() {
+    audioPlayer.setLooping(!audioPlaybackState.value.isLooping)
+  }
+
+  private suspend fun preloadInitialItems(items: List<EvoAssetItem>) {
+    items.firstOrNull { it.type == EvoAssetType.MODEL_3D }?.let { modelItem ->
+      val (model, tex) = repository.loadModel3D(modelItem, items)
+      val text = repository.readAssetText(modelItem.source)
+      _uiState.update {
+        it.copy(
+          activeModelItem = modelItem,
+          activeModel = model,
+          activeTrack = null,
+          activeTrackItem = null,
+          stageTexture = tex,
+          activeTextItem = modelItem,
+          activeTextContent = text,
+        )
+      }
+    }
+    items.firstOrNull { it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE }?.let { texItem ->
+      val decoded = repository.decodeTextureAuto(texItem, items)
+      _uiState.update {
+        it.copy(
+          activeTextureItem = texItem,
+          decodedTexture = decoded,
+          rawWidthOverride = decoded?.width,
+          rawHeightOverride = decoded?.height,
+        )
+      }
+    }
+    items.firstOrNull { it.type == EvoAssetType.AUDIO_WAV || it.type == EvoAssetType.AUDIO_PCM }?.let { audioItem ->
+      val decoded = repository.decodeAudio(audioItem)
+      _uiState.update {
+        it.copy(
+          activeAudioItem = audioItem,
+          decodedAudio = decoded,
+        )
+      }
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    audioPlayer.release()
+  }
+}
+
+object EvoRoute {
+  const val LIBRARY = "library"
+  const val VIEWPORT = "viewport"
+  const val TEXTURES = "textures"
+  const val AUDIO = "audio"
+  const val INSPECTOR = "inspector"
+}

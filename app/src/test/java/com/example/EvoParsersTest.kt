@@ -1,0 +1,288 @@
+package com.example
+
+import com.example.model.RawPixelFormat
+import com.example.parser.PodArchiveParser
+import com.example.parser.SmfModelParser
+import com.example.parser.TrackAndTruckParser
+import com.example.parser.UncompressedAudioParser
+import com.example.parser.UncompressedImageDecoder
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EvoParsersTest {
+
+  @Test
+  fun `parse plain text SMF model computes vertices faces and bounds`() {
+    val smf =
+      """
+      // Test 4x4 Evo SMF
+      version 2
+      texture chassis.raw
+      part "body"
+      numVerts 4
+      -1.0 0.0 -1.0  0.0 1.0 0.0  0.0 0.0
+       1.0 0.0 -1.0  0.0 1.0 0.0  1.0 0.0
+       1.0 2.0  1.0  0.0 1.0 0.0  1.0 1.0
+      -1.0 2.0  1.0  0.0 1.0 0.0  0.0 1.0
+      numFaces 2
+      0 1 2
+      0 2 3
+      """.trimIndent()
+
+    val model = SmfModelParser.parse("truck.smf", smf)
+    assertEquals(1, model.subMeshes.size)
+    assertEquals(4, model.totalVertices)
+    assertEquals(2, model.totalFaces)
+    assertEquals(listOf("chassis.raw"), model.textureRefs)
+    assertEquals(-1.0f, model.minBounds.x, 0.001f)
+    assertEquals(2.0f, model.maxBounds.y, 0.001f)
+  }
+
+  @Test
+  fun `parse plain text LVL track with heightmap raw`() {
+    val lvl =
+      """
+      [Track]
+      trackName = Baja Ridge
+      heightMap = baja.raw
+      groundTexture = dirt.tga
+      addModel = arch.smf 10.0 2.0 30.0 90.0 0.0 0.0 1.0
+      [WayPoints]
+      0.0 1.0 0.0
+      50.0 5.0 50.0
+      """.trimIndent()
+
+    val hm = ByteArray(16 * 16) { it.toByte() }
+    val track = TrackAndTruckParser.parseTrack("baja.lvl", lvl, hm)
+    assertEquals("Baja Ridge", track.name)
+    assertEquals("baja.raw", track.heightmapName)
+    assertEquals("dirt.tga", track.groundTextureName)
+    assertTrue(track.hasRealHeightmap)
+    assertEquals(16, track.terrainGridSize)
+    assertEquals(1, track.placedObjects.size)
+    assertEquals(2, track.waypoints.size)
+  }
+
+  @Test
+  fun `decode ACT palette and 8-bit indexed RAW texture`() {
+    val act = ByteArray(768)
+    act[3] = 200.toByte() // index 1 R
+    act[4] = 100.toByte() // index 1 G
+    act[5] = 50.toByte() // index 1 B
+
+    val palette = UncompressedImageDecoder.parseActPalette(act)
+    assertNotNull(palette)
+
+    val raw = ByteArray(16 * 16) { 1.toByte() }
+    val (fmt, w, h) = UncompressedImageDecoder.inferRawFormatAndSize(raw.size, hasPalette = true)
+    assertEquals(RawPixelFormat.INDEXED_8, fmt)
+    assertEquals(16, w)
+    assertEquals(16, h)
+
+    val decoded = UncompressedImageDecoder.decodeRaw("test.raw", raw, w, h, fmt, palette, "test.act")
+    val expectedArgb = (0xFF shl 24) or (200 shl 16) or (100 shl 8) or 50
+    assertEquals(expectedArgb, decoded.argbPixels[0])
+  }
+
+  @Test
+  fun `decode uncompressed 24-bit TGA image`() {
+    val header = ByteArray(18)
+    header[2] = 2 // Uncompressed true-color
+    header[12] = 2 // width = 2
+    header[14] = 2 // height = 2
+    header[16] = 24 // bpp
+    header[17] = 0x20 // top-down
+
+    // 4 pixels BGR: Blue, Green, Red, White
+    val pixels =
+      byteArrayOf(
+        255.toByte(), 0, 0,
+        0, 255.toByte(), 0,
+        0, 0, 255.toByte(),
+        255.toByte(), 255.toByte(), 255.toByte(),
+      )
+    val decoded = UncompressedImageDecoder.decodeTga("sample.tga", header + pixels)
+    assertNotNull(decoded)
+    assertEquals(2, decoded!!.width)
+    assertEquals(2, decoded.height)
+    assertEquals(0xFF0000FF.toInt(), decoded.argbPixels[0])
+    assertEquals(0xFF00FF00.toInt(), decoded.argbPixels[1])
+    assertEquals(0xFFFF0000.toInt(), decoded.argbPixels[2])
+  }
+
+  @Test
+  fun `parse uncompressed RIFF WAV PCM audio`() {
+    val pcmLen = 4410 * 2 // 0.2s @ 22050Hz 16-bit mono
+    val buf = ByteBuffer.allocate(44 + pcmLen).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+    buf.putInt(36 + pcmLen)
+    buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+    buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+    buf.putInt(16)
+    buf.putShort(1) // PCM
+    buf.putShort(1) // Mono
+    buf.putInt(22050)
+    buf.putInt(22050 * 2)
+    buf.putShort(2)
+    buf.putShort(16)
+    buf.put("data".toByteArray(Charsets.US_ASCII))
+    buf.putInt(pcmLen)
+    for (i in 0 until 4410) {
+      buf.putShort(12000)
+    }
+
+    val audio = UncompressedAudioParser.parseWav("engine.wav", buf.array())
+    assertNotNull(audio)
+    assertEquals(22050, audio!!.sampleRate)
+    assertEquals(1, audio.channels)
+    assertEquals(16, audio.bitsPerSample)
+    assertEquals(0.2f, audio.durationSec, 0.01f)
+  }
+
+  @Test
+  fun `parse POD2 archive header and extract entry bytes`() {
+    val payload = "version 2\nnumVerts 0\n".toByteArray(Charsets.US_ASCII)
+    val strTable = "models\\test.smf\u0000".toByteArray(Charsets.US_ASCII)
+    val dirStart = 96
+    val strStart = dirStart + 20
+    val dataStart = strStart + strTable.size
+
+    val buf = ByteBuffer.allocate(dataStart + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put("POD2".toByteArray(Charsets.US_ASCII))
+    buf.putInt(0)
+    buf.put(ByteArray(80))
+    buf.putInt(1) // fileCount
+    buf.putInt(0) // auditCount
+    // Dir entry
+    buf.putInt(0) // nameOffset
+    buf.putInt(payload.size)
+    buf.putInt(dataStart)
+    buf.putInt(0)
+    buf.putInt(0)
+    buf.put(strTable)
+    buf.put(payload)
+
+    val bytes = buf.array()
+    val archive = PodArchiveParser.parseHeader("test.pod", bytes)
+    assertNotNull(archive)
+    assertEquals("POD2", archive!!.magic)
+    assertEquals(1, archive.entries.size)
+    val entry = archive.entries[0]
+    assertEquals("models/test.smf", entry.name)
+
+    val extracted =
+      PodArchiveParser.readEntryBytes(ByteArrayInputStream(bytes), entry.offset, entry.size)
+    assertEquals(String(payload, Charsets.US_ASCII), String(extracted, Charsets.US_ASCII))
+  }
+
+  @Test
+  fun `parse POD3 archive with end-of-file directory table and lookup entries`() {
+    val p1 = "models data 1".toByteArray(Charsets.US_ASCII)
+    val p2 = "texture data 2".toByteArray(Charsets.US_ASCII)
+    val off1 = 288
+    val off2 = off1 + p1.size
+    val dirOffset = off2 + p2.size
+    val s1 = "models\\truck.smf\u0000".toByteArray(Charsets.US_ASCII)
+    val s2 = "art\\truck.raw\u0000".toByteArray(Charsets.US_ASCII)
+    val strTable = s1 + s2
+
+    val buf = ByteBuffer.allocate(dirOffset + 40 + strTable.size).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put("POD3".toByteArray(Charsets.US_ASCII))
+    buf.putInt(0)
+    buf.put("Evo2 Test POD3".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.putInt(2) // fileCount
+    buf.putInt(0) // auditCount
+    buf.putInt(7) // revision
+    buf.putInt(1000) // priority
+    buf.put("TRI Author".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.put("2001 TRI".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.putInt(dirOffset)
+    buf.putInt(0)
+    buf.putInt(strTable.size)
+    buf.putInt(0)
+    buf.putInt(0)
+    buf.putInt(0)
+    buf.put(p1)
+    buf.put(p2)
+    // dir entries
+    buf.putInt(0); buf.putInt(p1.size); buf.putInt(off1); buf.putInt(0); buf.putInt(0)
+    buf.putInt(s1.size); buf.putInt(p2.size); buf.putInt(off2); buf.putInt(0); buf.putInt(0)
+    buf.put(strTable)
+
+    val source = com.example.io.ByteArrayDataSource(buf.array())
+    val archive = com.example.io.PodArchiveReader.parseArchive("evo2.pod", source)
+    assertNotNull(archive)
+    assertEquals(com.example.model.PodFormat.POD3, archive!!.format)
+    assertEquals("TRI Author", archive.author)
+    assertEquals(2, archive.entries.size)
+
+    val foundByFilename = com.example.io.PodArchiveReader.findEntry(archive, "TRUCK.RAW")
+    assertNotNull(foundByFilename)
+    val bytes = com.example.io.PodArchiveReader.readEntry(source, foundByFilename!!)
+    assertEquals("texture data 2", String(bytes, Charsets.US_ASCII))
+  }
+
+  @Test
+  fun `parse legacy POD1 archive without magic signature`() {
+    val payload = "hello pod1".toByteArray(Charsets.US_ASCII)
+    val dirStart = 84
+    val payloadOffset = dirStart + 40
+    val buf = ByteBuffer.allocate(payloadOffset + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putInt(1) // fileCount
+    buf.put("Legacy POD1 Archive".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.put("data\\hello.txt".toByteArray(Charsets.US_ASCII).copyOf(32))
+    buf.putInt(payload.size)
+    buf.putInt(payloadOffset)
+    buf.put(payload)
+
+    val source = com.example.io.ByteArrayDataSource(buf.array())
+    val archive = com.example.io.PodArchiveReader.parseArchive("legacy.pod", source)
+    assertNotNull(archive)
+    assertEquals(com.example.model.PodFormat.POD1, archive!!.format)
+    assertEquals("data/hello.txt", archive.entries[0].name)
+    assertEquals(
+      "hello pod1",
+      String(com.example.io.PodArchiveReader.readEntry(source, archive.entries[0]), Charsets.US_ASCII),
+    )
+  }
+
+  @Test
+  fun `parse POD5 archive with 28-byte directory records`() {
+    val payload = "pod5 content".toByteArray(Charsets.US_ASCII)
+    val dirOffset = 296 + payload.size
+    val strTable = "levels\\desert.lvl\u0000".toByteArray(Charsets.US_ASCII)
+    val buf = ByteBuffer.allocate(dirOffset + 28 + strTable.size).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put("POD5".toByteArray(Charsets.US_ASCII))
+    buf.putInt(0)
+    buf.put("POD5 Test".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.putInt(1) // fileCount
+    buf.putInt(0) // auditCount
+    buf.putInt(3) // revision
+    buf.putInt(500) // priority
+    buf.put("Author5".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.put("Copy5".toByteArray(Charsets.US_ASCII).copyOf(80))
+    buf.putInt(dirOffset)
+    buf.putInt(0)
+    buf.putInt(strTable.size)
+    buf.put(ByteArray(20)) // rest of 296B header
+    buf.put(payload)
+    // 28-byte entry
+    buf.putInt(0); buf.putInt(payload.size); buf.putInt(296); buf.putInt(0); buf.putInt(0); buf.putLong(0L)
+    buf.put(strTable)
+
+    val source = com.example.io.ByteArrayDataSource(buf.array())
+    val archive = com.example.io.PodArchiveReader.parseArchive("extended.pod", source)
+    assertNotNull(archive)
+    assertEquals(com.example.model.PodFormat.POD5, archive!!.format)
+    assertEquals("levels/desert.lvl", archive.entries[0].name)
+    assertEquals(
+      "pod5 content",
+      String(com.example.io.PodArchiveReader.readEntry(source, archive.entries[0]), Charsets.US_ASCII),
+    )
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Evo4x4 Loader",
+  "description": "Original 4x4 Evolution content loader and inspector for plain-text SMF/LVL/TRK models and tracks, RAW/TGA/BMP uncompressed images, WAV/PCM sound, and POD archives.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

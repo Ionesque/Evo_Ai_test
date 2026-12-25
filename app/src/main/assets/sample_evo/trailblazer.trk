@@ -1,0 +1,20 @@
+// 4x4 Evolution Truck Definition (.TRK) - Heritage Demo
+[Vehicle]
+truckName = Trailblazer 4x4 Heritage
+bodyModel = trailblazer_4x4.smf
+tireModel = mud_terrain_35.smf
+bodyTexture = trailblazer.raw
+
+[Engine]
+horsepower = 345
+torqueFtLbs = 410
+redlineRpm = 5800
+idleSound = v8_engine_idle.wav
+hornSound = offroad_horn.wav
+
+[Drivetrain]
+driveType = 4WD_LOCKED
+gearRatios = 3.45, 2.15, 1.48, 1.00, 0.76
+finalDrive = 4.10
+suspensionTravel = 14.5
+springRate = 420.0

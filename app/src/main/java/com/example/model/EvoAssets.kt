@@ -1,0 +1,201 @@
+package com.example.model
+
+enum class EvoAssetType(val label: String) {
+  MODEL_3D("3D Model"),
+  TRACK_DEF("Track / Level"),
+  TRUCK_DEF("Truck Spec"),
+  TEXTURE_RAW("RAW Texture"),
+  TEXTURE_IMAGE("Image (TGA/BMP)"),
+  AUDIO_WAV("WAV Audio"),
+  AUDIO_PCM("Raw PCM"),
+  PALETTE_ACT("ACT Palette"),
+  ARCHIVE_POD("POD Archive"),
+  PLAIN_TEXT("Plain Text"),
+}
+
+sealed interface AssetSource {
+  data class BundledAsset(val assetPath: String) : AssetSource
+
+  data class DocumentUri(val uriString: String) : AssetSource
+
+  data class LocalFile(val filePath: String) : AssetSource
+
+  data class PodEntrySource(
+    val podUriString: String?,
+    val podAssetPath: String?,
+    val cachedPodPath: String? = null,
+    val entryName: String,
+    val offset: Long,
+    val size: Long,
+  ) : AssetSource
+}
+
+data class EvoAssetItem(
+  val id: String,
+  val name: String,
+  val relativePath: String,
+  val extension: String,
+  val type: EvoAssetType,
+  val sizeBytes: Long,
+  val source: AssetSource,
+  val isDemo: Boolean = false,
+)
+
+data class Vec3(val x: Float, val y: Float, val z: Float)
+
+data class EvoVertex(
+  val x: Float,
+  val y: Float,
+  val z: Float,
+  val nx: Float,
+  val ny: Float,
+  val nz: Float,
+  val u: Float,
+  val v: Float,
+)
+
+data class EvoFace(
+  val i0: Int,
+  val i1: Int,
+  val i2: Int,
+  val textureIndex: Int = 0,
+)
+
+data class EvoSubMesh(
+  val name: String,
+  val textureName: String?,
+  val vertices: List<EvoVertex>,
+  val faces: List<EvoFace>,
+)
+
+data class EvoModel3D(
+  val name: String,
+  val formatLabel: String,
+  val subMeshes: List<EvoSubMesh>,
+  val textureRefs: List<String>,
+  val minBounds: Vec3,
+  val maxBounds: Vec3,
+  val rawSummary: String,
+) {
+  val totalVertices: Int
+    get() = subMeshes.sumOf { it.vertices.size }
+
+  val totalFaces: Int
+    get() = subMeshes.sumOf { it.faces.size }
+}
+
+data class TrackPlacedObject(
+  val modelName: String,
+  val x: Float,
+  val y: Float,
+  val z: Float,
+  val yawDeg: Float,
+  val pitchDeg: Float,
+  val rollDeg: Float,
+  val scale: Float,
+)
+
+data class TrackWaypoint(
+  val index: Int,
+  val x: Float,
+  val y: Float,
+  val z: Float,
+)
+
+data class EvoTrackData(
+  val name: String,
+  val formatLabel: String,
+  val heightmapName: String?,
+  val groundTextureName: String?,
+  val skyboxName: String?,
+  val sunColor: String?,
+  val fogColor: String?,
+  val fogDistance: Float?,
+  val terrainGridSize: Int,
+  val terrainScaleXZ: Float,
+  val terrainScaleY: Float,
+  val heights: FloatArray?,
+  val hasRealHeightmap: Boolean,
+  val placedObjects: List<TrackPlacedObject>,
+  val waypoints: List<TrackWaypoint>,
+  val metadataPairs: List<Pair<String, String>>,
+)
+
+data class EvoTruckSpec(
+  val name: String,
+  val modelRef: String?,
+  val tireModelRef: String?,
+  val specs: List<Pair<String, String>>,
+)
+
+enum class RawPixelFormat(val label: String) {
+  INDEXED_8("8-bit Indexed (.RAW + .ACT)"),
+  GRAYSCALE_8("8-bit Grayscale / Heightmap"),
+  RGB_565("16-bit RGB565"),
+  RGB_888("24-bit Uncompressed RGB"),
+  RGBA_8888("32-bit Uncompressed RGBA"),
+  HEIGHTMAP_16("16-bit Heightmap (LE)"),
+}
+
+data class DecodedTexture(
+  val name: String,
+  val formatLabel: String,
+  val width: Int,
+  val height: Int,
+  val argbPixels: IntArray,
+  val hasPalette: Boolean,
+  val paletteName: String?,
+  val paletteColors: IntArray?,
+)
+
+data class DecodedAudio(
+  val name: String,
+  val formatLabel: String,
+  val sampleRate: Int,
+  val channels: Int,
+  val bitsPerSample: Int,
+  val pcmData: ByteArray,
+  val isWav: Boolean,
+  val durationSec: Float,
+  val waveformPeaks: FloatArray,
+)
+
+enum class PodFormat(val label: String) {
+  POD1("POD1 (TRI Legacy)"),
+  POD2("POD2 (4x4 Evolution 1)"),
+  POD3("POD3 (4x4 Evolution 2)"),
+  POD5("POD5 (TRI Extended)"),
+  EPD("EPD (TRI Dev Archive)"),
+}
+
+data class PodEntry(
+  val name: String,
+  val size: Long,
+  val offset: Long,
+  val timestamp: Long,
+  val checksum: Long = 0L,
+)
+
+data class PodArchive(
+  val name: String,
+  val format: PodFormat,
+  val magic: String,
+  val description: String,
+  val author: String = "",
+  val copyright: String = "",
+  val revision: Int = 0,
+  val priority: Int = 0,
+  val dirOffset: Long = 0L,
+  val entries: List<PodEntry>,
+) {
+  val totalPayloadBytes: Long
+    get() = entries.sumOf { it.size }
+}
+
+data class MountedPodInfo(
+  val id: String,
+  val archive: PodArchive,
+  val sourceLabel: String,
+  val totalFileBytes: Long,
+)
+

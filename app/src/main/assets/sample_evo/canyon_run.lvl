@@ -1,0 +1,28 @@
+// 4x4 Evolution Level Definition (.LVL) - Heritage Demo
+[Track]
+trackName = Red Mesa Canyon Run
+heightMap = canyon_height.raw
+groundTexture = canyon_dirt.tga
+skyBox = desert_dusk.raw
+terrainScaleXZ = 8.0
+terrainScaleY = 2.4
+
+[Lighting]
+sunColor = 255, 214, 158
+fogColor = 48, 36, 32
+fogDistance = 640.0
+
+[ModelList]
+addModel = trailblazer_4x4.smf 0.0 4.0 0.0 0.0 0.0 0.0 1.0
+addModel = mud_ramp.smf 32.0 3.5 -18.0 45.0 0.0 0.0 1.2
+addModel = canyon_arch.smf -28.0 8.0 24.0 90.0 0.0 0.0 1.5
+
+[WayPoints]
+waypoint = -45.0 3.2 -42.0
+waypoint = -18.0 4.1 -25.0
+waypoint = 14.0 3.8 -12.0
+waypoint = 38.0 6.5 10.0
+waypoint = 26.0 8.2 38.0
+waypoint = -8.0 6.4 44.0
+waypoint = -38.0 4.8 20.0
+waypoint = -45.0 3.2 -42.0
