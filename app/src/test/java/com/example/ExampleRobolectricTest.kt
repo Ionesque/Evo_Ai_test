@@ -669,4 +669,61 @@ class ExampleRobolectricTest {
     vm.setAllModelPartsVisible(true)
     assertTrue(vm.uiState.value.hiddenModelPartIndices.isEmpty())
   }
+
+  @Test
+  fun `discover and parse parts txt and companion parts loc from mounted POD archives`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val partsTxt =
+      """
+      // id	name	category	cost	prereq
+      6LiftKit	6" Suspension Lift	Suspension	1200	none
+      33Tire	33" Mud Tires	Tires	1600	6LiftKit
+      38Tire	38" Monster Tires	Tires	2400	6LiftKit,33Tire
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+    val partsLoc = "6LiftKit = \"6-Inch Trail Lift|Required for oversized tires\"\n".toByteArray(Charsets.US_ASCII)
+
+    val strTable = "data\\parts.txt\u0000data\\parts.loc\u0000".toByteArray(Charsets.US_ASCII)
+    val dataStart = 96 + 40 + strTable.size
+    val podBuf = ByteBuffer.allocate(dataStart + partsTxt.size + partsLoc.size).order(ByteOrder.LITTLE_ENDIAN)
+    podBuf.put("POD2".toByteArray(Charsets.US_ASCII))
+    podBuf.putInt(0)
+    podBuf.put("Parts POD Test".toByteArray(Charsets.US_ASCII).copyOf(80))
+    podBuf.putInt(2)
+    podBuf.putInt(0)
+    podBuf.putInt(0)
+    podBuf.putInt(partsTxt.size)
+    podBuf.putInt(dataStart)
+    podBuf.putInt(0)
+    podBuf.putInt(0)
+    podBuf.putInt("data\\parts.txt\u0000".length)
+    podBuf.putInt(partsLoc.size)
+    podBuf.putInt(dataStart + partsTxt.size)
+    podBuf.putInt(0)
+    podBuf.putInt(0)
+    podBuf.put(strTable)
+    podBuf.put(partsTxt)
+    podBuf.put(partsLoc)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      zos.putNextEntry(ZipEntry("4x4Evo/parts.pod"))
+      zos.write(podBuf.array())
+      zos.closeEntry()
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "parts_pack.zip", "partspack", items, pods)
+
+    val catalogs = repo.loadPartsCatalogs(items)
+    assertEquals(1, catalogs.size)
+    val cat = catalogs[0]
+    assertEquals("parts.txt", cat.sourceFileName)
+    assertTrue(cat.locFileName?.contains("parts.loc", ignoreCase = true) == true)
+    assertEquals(3, cat.parts.size)
+    assertEquals("6-Inch Trail Lift", cat.parts[0].displayName)
+    assertEquals(listOf("6LiftKit", "33Tire"), cat.parts[2].prerequisites)
+  }
 }

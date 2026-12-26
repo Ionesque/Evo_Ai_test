@@ -279,3 +279,26 @@ data class MountedPodInfo(
   val totalFileBytes: Long,
 )
 
+data class EvoAddonPart(
+  val id: String,
+  val displayName: String,
+  val category: String,
+  val cost: Int? = null,
+  val tier: Int? = null,
+  val description: String = "",
+  val prerequisites: List<String> = emptyList(),
+  val incompatibles: List<String> = emptyList(),
+  val statModifiers: List<Pair<String, String>> = emptyList(),
+  val compatibilityHint: String? = null,
+)
+
+data class EvoPartsCatalog(
+  val sourceFileName: String,
+  val sourcePath: String,
+  val formatLabel: String,
+  val parts: List<EvoAddonPart>,
+  val categories: List<String>,
+  val locFileName: String? = null,
+  val rawNotes: String = "",
+)
+

@@ -536,4 +536,88 @@ class EvoParsersTest {
     assertTrue(b3.stockParts.contains("38Tire"))
     assertFalse(b3.modelRef.isNullOrBlank())
   }
+
+  @Test
+  fun `parse parts txt in multiple TRI formats with parts loc merging`() {
+    // 1. Delimited table with header comment + prerequisites
+    val tsv =
+      """
+      // id	name	category	cost	prereq
+      ColdAirIntake	Cold Air Intake	Engine	350	none
+      SportThrottleBody	Sport Throttle Body	Engine	500	ColdAirIntake
+      Supercharger	Supercharger Kit	Engine	3200	ColdAirIntake,SportThrottleBody
+      """.trimIndent()
+    val tsvCat = com.example.parser.PartsTxtParser.parse("parts.txt", tsv)
+    assertEquals(3, tsvCat.parts.size)
+    assertEquals("Engine & Intake", tsvCat.parts[0].category)
+    assertEquals(listOf("ColdAirIntake", "SportThrottleBody"), tsvCat.parts[2].prerequisites)
+
+    // 2. Braced block format + parts.loc localization
+    val braced =
+      """
+      6LiftKit {
+        category = Suspension
+        cost = 1200
+        hp = +0
+        prereq = none
+      }
+      33Tire {
+        category = Tires
+        cost = 1800
+        prereq = 6LiftKit
+        incompatible = 38Tire
+      }
+      """.trimIndent()
+    val loc =
+      """
+      6LiftKit = "6-Inch Lift Kit|Raises ride height for larger tires."
+      PART_33Tire "33-Inch Off-Road Tires" "Extra mud traction."
+      """.trimIndent()
+    val bracedCat = com.example.parser.PartsTxtParser.parse("parts.txt", braced, locText = loc, locFileName = "parts.loc")
+    assertEquals(2, bracedCat.parts.size)
+    assertEquals("6-Inch Lift Kit", bracedCat.parts[0].displayName)
+    assertEquals("Raises ride height for larger tires.", bracedCat.parts[0].description)
+    assertEquals("33-Inch Off-Road Tires", bracedCat.parts[1].displayName)
+    assertEquals(listOf("6LiftKit"), bracedCat.parts[1].prerequisites)
+    assertEquals(listOf("38Tire"), bracedCat.parts[1].incompatibles)
+
+    // 3. Paired-line TRI format with prereqList[]
+    val paired =
+      """
+      version
+      6
+      numParts
+      2
+      partName
+      RaceHeaders
+      cost
+      750
+      partName
+      SportExhaust
+      cost
+      900
+      prereqList[]
+      RaceHeaders
+      """.trimIndent()
+    val pairedCat = com.example.parser.PartsTxtParser.parse("parts.txt", paired)
+    assertEquals(2, pairedCat.parts.size)
+    assertEquals(listOf("RaceHeaders"), pairedCat.parts[1].prerequisites)
+
+    // 4. Topological graph & cycle safety
+    val graph = com.example.data.PartsGraphBuilder.build(tsvCat.parts)
+    assertEquals(0, graph.depthById["ColdAirIntake"])
+    assertEquals(1, graph.depthById["SportThrottleBody"])
+    assertEquals(2, graph.depthById["Supercharger"])
+    assertEquals(setOf("ColdAirIntake", "SportThrottleBody"), graph.upstreamChain("Supercharger"))
+    assertEquals(setOf("SportThrottleBody", "Supercharger"), graph.downstreamChain("ColdAirIntake"))
+    assertEquals(listOf("SportThrottleBody"), graph.missingPrereqsFor(tsvCat.parts[2], setOf("ColdAirIntake")))
+
+    val cyclic =
+      listOf(
+        com.example.model.EvoAddonPart("A", "Part A", "Engine & Intake", prerequisites = listOf("B")),
+        com.example.model.EvoAddonPart("B", "Part B", "Engine & Intake", prerequisites = listOf("A")),
+      )
+    val cyclicGraph = com.example.data.PartsGraphBuilder.build(cyclic)
+    assertEquals(2, cyclicGraph.partsById.size)
+  }
 }

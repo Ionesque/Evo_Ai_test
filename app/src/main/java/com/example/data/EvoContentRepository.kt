@@ -1412,6 +1412,59 @@ class EvoContentRepository(private val context: Context) {
       bytes.size.toLong()
     }
 
+  suspend fun loadPartsCatalogs(catalog: List<EvoAssetItem>): List<com.example.model.EvoPartsCatalog> =
+    withContext(Dispatchers.IO) {
+      val partCandidates =
+        catalog.filter { item ->
+          item.name.equals("parts.txt", ignoreCase = true) ||
+            item.relativePath.replace('\\', '/').endsWith("/parts.txt", ignoreCase = true)
+        }
+      if (partCandidates.isEmpty()) return@withContext emptyList()
+
+      val locCandidates =
+        catalog.filter { item ->
+          item.name.equals("parts.loc", ignoreCase = true) ||
+            item.relativePath.replace('\\', '/').endsWith("/parts.loc", ignoreCase = true)
+        }
+
+      // Prefer loose filesystem overrides before POD entries, then keep all unique sources
+      val ordered =
+        partCandidates.sortedBy { item ->
+          when (item.source) {
+            is AssetSource.DocumentUri -> 0
+            is AssetSource.LocalFile -> 1
+            is AssetSource.PodEntrySource -> 2
+            is AssetSource.BundledAsset -> 3
+          }
+        }
+
+      ordered.mapNotNull { item ->
+        runCatching {
+          val text = readAssetText(item.source)
+          if (text.isBlank()) return@mapNotNull null
+
+          val parentPrefix = item.relativePath.replace('\\', '/').substringBeforeLast('/', "")
+          val locItem =
+            locCandidates.firstOrNull { loc ->
+              val locParent = loc.relativePath.replace('\\', '/').substringBeforeLast('/', "")
+              locParent.equals(parentPrefix, ignoreCase = true)
+            } ?: locCandidates.firstOrNull()
+
+          val locText = locItem?.let { runCatching { readAssetText(it.source) }.getOrNull() }
+          com.example.parser.PartsTxtParser.parse(
+            fileName = item.name,
+            text = text,
+            sourcePath = item.relativePath,
+            locText = locText,
+            locFileName = locItem?.relativePath,
+          )
+        }.getOrNull()?.takeIf { it.parts.isNotEmpty() || textIsNonEmpty(item) }
+      }
+    }
+
+  private suspend fun textIsNonEmpty(item: EvoAssetItem): Boolean =
+    runCatching { item.sizeBytes > 0L }.getOrDefault(false)
+
   private fun findOrCreateSubdir(treeUri: Uri, parentDocUri: Uri, dirName: String): Uri {
     val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)

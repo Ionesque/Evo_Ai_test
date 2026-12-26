@@ -10,38 +10,57 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +75,7 @@ import com.example.ui.EvoStudioViewModel
 import com.example.ui.screens.AudioScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.PartsScreen
 import com.example.ui.screens.TextureScreen
 import com.example.ui.screens.TruckPreviewScreen
 import com.example.ui.screens.ViewportScreen
@@ -124,6 +144,7 @@ private val Destinations =
     NavDestinationItem(EvoRoute.LIBRARY, R.string.nav_library, Icons.Default.FolderOpen),
     NavDestinationItem(EvoRoute.TRUCKS, R.string.nav_trucks, Icons.Default.DirectionsCar),
     NavDestinationItem(EvoRoute.VIEWPORT, R.string.nav_viewport, Icons.Default.ViewInAr),
+    NavDestinationItem(EvoRoute.PARTS, R.string.nav_parts, Icons.Default.Extension),
     NavDestinationItem(EvoRoute.TEXTURES, R.string.nav_textures, Icons.Default.Image),
     NavDestinationItem(EvoRoute.AUDIO, R.string.nav_audio, Icons.Default.AudioFile),
     NavDestinationItem(EvoRoute.INSPECTOR, R.string.nav_inspector, Icons.Default.Code),
@@ -204,27 +225,11 @@ fun Evo4x4StudioApp(
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       bottomBar = {
         if (!useRail) {
-          NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-          ) {
-            Destinations.forEach { dest ->
-              val label = stringResource(dest.labelRes)
-              NavigationBarItem(
-                selected = currentRoute == dest.route,
-                onClick = { navigateToTab(dest.route) },
-                icon = { Icon(dest.icon, contentDescription = label) },
-                label = {
-                  Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                },
-                modifier = Modifier.testTag("nav_${dest.route}"),
-              )
-            }
-          }
+          ScrollableEvoBottomBar(
+            destinations = Destinations,
+            currentRoute = currentRoute,
+            onSelectRoute = { navigateToTab(it) },
+          )
         }
       },
     ) { innerPadding ->
@@ -232,6 +237,7 @@ fun Evo4x4StudioApp(
         if (useRail) {
           NavigationRail(
             containerColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.verticalScroll(rememberScrollState()),
           ) {
             Destinations.forEach { dest ->
               val label = stringResource(dest.labelRes)
@@ -314,6 +320,22 @@ fun Evo4x4StudioApp(
               )
             }
 
+            composable(EvoRoute.PARTS) {
+              PartsScreen(
+                uiState = uiState,
+                onOpenFolder = { folderLauncher.launch(null) },
+                onImportFiles = { filesLauncher.launch(arrayOf("*/*")) },
+                onSelectCatalog = { idx -> viewModel.selectPartsCatalog(idx) },
+                onSelectPart = { id -> viewModel.selectPartNode(id) },
+                onToggleInstalled = { id -> viewModel.toggleSimulatedInstalledPart(id) },
+                onResetSim = { viewModel.resetSimulatedParts() },
+                onLoadTruckStock = { viewModel.loadActiveTruckStockPartsIntoSim() },
+                onOpenSourceFile = { cat ->
+                  viewModel.openPartsSourceFile(cat) { dest -> navigateToTab(dest) }
+                },
+              )
+            }
+
             composable(EvoRoute.TEXTURES) {
               TextureScreen(
                 uiState = uiState,
@@ -350,6 +372,88 @@ fun Evo4x4StudioApp(
                 onExportActiveFile = { item -> exportSingleLauncher.launch(item.name) },
               )
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ScrollableEvoBottomBar(
+  destinations: List<NavDestinationItem>,
+  currentRoute: String,
+  onSelectRoute: (String) -> Unit,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 3.dp,
+    modifier = Modifier.fillMaxWidth().testTag("scrollable_bottom_nav"),
+  ) {
+    val scrollState = rememberScrollState()
+    BoxWithConstraints(
+      modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+    ) {
+      val minItemWidth = 68.dp
+      val needsScroll = maxWidth < minItemWidth * destinations.size
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (needsScroll) Modifier.horizontalScroll(scrollState) else Modifier)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = if (needsScroll) Arrangement.spacedBy(2.dp) else Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        destinations.forEach { dest ->
+          val selected = currentRoute == dest.route
+          val label = stringResource(dest.labelRes)
+          Column(
+            modifier =
+              Modifier
+                .then(
+                  if (needsScroll) Modifier.widthIn(min = minItemWidth) else Modifier.weight(1f),
+                )
+                .heightIn(min = 56.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onSelectRoute(dest.route) }
+                .padding(vertical = 4.dp, horizontal = 4.dp)
+                .testTag("nav_${dest.route}"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Box(
+              modifier =
+                Modifier
+                  .width(48.dp)
+                  .height(28.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(
+                    if (selected) MaterialTheme.colorScheme.secondaryContainer
+                    else androidx.compose.ui.graphics.Color.Transparent,
+                  ),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = dest.icon,
+                contentDescription = label,
+                tint =
+                  if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+              text = label,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+              color =
+                if (selected) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
       }

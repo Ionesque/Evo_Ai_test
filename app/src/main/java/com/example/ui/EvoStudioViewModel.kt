@@ -13,6 +13,7 @@ import com.example.model.DecodedTexture
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
 import com.example.model.EvoModel3D
+import com.example.model.EvoPartsCatalog
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
@@ -99,7 +100,16 @@ data class EvoStudioUiState(
   val activeTextItem: EvoAssetItem? = null,
   val activeTextContent: String = "",
   val activeTruckSpec: EvoTruckSpec? = null,
-)
+
+  // Addon Parts & Prerequisite Graph State (parts.txt)
+  val partsCatalogs: List<EvoPartsCatalog> = emptyList(),
+  val activePartsCatalogIndex: Int = 0,
+  val selectedPartId: String? = null,
+  val simulatedInstalledPartIds: Set<String> = emptySet(),
+) {
+  val activePartsCatalog: EvoPartsCatalog?
+    get() = partsCatalogs.getOrNull(activePartsCatalogIndex) ?: partsCatalogs.firstOrNull()
+}
 
 class EvoStudioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -131,6 +141,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             )
           }
           preloadInitialItems(workspace.items)
+          refreshPartsCatalogs(workspace.items, announceIfFound = false)
         }
         .onFailure { err ->
           _uiState.update {
@@ -172,6 +183,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               )
             }
             preloadInitialItems(workspace.items)
+            refreshPartsCatalogs(workspace.items, announceIfFound = true)
           }
         }
         .onFailure { err ->
@@ -209,6 +221,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             )
           }
           imported.firstOrNull { it.type != EvoAssetType.ARCHIVE_POD }?.let { openAsset(it) }
+          refreshPartsCatalogs(merged, announceIfFound = true)
         }
         .onFailure { err ->
           _uiState.update {
@@ -813,6 +826,95 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  private suspend fun refreshPartsCatalogs(items: List<EvoAssetItem>, announceIfFound: Boolean) {
+    val catalogs = runCatching { repository.loadPartsCatalogs(items) }.getOrDefault(emptyList())
+    _uiState.update { st ->
+      val activeIdx = st.activePartsCatalogIndex.coerceIn(0, (catalogs.size - 1).coerceAtLeast(0))
+      val activeCat = catalogs.getOrNull(activeIdx)
+      val firstId =
+        st.selectedPartId?.takeIf { sel -> activeCat?.parts?.any { it.id == sel } == true }
+          ?: activeCat?.parts?.firstOrNull()?.id
+      val foundMsg =
+        if (announceIfFound && activeCat != null && activeCat.parts.isNotEmpty()) {
+          "Parsed ${activeCat.sourceFileName}: ${activeCat.parts.size} addon parts"
+        } else {
+          st.statusBanner
+        }
+      st.copy(
+        partsCatalogs = catalogs,
+        activePartsCatalogIndex = activeIdx,
+        selectedPartId = firstId,
+        statusBanner = foundMsg,
+      )
+    }
+  }
+
+  fun selectPartsCatalog(index: Int) {
+    _uiState.update { st ->
+      val safeIdx = index.coerceIn(0, (st.partsCatalogs.size - 1).coerceAtLeast(0))
+      val cat = st.partsCatalogs.getOrNull(safeIdx)
+      st.copy(
+        activePartsCatalogIndex = safeIdx,
+        selectedPartId = cat?.parts?.firstOrNull()?.id,
+        simulatedInstalledPartIds = emptySet(),
+      )
+    }
+  }
+
+  fun selectPartNode(partId: String?) {
+    _uiState.update { it.copy(selectedPartId = partId) }
+  }
+
+  fun toggleSimulatedInstalledPart(partId: String) {
+    _uiState.update { st ->
+      val next = st.simulatedInstalledPartIds.toMutableSet()
+      val existing = next.firstOrNull { it.equals(partId, ignoreCase = true) }
+      if (existing != null) {
+        next.remove(existing)
+      } else {
+        next.add(partId)
+      }
+      st.copy(simulatedInstalledPartIds = next)
+    }
+  }
+
+  fun resetSimulatedParts() {
+    _uiState.update { it.copy(simulatedInstalledPartIds = emptySet()) }
+  }
+
+  fun loadActiveTruckStockPartsIntoSim() {
+    _uiState.update { st ->
+      val stock = st.activeTruckSpec?.stockParts.orEmpty()
+      val activeCat = st.activePartsCatalog
+      val matched =
+        if (activeCat == null) {
+          stock.toSet()
+        } else {
+          stock.mapNotNull { s ->
+            activeCat.parts.firstOrNull { it.id.equals(s, ignoreCase = true) }?.id ?: s
+          }.toSet()
+        }
+      st.copy(
+        simulatedInstalledPartIds = matched,
+        statusBanner =
+          if (matched.isNotEmpty()) {
+            "Loaded ${matched.size} stock part(s) from ${st.activeTruckSpec?.name ?: "truck"}"
+          } else {
+            "Active truck has no stock parts listed"
+          },
+      )
+    }
+  }
+
+  fun openPartsSourceFile(catalog: com.example.model.EvoPartsCatalog, onNavigateRoute: ((String) -> Unit)? = null) {
+    val item =
+      _uiState.value.catalog.firstOrNull {
+        it.relativePath.equals(catalog.sourcePath, ignoreCase = true) ||
+          it.name.equals(catalog.sourceFileName, ignoreCase = true)
+      } ?: return
+    openAsset(item, onNavigateRoute)
+  }
+
   override fun onCleared() {
     super.onCleared()
     audioPlayer.release()
@@ -823,6 +925,7 @@ object EvoRoute {
   const val LIBRARY = "library"
   const val TRUCKS = "trucks"
   const val VIEWPORT = "viewport"
+  const val PARTS = "parts"
   const val TEXTURES = "textures"
   const val AUDIO = "audio"
   const val INSPECTOR = "inspector"
