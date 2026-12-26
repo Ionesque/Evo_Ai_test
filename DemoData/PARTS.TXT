@@ -1,0 +1,3269 @@
+partCount
+99
+--- Part 1 ---
+Name
+Driving Lights
+Code
+DrivingLights
+Type
+Lights
+Cost
+495
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+25
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+These driving lights are equipped with higher power bulbs that illuminate a greater area than stock driving lights
+Notes
+
+--- Part 2 ---
+Name
+Fog Lights
+Code
+FogLights
+Type
+Lights
+Cost
+395
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+25
+Models
+FOGB1 FOGB2 FOGB3 FOGB4
+Prerequisite
+Bushguard
+Incompatible
+
+Incompatible Trucks
+
+Description
+Fog lights are aimed differently then driving lights to increase visibility in low visibility conditions. These lights will help increase the distance that you can see when the track is covered with fog. To mount fog lights the vehicle must already be equipped with a bush guard.
+Notes
+
+--- Part 3 ---
+Name
+High Power Driving Lights
+Code
+HighDrivingLights
+Type
+Lights
+Cost
+895
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+25
+Models
+FOGR1 FOGR2 FOGR3 FOGR4
+Prerequisite
+Rollbar | Rollbar2
+Incompatible
+
+Incompatible Trucks
+
+Description
+Racing lights have the highest power bulbs possible for illuminating the track. These race lights will give you increased visibility even during the darkest of nights. In order to mount race lights the vehicle must already be equipped with a roll bar.
+Notes
+
+--- Part 4 ---
+Name
+Skid Plates
+Code
+Skidplates
+Type
+Appearance
+Cost
+255
+Aero Mod
+-0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+100
+Models
+SKID
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Skid plates help protect the transfer case as well as the front and rear differentials. 
+Notes
+
+--- Part 5 ---
+Name
+Race Skid Plates
+Code
+RaceSkidPlates
+Type
+Appearance
+Cost
+675
+Aero Mod
+-0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+50
+Models
+SKID
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Race skid plates are functionally similar to the normal skid plates except they are fabricated out of light weight aluminum.
+Notes
+
+--- Part 6 ---
+Name
+Bush Guard
+Code
+Bushguard
+Type
+Appearance
+Cost
+350
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+50
+Models
+BUSHBAR
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A bush guard will protect your headlights from being knocked out during a race. The bush guard also serves as a convenient structure upon which to mount fog lights and a winch.
+Notes
+
+--- Part 7 ---
+Name
+GPS System
+Code
+GpsSystem
+Type
+Appearance
+Cost
+495
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+5
+Models
+ANTENNA
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+The GPS system is composed of a long whip antenna and a receiving unit. The system receives a signal from several satellites orbiting earth which allows you to know your position on the track to within 15 meters. The GPS system allows you to see exactly where every race vehicle is on the track at any time. 
+Notes
+
+--- Part 8 ---
+Name
+Winch
+Code
+Winch
+Type
+Appearance
+Cost
+629
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+100
+Models
+WINCH
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A winch will help you recover from a roll over or stuck condition quicker. You must have purchased a bush bar first so you will have something to mount the winch to.
+Notes
+
+--- Part 9 ---
+Name
+Roll Bar
+Code
+Rollbar
+Type
+Appearance
+Cost
+455
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+200
+Models
+ROLLBR1
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+The roll bar provides a small amount of improved chassis rigidity as well as a convenient spot for mounting driving lights
+Notes
+
+--- Part 10 ---
+Name
+Mud Flaps
+Code
+MudFlaps
+Type
+Appearance
+Cost
+75
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+5
+Models
+MUDFLPS
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Mud Flaps are for appearance only and do not really help reduce rocks or mud from flying off of the vehicles tires.
+Notes
+
+--- Part 11 ---
+Name
+Side Steps
+Code
+SideSteps
+Type
+Appearance
+Cost
+295
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+40
+Models
+STEPS
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Side Steps are for appearance only.
+Notes
+
+--- Part 12 ---
+Name
+Fender Flares
+Code
+FenderFlares
+Type
+Appearance
+Cost
+295
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+FFLARES
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Fender flares are small plastic trim pieces that make the fenders look more aggressive. These are an appearance only item.
+Notes
+
+--- Part 13 ---
+Name
+Bug Shield
+Code
+BugShield
+Type
+Appearance
+Cost
+295
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+BUGSHLD
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+The Bug Shield is a small plastic deflector placed at the front of the engine hood. It is an appearance only item.
+Notes
+
+--- Part 14 ---
+Name
+Truck Fairing
+Code
+Rollbar2
+Type
+Appearance
+Cost
+295
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+ROLLBR2
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+This truck fairing is an appearance item that is placed behind the cab of the truck.
+Notes
+
+--- Part 15 ---
+Name
+Sun Visor
+Code
+SunVisor
+Type
+Appearance
+Cost
+295
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+VISOR
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+The sun visor is a small plastic strip that is placed just above the windshield to block the sun. This is an appearance only item.
+Notes
+
+--- Part 16 ---
+Name
+High Performance Brake Pads
+Code
+SportBrakePads
+Type
+Brakes
+Cost
+165
+Aero Mod
+0.0
+Brake Mod
+0.01
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceBrakePads
+Incompatible Trucks
+
+Description
+High Performance brake pads are made our of a metallic material which improves the stopping ability and fade resistance of the vehicle.
+Notes
+
+--- Part 17 ---
+Name
+Carbon Metallic Race Brake Pads
+Code
+RaceBrakePads
+Type
+Brakes
+Cost
+195
+Aero Mod
+0.0
+Brake Mod
+0.04
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportBrakePads
+Incompatible Trucks
+
+Description
+Carbon Metallic brake pads are designed to withstand extremely high temperatures from repeated high speed stops. Carbon Metallic pads also provide improved friction for very short stopping distances.
+Notes
+
+--- Part 18 ---
+Name
+Cross Drilled Brake Discs
+Code
+RacingBrakeDiscs
+Type
+Brakes
+Cost
+235
+Aero Mod
+0.0
+Brake Mod
+0.01
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-10
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Cross drilled brake discs decrease the weight of the disc as well as provide an area for brake dust and gases to escape.
+Notes
+
+--- Part 19 ---
+Name
+Brake Bias Controller
+Code
+BrakeBiasController
+Type
+Brakes
+Cost
+145
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A brake bias controller allows the driver to adjust how braking force is distributed between the front and rear of the vehicle. Moving the braking force to the rear of the vehicle will cause it spin or rotate more under braking. Moving the braking force to the front wheels will cause the vehicle to push or understeer more under braking.
+Notes
+
+--- Part 20 ---
+Name
+Brake Cooling Ducts
+Code
+BrakeCoolingDucts
+Type
+Brakes
+Cost
+95
+Aero Mod
+0.0
+Brake Mod
+0.02
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+5
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Brake cooling ducts will keep brake temperatures within specification even during repeated high speed stops. The ducts will allow the braking system to work at it's effective maximum capabilities.
+Notes
+
+--- Part 21 ---
+Name
+Six Piston Brake Calipers
+Code
+6PistonCalipers
+Type
+Brakes
+Cost
+995
+Aero Mod
+0.0
+Brake Mod
+0.04
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+10
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+Four piston brake calipers give improved braking feel for better control under braking.
+Notes
+
+--- Part 22 ---
+Name
+Fiber Glass Hood and Fenders
+Code
+FiberglassHood
+Type
+Chassis
+Cost
+895
+Aero Mod
+0.02
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.03
+Models
+
+Prerequisite
+
+Incompatible
+CarbonHood FiberglassBody CarbonFiberBody
+Incompatible Trucks
+
+Description
+These fiber glass body parts replace the engine hood and both left and right front fenders with light weight fiber glass parts.
+Notes
+
+--- Part 23 ---
+Name
+Carbon Fiber Hood and Fenders
+Code
+CarbonHood
+Type
+Chassis
+Cost
+1995
+Aero Mod
+0.02
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.04
+Models
+
+Prerequisite
+
+Incompatible
+FiberglassHood FiberglassBody CarbonFiberBody
+Incompatible Trucks
+
+Description
+The carbon fiber body parts are similar to the fiber glass body parts but are stronger. Due to the higher strength of carbon fiber the parts can be made a little lighter than the fiber glass parts.
+Notes
+
+--- Part 24 ---
+Name
+Fiberglass Body
+Code
+FiberglassBody
+Type
+Chassis
+Cost
+5090
+Aero Mod
+-0.05
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.1
+Models
+
+Prerequisite
+Tubeframechassis
+Incompatible
+CarbonFiberBody CarbonHood FiberglassHood
+Incompatible Trucks
+
+Description
+The fiber glass body is a two piece complete body made out of fiber glass. Because the entire body is made out of two pieces it requires a tube frame chassis to mount it. Since the entire body is composed of only two panels without the seams that normally occur in a stock body there is also a slight reduction in the coefficient of drag. In order to mount a fiber glass body the vehicle must be equipped with a tube frame chassis.
+Notes
+
+--- Part 25 ---
+Name
+Carbon Fiber Body
+Code
+CarbonFiberBody
+Type
+Chassis
+Cost
+10195
+Aero Mod
+-0.05
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.15
+Models
+
+Prerequisite
+Tubeframechassis
+Incompatible
+FiberglassBody CarbonHood FiberglassHood
+Incompatible Trucks
+
+Description
+The carbon fiber body is similar to the fiber glass body except that it is slightly lighter. Due to carbon fibers strength the body parts can be made out of less material which results in a slight reduction of weight.  In order to mount a carbon fiber body the vehicle must be equipped with a tube frame chassis.
+Notes
+
+--- Part 26 ---
+Name
+Tube Frame Chassis
+Code
+Tubeframechassis
+Type
+Chassis
+Cost
+65000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+-0.1
+Tire CF Mod
+0.02
+Torque Mod
+0.0
+Weight Mod
+-0.25
+Models
+
+Prerequisite
+
+Incompatible
+Weight1 Weight2 ChassisBracing StrutTowerBars FrontCrossBrace RearCrossBrace
+Incompatible Trucks
+
+Description
+A tube frame chassis gets rid of the stock frame and replaces it with one that is welded out of high strength steel tubes. Aluminum panels form panels along the tubes which adds to the strength of the whole chassis. A tube frame chassis will be much lighter than a stock chassis and also give better cornering capability due to a reduced center of gravity and better suspension location.
+Notes
+
+--- Part 27 ---
+Name
+Race Wheels
+Code
+Racewheels
+Type
+Chassis
+Cost
+1995
+Aero Mod
+0.0
+Brake Mod
+0.15
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.02
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+These race wheel are much lighter than stock ones and are built stronger to endure the rigors of racing off-road.
+Notes
+
+--- Part 28 ---
+Name
+Weight Removal Level 1
+Code
+Weight1
+Type
+Chassis
+Cost
+900
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.15
+Models
+
+Prerequisite
+
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+This initial weight removal process removes all of the unnecessary interior parts such as back seats, carpet, interior plastic lining, and sound deadening.
+Notes
+
+--- Part 29 ---
+Name
+Weight Removal Level 2
+Code
+Weight2
+Type
+Chassis
+Cost
+2095
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-0.1
+Models
+
+Prerequisite
+Weight1
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+This second level of the weight removal process removes all unnecessary equipment, bolts,  and replaces the window glass with lexan panels. Weight Removal Level 1 must be performed before you can purchase Weight Removal Level 2
+Notes
+
+--- Part 30 ---
+Name
+Chassis Bracing
+Code
+ChassisBracing
+Type
+Chassis
+Cost
+2895
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+0.01
+Models
+
+Prerequisite
+
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+This process involves stripping the chassis down to a bare frame and then adding braces to strategic parts of the frame to reinforce and stiffen it. These braces will help the chassis resist twisting during hard cornering.
+Notes
+
+--- Part 31 ---
+Name
+Sport Flywheel
+Code
+SportFlywheel
+Type
+Drivetrain
+Cost
+350
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-25
+Models
+
+Prerequisite
+
+Incompatible
+RaceFlywheel
+Incompatible Trucks
+
+Description
+A Sport Flywheel is a replacement flywheel with slightly less weight. The lighter flywheel allows the engine to rev quicker due to its reduced inertia. A sport flywheel will also reduce the overall weight of the vehicle slightly.
+Notes
+
+--- Part 32 ---
+Name
+Race Flywheel
+Code
+RaceFlywheel
+Type
+Drivetrain
+Cost
+750
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-30
+Models
+
+Prerequisite
+
+Incompatible
+SportFlywheel
+Incompatible Trucks
+
+Description
+A Race Flywheel is much more radical than a sport flywheel in terms of its mass. A race flywheel is only for racing and is unsuitable for street driving. The light weight race flywheel allows the engine to rev quickly due to its very small inertia. A race flywheel will also reduce the overall weight of the vehicle slightly.
+Notes
+
+--- Part 33 ---
+Name
+Front Limited Slip Differential
+Code
+FrontLSD
+Type
+Drivetrain
+Cost
+499
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A Limited Slip Differential for the front differential will help the front wheels have more traction when accelerating or braking in a corner. If one wheel begins to spin or lock up torque is distributed to the opposite tire which has more traction.
+Notes
+
+--- Part 34 ---
+Name
+Rear Limited Slip Differential
+Code
+RearLSD
+Type
+Drivetrain
+Cost
+499
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A Limited Slip Differential for the rear differential will help the rear wheels have more traction when accelerating or braking in a corner. If one wheel begins to spin or lock up torque is distributed to the opposite tire which has more traction.
+Notes
+
+--- Part 35 ---
+Name
+Race Transfer Case
+Code
+RaceTransferCase
+Type
+Drivetrain
+Cost
+8575
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+-100
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A race transfer case is built out of light weight but stronger alloy metal and is designed for all out race applications.
+Notes
+
+--- Part 36 ---
+Name
+Race Gearbox
+Code
+Racegearbox
+Type
+Drivetrain
+Cost
+30095
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+-100
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A race gearbox is built out of light weight but strong alloy metal.
+Notes
+
+--- Part 37 ---
+Name
+Aluminum Drive Shafts
+Code
+AluminumDriveShaft
+Type
+Drivetrain
+Cost
+1050
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.01
+Weight Mod
+-100
+Models
+
+Prerequisite
+
+Incompatible
+CarbonDriveShaft
+Incompatible Trucks
+
+Description
+An aluminum drive shaft decree's the overall weight of the vehicle by replacing the stock driveshaft with a light weight aluminum one.
+Notes
+
+--- Part 38 ---
+Name
+Carbon Fiber Drive Shafts
+Code
+CarbonDriveShaft
+Type
+Drivetrain
+Cost
+2500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.01
+Weight Mod
+-150
+Models
+
+Prerequisite
+
+Incompatible
+AluminumDriveShaft
+Incompatible Trucks
+
+Description
+A carbon fiber drive shaft decreases the overall weight of the vehicle by replacing the stock driveshaft with a light weight carbon fiber one.
+Notes
+
+--- Part 39 ---
+Name
+Ring Gear and Pinion Set
+Code
+RingGearSet
+Type
+Drivetrain
+Cost
+9980
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+This set includes a variety of different ratio ring gear and pinion sets. These sets allow adjustment of a vehicles acceleration and top end speed. A low numerical ratio will give the vehicle a higher top end speed on long straights with slower acceleration out of tight corners. A high numerical ratio will give the vehicle a lower top speed on long straights but faster acceleration out of tight corners.
+Notes
+
+--- Part 40 ---
+Name
+Heavy Duty Clutch
+Code
+HeavyDutyClutch
+Type
+Drivetrain
+Cost
+257
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceClutch
+Incompatible Trucks
+
+Description
+A heavy duty clutch has more clamping power and can handle engines with increased torque. A heavy duty clutch is usually required when using a modified engine.
+Notes
+
+--- Part 41 ---
+Name
+Racing Clutch
+Code
+RaceClutch
+Type
+Drivetrain
+Cost
+795
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+HeavyDutyClutch
+Incompatible Trucks
+
+Description
+A race clutch is designed to hold extreme power levels. A race clutch is required when using a highly modified engine.
+Notes
+
+--- Part 42 ---
+Name
+Lightweight Axle Girdle
+Code
+LightAxleGirdle
+Type
+Drivetrain
+Cost
+159
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-15
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+This axle girdle is constructed out of 356T Aluminum casting for lighter weight and additional strength. The axle girdle covers the rear differential.
+Notes
+
+--- Part 43 ---
+Name
+Sport Ignition System
+Code
+SportIgnitionSystem
+Type
+Electronics
+Cost
+375
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.01
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceIgnitionSystem
+Incompatible Trucks
+
+Description
+A sport ignition system is designed to produce a reliable spark. A sport ignition system will ensure proper power levels are achieved when using a slightly modified engine.
+Notes
+
+--- Part 44 ---
+Name
+Race Ignition System
+Code
+RaceIgnitionSystem
+Type
+Electronics
+Cost
+985
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.015
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportIgnitionSystem
+Incompatible Trucks
+
+Description
+The race ignition is designed to produce a hotter and more efficient spark needed for high performance applications.  The unit provides optimum spark duration and voltage output. The race ignition allows the engine to produce greater horsepower at higher RPM levels and increased throttle response at lower RPM levels.
+Notes
+
+--- Part 45 ---
+Name
+Performance Tuned ECU
+Code
+SportEcu
+Type
+Electronics
+Cost
+750
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.03
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+Efi RaceEcu
+Incompatible Trucks
+
+Description
+The sport tuned ECU includes a reprogrammed computer chip for a vehicle with mild modifications such as performance exhaust and intake.
+Notes
+
+--- Part 46 ---
+Name
+Race Tuned ECU
+Code
+RaceEcu
+Type
+Electronics
+Cost
+1575
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.07
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+Efi SportEcu
+Incompatible Trucks
+
+Description
+The race tuned ECU includes a reprogrammed computer chip for wild modifications such as race cams, and port and polished heads
+Notes
+
+--- Part 47 ---
+Name
+Programmable EFI System
+Code
+Efi
+Type
+Electronics
+Cost
+5095
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.07
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceEcu SportEcu
+Incompatible Trucks
+
+Description
+The EFI system is a stand along fully programmable Electronic Fuel Injection system. An EFI system is required if you want to have a highly modified engine.
+Notes
+
+--- Part 48 ---
+Name
+Sport Air Filter
+Code
+SportAirFilter
+Type
+Engine
+Cost
+100
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.025
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A Sport Air Filter replaces the stock air element with a higher flowing one. By freeing up the restriction in the intake the engine can breath better and make more horsepower.
+Notes
+
+--- Part 49 ---
+Name
+Cold Air Intake
+Code
+ColdAirIntake
+Type
+Engine
+Cost
+350
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.025
+Weight Mod
+5
+Models
+
+Prerequisite
+
+Incompatible
+Snorkel
+Incompatible Trucks
+
+Description
+The cold air intake replaces the stock intake plumbing with a tube that picks up air from the front fender or bumper area. The air picked up at one of these locations will be colder than the air picked up in the engine bay. Colder air is denser and results in higher horsepower.
+Notes
+
+--- Part 50 ---
+Name
+Snorkel
+Code
+Snorkel
+Type
+Engine
+Cost
+250
+Aero Mod
+0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+-0.025
+Weight Mod
+5
+Models
+
+Prerequisite
+
+Incompatible
+ColdAirIntake
+Incompatible Trucks
+
+Description
+A snorkel replaces the stock air intake tubing with one that picks up air near the roof line along the front A pillar of the vehicle. A snorkel is used when a vehicle needs to cross through deep water. The snorkel prevents water from being sucked into the engine. If water is sucked into the engine it could potentially hydrolock the motor. Hydrolocking occurs because unlike air water does not compress. When the piston goes on it's compression stock the water keeps it from moving and the engine locks up.
+Notes
+
+--- Part 51 ---
+Name
+Sport Throttle Body
+Code
+SportThrottleBody
+Type
+Engine
+Cost
+375
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.03
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RacingThrottleBody
+Incompatible Trucks
+
+Description
+A sport throttle body is slightly larger than a stock throttle body in order to increase the airflow into the engine. If the engine can suck in more air it will be able to produce greater power.
+Notes
+
+--- Part 52 ---
+Name
+Racing Throttle Body
+Code
+RacingThrottleBody
+Type
+Engine
+Cost
+850
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.05
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportThrottleBody
+Incompatible Trucks
+
+Description
+A race throttle body is designed for highly modified engines. A race throttle body is designed for high RPM engines and will not be driveable in a stock engine.
+Notes
+
+--- Part 53 ---
+Name
+Sport Intake Manifold
+Code
+SportIntakeManifold
+Type
+Engine
+Cost
+550
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceIntakeManifold
+Incompatible Trucks
+
+Description
+A sport intake manifold has been ported so that all of the throttle body opening perfectly matches the manifold opening and so that all of the intake ports match up perfectly to the cylinder head intake ports. Lastly all of the surfaces inside the manifold are cleaned up and shaped to promote quick airflow.
+Notes
+
+--- Part 54 ---
+Name
+Race Intake Manifold
+Code
+RaceIntakeManifold
+Type
+Engine
+Cost
+1000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.04
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportIntakeManifold
+Incompatible Trucks
+
+Description
+A race intake manifold is a custom manifold designed for highly modified engines. The manifold has short intake runners which are efficient for high power high RPM engines.
+Notes
+
+--- Part 55 ---
+Name
+Port & Polished Head
+Code
+PortedHead
+Type
+Engine
+Cost
+1500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.08
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+This process involves modifying the combustion chamber of the cylinder head to promote more efficient combustion. The surface of the head is milled away to increase compression. Next the shape of the combustion chamber is modified for more efficient combustion. Lastly the intake and exhaust ports are modified for smooth airflow into and out of the combustion chamber.
+Notes
+
+--- Part 56 ---
+Name
+Sport Exhaust Headers
+Code
+SportHeaders
+Type
+Engine
+Cost
+350
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+-50
+Models
+
+Prerequisite
+
+Incompatible
+TurboCharger Supercharger RaceHeaders
+Incompatible Trucks
+
+Description
+Sport Exhaust headers are lightweight steel tubes bent to the optimum shape for power on slightly modified motors. The pipes are usually coated with a ceramic paint to retain heat and prevent corrosion of the pipes.
+Notes
+
+--- Part 57 ---
+Name
+Race Exhaust Headers
+Code
+RaceHeaders
+Type
+Engine
+Cost
+1050
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.04
+Weight Mod
+-100
+Models
+
+Prerequisite
+
+Incompatible
+TurboCharger Supercharger SportHeaders
+Incompatible Trucks
+
+Description
+Race Exhaust headers are custom titanium pipes that are tuned to produce power at high RPM and flow rates. The titanium metal helps the pipes retain heat which increases exhaust velocity.
+Notes
+
+--- Part 58 ---
+Name
+Underdrive Pulley Kit
+Code
+PullyKit
+Type
+Engine
+Cost
+150
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.01
+Weight Mod
+-5
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+An under-drive pulley kit replaces the stock AC, alternator, and power steering pulley with one that is slightly larger. The larger pulley does not require as much engine power to turn but also does not turn as fast as the old pulley. The under-drive pulley is designed to not reduce engine power as much as the stock pulley set while at the same time being able to power the AC, alternator, and power steering.
+Notes
+
+--- Part 59 ---
+Name
+Sport Exhaust
+Code
+SportExhaust
+Type
+Engine
+Cost
+250
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+-50
+Models
+
+Prerequisite
+
+Incompatible
+RaceExhaust FIExhaust
+Incompatible Trucks
+
+Description
+A sport exhaust system replaces the stock exhaust with larger mandrel bent tubes. The mandrel bent tubes have a constant radius which promotes smoother airflow versus stock crush bent tubes which get narrow when it bends. The sport exhaust system also replaces the stock muffler with a performance muffler that has less restriction. A sport exhaust system will increase a vehicles power slightly and will also reduce the overall weight of the vehicle.
+Notes
+
+--- Part 60 ---
+Name
+Race Exhaust
+Code
+RaceExhaust
+Type
+Engine
+Cost
+1500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.04
+Weight Mod
+-100
+Models
+
+Prerequisite
+
+Incompatible
+SportExhaust FIExhaust
+Incompatible Trucks
+
+Description
+A race exhaust system is specially designed for high performance engines. The exhaust is very short and usually exits near the middle of the vehicle.
+Notes
+
+--- Part 61 ---
+Name
+Forced Induction Exhaust
+Code
+FIExhaust
+Type
+Engine
+Cost
+650
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.05
+Weight Mod
+0.0
+Models
+
+Prerequisite
+Supercharger | TurboCharger
+Incompatible
+RaceExhaust SportExhaust
+Incompatible Trucks
+
+Description
+A Forced induction exhaust is specially designed for a vehicle that is running a supercharger or turbo charger. A forced induction exhaust needs as little back pressure as possible in the exhaust system. The vehicle must be equipped with a supercharger or turbo charger before you can install a forced induction exhaust.
+Notes
+
+--- Part 62 ---
+Name
+Supercharger System
+Code
+Supercharger
+Type
+Engine
+Cost
+2049
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.3
+Weight Mod
+50
+Models
+
+Prerequisite
+HeavyDutyClutch | RaceClutch
+Incompatible
+TurboCharger SportExhaust RaceExhaust
+Incompatible Trucks
+
+Description
+A supercharger system uses a pulley on the engine to drive a turbine which sucks in and compresses air before it enters the engine. By sucking in more air the engine can use more fuel and thus produce more power. In order to handle the increased power the vehicle must be equipped with a heavy duty or race clutch before installing a supercharger.
+Notes
+
+--- Part 63 ---
+Name
+Air to Water Intercooler
+Code
+AirWaterIntercooler
+Type
+Engine
+Cost
+1500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.1
+Weight Mod
+10
+Models
+
+Prerequisite
+Supercharger
+Incompatible
+
+Incompatible Trucks
+
+Description
+An air to water intercooler cools the compressed intake charge before it enters the engine. The intercooler uses engine water to cool the charge. A cooler air intake charge reduces the change of detonation and increases the amount of power that can be produced from a supercharger. The vehicle must already be equipped with a supercharger before you can install an air to water intercooler.
+Notes
+
+--- Part 64 ---
+Name
+High Capacity Fuel Pump
+Code
+FuelSystem
+Type
+Engine
+Cost
+750
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A high capacity fuel pump is required when making excessive performance modifications to an engine. As the engine starts flowing more air it will require more fuel. After awhile the stock fuel pump will not be able to keep up and must be replaced with a high capacity fuel pump.
+Notes
+
+--- Part 65 ---
+Name
+Air to Air Intercooler
+Code
+AirAirIntercooler
+Type
+Engine
+Cost
+2500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.1
+Weight Mod
+10
+Models
+
+Prerequisite
+Supercharger | TurboCharger
+Incompatible
+
+Incompatible Trucks
+
+Description
+An air to air intercooler cools the compressed intake charge before it enters the engine. A cooler air intake charge reduces the change of detonation and increases the amount of power that can be produced from a supercharger or turbo charger. The vehicle must already be equipped with a supercharger or turbo charger before you can install an air to water intercooler.
+Notes
+
+--- Part 66 ---
+Name
+Turbo Charger System
+Code
+TurboCharger
+Type
+Engine
+Cost
+3595
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.4
+Weight Mod
+50
+Models
+
+Prerequisite
+HeavyDutyClutch | RaceClutch
+Incompatible
+Supercharger SportExhaust RaceExhaust
+Incompatible Trucks
+
+Description
+A turbo charger system uses exhaust gas to power a turbine that sucks and compresses air into an engine. By sucking in more air the engine can use more fuel and thus produce more power. In order to handle the increased power the vehicle must be equipped with a heavy duty or race clutch before installing a turbo charger.
+Notes
+
+--- Part 67 ---
+Name
+Hood Scoop
+Code
+Hoodscoop
+Type
+Engine
+Cost
+1250
+Aero Mod
+0.02
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+0.0
+Models
+HSCOOP
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+A hood scoop allows air to be forced into the intake when the vehicle is at speed. The faster the speed of the vehicle the more effective the hood scoop becomes. The hood scoop also receives cold air from the outside as opposed to hot air from the engine bay. The drawback to a hood scoop is that it slightly increases the aerodynamic coefficient of drag of the vehicle.
+Notes
+
+--- Part 68 ---
+Name
+Aluminum Race Radiator
+Code
+RaceRadiator
+Type
+Engine
+Cost
+295
+Aero Mod
+-0.01
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+-15
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+An aluminum race radiator replaces the stock heavy radiator with a light weight aluminum one. Not only does this radiator help keep a highly modified engine cool but it also saves weight.
+Notes
+
+--- Part 69 ---
+Name
+Dyno Tune Level 1
+Code
+DynoTune1
+Type
+Engine
+Cost
+75
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.01
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+
+Incompatible Trucks
+
+Description
+The Dyno Tune Level 1 process involves putting the vehicle on a chassis dynamometer and making minor adjusts to the engine in order to increase power. A Dyno Tune Level 1 can be performed on any vehicle.
+Notes
+
+--- Part 70 ---
+Name
+Dyno Tune Level 2
+Code
+DynoTune2
+Type
+Engine
+Cost
+300
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.02
+Weight Mod
+0.0
+Models
+
+Prerequisite
+DynoTune1 & FuelSystem & ( SportExhaust | RaceExhaust | FIExhaust ) & SportEcu
+Incompatible
+
+Incompatible Trucks
+
+Description
+The Dyno Tune Level 2 process involves putting the vehicle on a chassis dynamometer and making several adjustments to the engine in order to increase power. A Dyno Tune Level 2 can only be performed on a vehicle with a high capacity fuel system and an upgraded exhaust system. The vehicle must also have already had a Dyno Tune Level 1 performed.
+Notes
+
+--- Part 71 ---
+Name
+Dyno Tune Level 3
+Code
+DynoTune3
+Type
+Engine
+Cost
+2000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.04
+Weight Mod
+0.0
+Models
+
+Prerequisite
+DynoTune2 & FuelSystem & ( SportExhaust | RaceExhaust | FIExhaust ) & RaceEcu
+Incompatible
+
+Incompatible Trucks
+
+Description
+The Dyno Tune Level 3 is performed by an experienced tuner. The process involves putting the vehicle on a chassis dynamometer and tuning the engine for a custom EFI system. A Dyno Tune Level 3 can only be performed on a vehicle that has previously had a Dyno Tune Level 2 and is equipped with a programmable EFI system.
+Notes
+
+--- Part 72 ---
+Name
+Dyno Tune Level 4
+Code
+DynoTune4
+Type
+Engine
+Cost
+10000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.08
+Weight Mod
+0.0
+Models
+
+Prerequisite
+DynoTune3 & FuelSystem & ( SportExhaust | RaceExhaust | FIExhaust ) & Efi & RaceIgnitionSystem
+Incompatible
+
+Incompatible Trucks
+
+Description
+The Dyno Tune Level 4 can only be performed by a shop with a stand alone engine dynamometer. The process involves pulling the motor from the vehicle and tuning the EFI system to optimize the engines power. A Dyno Tune Level 4 can only be performed on a vehicle with a highly modified engine and an EFI system. To Perform a a Dyno Tune Level 4 the vehicle must already have had a Dyno Tune Level 3.
+Notes
+
+--- Part 73 ---
+Name
+2 inch Lift Kit
+Code
+2LiftKit
+Type
+Suspension
+Cost
+1000
+Aero Mod
+ 
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 6LiftKit 8LiftKit 10LiftKit 12LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The two inch lift kit lifts the suspension on your vehicle so that you gain two more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 74 ---
+Name
+4 inch Lift Kit
+Code
+4LiftKit
+Type
+Suspension
+Cost
+2000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+2LiftKit 6LiftKit 8LiftKit 10LiftKit 12LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The four inch lift kit lifts the suspension on your vehicle so that you gain four more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 75 ---
+Name
+6 inch Lift Kit
+Code
+6LiftKit
+Type
+Suspension
+Cost
+4000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 2LiftKit 8LiftKit 10LiftKit 12LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The six inch lift kit lifts the suspension on your vehicle so that you gain six more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 76 ---
+Name
+8 inch Lift Kit
+Code
+8LiftKit
+Type
+Suspension
+Cost
+8000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 6LiftKit 2LiftKit 10LiftKit 12LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The eight inch lift kit lifts the suspension on your vehicle so that you gain eight more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 77 ---
+Name
+10 inch Lift Kit
+Code
+10LiftKit
+Type
+Suspension
+Cost
+16000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 6LiftKit 2LiftKit 8LiftKit 12LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The ten inch lift kit lifts the suspension on your vehicle so that you gain two more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 78 ---
+Name
+12 inch Lift Kit
+Code
+12LiftKit
+Type
+Suspension
+Cost
+32000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 6LiftKit 2LiftKit 8LiftKit 10LiftKit 14LiftKit
+Incompatible Trucks
+
+Description
+The twelve inch lift kit lifts the suspension and body on your vehicle so that you gain twelve more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 79 ---
+Name
+14 inch Lift Kit
+Code
+14LiftKit
+Type
+Suspension
+Cost
+64000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.0
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+4LiftKit 6LiftKit 2LiftKit 8LiftKit 10LiftKit 12LiftKit
+Incompatible Trucks
+
+Description
+The fourteen inch lift kit lifts the suspension on your vehicle so that you gain fourteen more inches of ground clearance. This lift will allow the vehicle to clear larger obstacles as well as fit larger tires. Be careful as raising the vehicle will also raise your center of gravity which will make the vehicle a little more prone to tipping.
+Notes
+
+--- Part 80 ---
+Name
+Sport Springs/Shocks
+Code
+SportSprings
+Type
+Suspension
+Cost
+570
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+RaceSprings 12RaceSprings 18RaceSprings 24RaceSprings 30RaceSprings
+Incompatible Trucks
+
+Description
+The sport spring/shock kit replaces the stock springs and shocks with ones that are slightly firmer. This kit will allow the vehicle to be a little more aggressive in cornering maneuvers.
+Notes
+
+--- Part 81 ---
+Name
+RaceSprings/Shocks
+Code
+RaceSprings
+Type
+Suspension
+Cost
+1050
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.02
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings 12RaceSprings 18RaceSprings 24RaceSprings 30RaceSprings
+Incompatible Trucks
+
+Description
+The race spring/shock kit allows the driver to adjust spring rates and damper rates depending on the drivers preference. The race spring/shock kit does not increase the suspension travel of the vehicle.
+Notes
+
+--- Part 82 ---
+Name
+12 Inch Race Springs/Shocks
+Code
+12RaceSprings
+Type
+Suspension
+Cost
+7500
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings RaceSprings 18RaceSprings 24RaceSprings 30RaceSprings 36RaceSprings
+Incompatible Trucks
+
+Description
+In addition to the race spring/shock kit the 12 inch kit replaces suspension arms to increase suspension travel to 12 inches. Greater suspension travel will allow the vehicle to handle rough terrain without bottoming out the suspension.
+Notes
+
+--- Part 83 ---
+Name
+18 Inch Race Springs/Shocks
+Code
+18RaceSprings
+Type
+Suspension
+Cost
+10000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings RaceSprings 12RaceSprings 24RaceSprings 30RaceSprings 36RaceSprings
+Incompatible Trucks
+
+Description
+The 18 inch spring/shock kit increases suspension travel to 18 inches by replacing the suspension arms with longer units.
+Notes
+
+--- Part 84 ---
+Name
+24 Inch Race Springs/Shocks
+Code
+24RaceSprings
+Type
+Suspension
+Cost
+15000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings RaceSprings 12RaceSprings 18RaceSprings 30RaceSprings 36RaceSprings
+Incompatible Trucks
+
+Description
+The 24 inch spring/damper kit increases suspension travel to 24 inches. The 24 inch dampers have external reservoirs for improved unsprung suspension weight.
+Notes
+
+--- Part 85 ---
+Name
+30 Inch Race Springs/Shocks
+Code
+30RaceSprings
+Type
+Suspension
+Cost
+25000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings RaceSprings 12RaceSprings 18RaceSprings 24RaceSprings 36RaceSprings
+Incompatible Trucks
+
+Description
+The 30 inch race spring/damper kit increases suspension travel to 30 inches. This kit can only be fitted to vehicles that have a tube frame chassis.
+Notes
+
+--- Part 86 ---
+Name
+36 Inch Race Springs/Shocks
+Code
+36RaceSprings
+Type
+Suspension
+Cost
+45000
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+0.0
+Models
+
+Prerequisite
+
+Incompatible
+SportSprings RaceSprings 12RaceSprings 18RaceSprings 24RaceSprings 30RaceSprings
+Incompatible Trucks
+
+Description
+The 36 inch race spring/damper kit increases suspension travel to 36 inches. This kit can only be fitted to vehicles that have a tube frame chassis.
+Notes
+
+--- Part 87 ---
+Name
+Front Strut Tower Bars
+Code
+StrutTowerBars
+Type
+Suspension
+Cost
+375
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+10
+Models
+
+Prerequisite
+
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+A front strut tower bar connects the two upper strut towers with metal bracing to prevent movement of the towers and frame under cornering load.
+Notes
+
+--- Part 88 ---
+Name
+Front Cross Brace
+Code
+FrontCrossBrace
+Type
+Suspension
+Cost
+575
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+10
+Models
+
+Prerequisite
+
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+A front cross brace helps stiffen up the front of the chassis. The bracing makes sure that the suspension location points do not move and that the front frame twists less under cornering load.
+Notes
+
+--- Part 89 ---
+Name
+Rear Cross Brace
+Code
+RearCrossBrace
+Type
+Suspension
+Cost
+575
+Aero Mod
+0.0
+Brake Mod
+0.0
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+10
+Models
+
+Prerequisite
+
+Incompatible
+Tubeframechassis
+Incompatible Trucks
+
+Description
+A rear cross brace helps stiffen up the rear of the chassis. The bracing makes sure that the suspension location points do not move and that the rear frame twists less under cornering load.
+Notes
+
+--- Part 90 ---
+Name
+31 x10.50R15 Baja T/A Tires
+Code
+31Tire
+Type
+Tires
+Cost
+1000
+Aero Mod
+0.025
+Brake Mod
+-0.1
+CG Mod
+0.0
+Tire CF Mod
+0.01
+Torque Mod
+0.0
+Weight Mod
+50
+Models
+31x10_
+Prerequisite
+
+Incompatible
+31RaceTire 33Tire 33RaceTire 35Tire 35RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 31 tire gives your vehicle greater ground clearance and a larger radius which makes it easier to drive over large rocks and other obstacles. 31 Tires can be placed on most vehicles without clearance problems. 31 tires do come with drawbacks though. A 31 tires will slightly increase the unsprung weight of the suspension making it more difficult for a stock suspension to control. A 31 tires also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you may want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration.
+Notes
+
+--- Part 91 ---
+Name
+33 x12.50R15 Baja T/A Tires
+Code
+33Tire
+Type
+Tires
+Cost
+2000
+Aero Mod
+0.05
+Brake Mod
+-0.125
+CG Mod
+0.0
+Tire CF Mod
+0.02
+Torque Mod
+0.0
+Weight Mod
+75
+Models
+33x12_
+Prerequisite
+( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) | ( 6LiftKit | 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+33RaceTire 31Tire 31RaceTire 35Tire 35RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 33 tire gives your vehicle greater ground clearance and a larger radius which makes it easier to drive over large rocks and other obstacles. On most vehicles, a 33 tire usually requires modified fenders and/or an adequate lift so that there will not be any clearance problems. 33 tires have the same drawbacks as a 31 tire except a little bit more. 33 tires will increase the unsprung weight of the suspension making it difficult for a stock suspension to control them. A 33 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you may want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade. or (2) A six inch or greater lift kit.
+Notes
+
+--- Part 92 ---
+Name
+35 x12.50R17 Baja T/A Tires
+Code
+35Tire
+Type
+Tires
+Cost
+4000
+Aero Mod
+0.075
+Brake Mod
+-0.15
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+100
+Models
+35x12_
+Prerequisite
+( ( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 2LiftKit | 4LiftKit | 6LiftKit ) ) | ( 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+35RaceTire 33Tire 33RaceTire 31Tire 31RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 35 tire is used by most high end off-road race trucks. A 35 tire gives your vehicle superior ground clearance and can drive over most medium sized rocks with ease. All vehicles using 35 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 35 tires  have the same drawbacks as a 33 tire except a little bit more. 35 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 35 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade along with a two inch or greater lift kit. or (2) An eight inch or greater lift kit.
+Notes
+
+--- Part 93 ---
+Name
+37 x12.50R17 Baja T/A Tires
+Code
+37Tire
+Type
+Tires
+Cost
+8000
+Aero Mod
+0.1
+Brake Mod
+-0.175
+CG Mod
+0.0
+Tire CF Mod
+0.04
+Torque Mod
+0.0
+Weight Mod
+125
+Models
+37x12_
+Prerequisite
+( ( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 4LiftKit | 6LiftKit | 8LiftKit ) ) | ( 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+37RaceTire 33Tire 33RaceTire 35Tire 35RaceTire 31Tire 31RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 37 tire is the ultimate off-road tire. A 37 tire gives your vehicle the best ground clearance and can drive over most medium to large sized rocks with ease. All vehicles using 37 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 37 tires  have the same drawbacks as a 35 tire except a little bit more. 37 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 37 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade along with a four inch or greater lift kit. or (2) A ten inch or greater lift kit.
+Notes
+
+--- Part 94 ---
+Name
+38 x15.5R15 Tires
+Code
+38Tire
+Type
+Tires
+Cost
+16000
+Aero Mod
+0.125
+Brake Mod
+-0.225
+CG Mod
+0.0
+Tire CF Mod
+0.04
+Torque Mod
+0.0
+Weight Mod
+175
+Models
+38x15_
+Prerequisite
+( ( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 6LiftKit | 8LiftKit | 10LiftKit ) ) | ( 12LiftKit | 14LiftKit )
+Incompatible
+37RaceTire 33Tire 33RaceTire 35Tire 35RaceTire 31Tire 31RaceTire 37Tire 44Tire
+Incompatible Trucks
+
+Description
+A 38 tire is the second biggest off-road tire available. A 38 tire gives your vehicle the best ground clearance and can drive over most medium to large sized rocks with ease. All vehicles using 38 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 38 tires have the same drawbacks as a 37 tire except a little bit more. 38 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 38 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade along with a six inch or greater lift kit. or (2) A twelve inch or greater lift kit.
+Notes
+
+--- Part 95 ---
+Name
+44 x15.50R17 Tires
+Code
+44Tire
+Type
+Tires
+Cost
+16000
+Aero Mod
+0.1
+Brake Mod
+-0.175
+CG Mod
+0.0
+Tire CF Mod
+0.05
+Torque Mod
+0.0
+Weight Mod
+125
+Models
+44x15_
+Prerequisite
+( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 12LiftKit | 14LiftKit )
+Incompatible
+37Tire 33Tire 33RaceTire 35Tire 35RaceTire 31Tire 31RaceTire 38Tire 37RaceTire
+Incompatible Trucks
+
+Description
+A 44 tire is the biggest off-road tire available. A 44 tire gives your vehicle the best ground clearance and can drive over most medium to large sized rocks with ease. All vehicles using 44 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 44 tires have the same drawbacks as a 38 tire except a more. 44 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 44 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with a fender or body upgrade along with a twelve inch or greater lift kit.
+Notes
+
+--- Part 96 ---
+Name
+31 x10.50R15 Baja T/A Race Tires
+Code
+31RaceTire
+Type
+Tires
+Cost
+2000
+Aero Mod
+0.025
+Brake Mod
+-0.1
+CG Mod
+0.0
+Tire CF Mod
+0.02
+Torque Mod
+0.0
+Weight Mod
+50
+Models
+31x10_
+Prerequisite
+
+Incompatible
+31Tire 33Tire 33RaceTire 35Tire 35RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 31 tire gives your vehicle greater ground clearance and a larger radius which makes it easier to drive over large rocks and other obstacles. 31 Tires can be placed on most vehicles without clearance problems. 31 tires do come with drawbacks though. A 31 tires will slightly increase the unsprung weight of the suspension making it more difficult for a stock suspension to control. A 31 tires also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you may want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration.
+Notes
+
+--- Part 97 ---
+Name
+33 x12.50R15 Baja T/A Race Tires
+Code
+33RaceTire
+Type
+Tires
+Cost
+4000
+Aero Mod
+0.05
+Brake Mod
+-0.125
+CG Mod
+0.0
+Tire CF Mod
+0.03
+Torque Mod
+0.0
+Weight Mod
+75
+Models
+33x12_
+Prerequisite
+( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) | ( 6LiftKit | 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+33Tire 31Tire 31RaceTire 35Tire 35RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 33 tire gives your vehicle greater ground clearance and a larger radius which makes it easier to drive over large rocks and other obstacles. On most vehicles, a 33 tire usually requires modified fenders and/or an adequate lift so that there will not be any clearance problems. 33 tires  have the same drawbacks as a 31 tire except a little bit more. 33 tires will increase the unsprung weight of the suspension making it difficult for a stock suspension to control them. A 33 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you may want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade. or (2) A six inch or greater lift kit.
+Notes
+
+--- Part 98 ---
+Name
+35 x12.50R17 Baja T/A Race Tires
+Code
+35RaceTire
+Type
+Tires
+Cost
+8000
+Aero Mod
+0.075
+Brake Mod
+-0.15
+CG Mod
+0.0
+Tire CF Mod
+0.04
+Torque Mod
+0.0
+Weight Mod
+100
+Models
+35x12_
+Prerequisite
+( ( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 2LiftKit | 4LiftKit | 6LiftKit | 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit ) ) | ( 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+35Tire 33Tire 33RaceTire 31Tire 31RaceTire 37Tire 37RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 35 tire is used by most high end off-road race trucks. A 35 tire gives your vehicle superior ground clearance and can drive over most medium sized rocks with ease. All vehicles using 35 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 35 tires have the same drawbacks as a 33 tire except a little bit more. 35 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 35 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade along with a two inch or greater lift kit. or (2) An eight inch or greater lift kit.
+Notes
+
+--- Part 99 ---
+Name
+37 x12.50R17 Baja T/A Race Tires
+Code
+37RaceTire
+Type
+Tires
+Cost
+16000
+Aero Mod
+0.1
+Brake Mod
+-0.175
+CG Mod
+0.0
+Tire CF Mod
+0.05
+Torque Mod
+0.0
+Weight Mod
+125
+Models
+37x12_
+Prerequisite
+( ( FiberglassHood | CarbonHood | FiberglassBody | CarbonFiberBody ) & ( 4LiftKit | 6LiftKit | 8LiftKit | 10LiftKit | 12LiftKit | 14LiftKit ) ) | ( 10LiftKit | 12LiftKit | 14LiftKit )
+Incompatible
+37Tire 33Tire 33RaceTire 35Tire 35RaceTire 31Tire 31RaceTire 38Tire 44Tire
+Incompatible Trucks
+
+Description
+A 37 tire is the ultimate off-road tire. A 37 tire gives your vehicle the best ground clearance and can drive over most medium to large sized rocks with ease. All vehicles using 37 tires must have modified fenders and/or an adequate lift in order to fit them without clearance problems. 37 tires have the same drawbacks as a 35 tire except a little bit more. 37 tires will increase the unsprung weight of the suspension requiring a modified suspension to adequately control them. A 37 tire also has a larger radius which results in decreased acceleration and braking capability. If you purchase these tires you will want to upgrade the brakes and use a lower axle ratio to compensate for the reduced acceleration. In order to fit these tires the vehicle must be equipped with one of the following: (1) Fender or body upgrade along with a four inch or greater lift kit. or (2) A ten inch or greater lift kit.
+Notes
+
