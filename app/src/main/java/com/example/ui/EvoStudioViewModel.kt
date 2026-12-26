@@ -220,7 +220,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               activeModel = model,
               activeTrack = null,
               activeTrackItem = null,
-              stageTexture = tex ?: it.stageTexture,
+              stageTexture = tex,
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,

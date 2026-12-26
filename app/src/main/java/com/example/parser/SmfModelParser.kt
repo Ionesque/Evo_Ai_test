@@ -20,6 +20,7 @@ object SmfModelParser {
   fun parse(fileName: String, text: String): EvoModel3D {
     val cleanedLines =
       text
+        .removePrefix("\uFEFF")
         .lineSequence()
         .map { stripComments(it).trim() }
         .filter { it.isNotEmpty() }
@@ -29,16 +30,16 @@ object SmfModelParser {
       return emptyModel(fileName, "Empty plain-text model")
     }
 
-    val isObj =
-      fileName.endsWith(".obj", ignoreCase = true) ||
-        (cleanedLines.any { it.startsWith("v ") || it.startsWith("vn ") || it.startsWith("f ") } &&
-          !containsSmfKeywords(cleanedLines))
-
     val parsed =
-      if (isObj) {
-        parseObj(fileName, cleanedLines)
-      } else {
-        parseSmf(fileName, cleanedLines)
+      when {
+        cleanedLines[0].equals("C3DModel", ignoreCase = true) ->
+          parseC3DModel(fileName, cleanedLines)
+        fileName.endsWith(".obj", ignoreCase = true) ||
+          (cleanedLines.any { it.startsWith("v ") || it.startsWith("vn ") || it.startsWith("f ") } &&
+            !containsSmfKeywords(cleanedLines)) ->
+          parseObj(fileName, cleanedLines)
+        else ->
+          parseSmf(fileName, cleanedLines)
       }
 
     return finalizeBoundsAndNormals(parsed)
@@ -60,9 +61,179 @@ object SmfModelParser {
         lower.startsWith("polys") ||
         lower.startsWith("trilist") ||
         lower.startsWith("smf") ||
+        lower.startsWith("c3dmodel") ||
         lower.startsWith("part ") ||
         lower.startsWith("submodel")
     }
+  }
+
+  /**
+   * Dedicated parser for Terminal Reality / 4x4 Evolution Build 5 "C3DModel" plain-text SMF files.
+   *
+   * Structure:
+   *   C3DModel
+   *   <version: 3|4|...>
+   *   <lodCount>
+   *   [<lodIndex>,<lodRange>  (version >= 4)]
+   *   <blendMode: OPAQUE|TRANSPARENT|...>
+   *   <numParts>
+   *   <numMaterials>
+   *   <numVerts>,<numFrames>,<numFaces>,<flags>
+   *   <diffuse>,<specular>,<specPower>,<texIdx>,<flags>,<texture.raw>
+   *   ... (numVerts * numFrames vertex lines: x,y,z,nx,ny,nz,u,v)
+   *   ... (numFaces face lines: i0,i1,i2[,matIdx])
+   */
+  private fun parseC3DModel(fileName: String, lines: List<String>): EvoModel3D {
+    val subMeshes = mutableListOf<EvoSubMesh>()
+    val textureRefs = mutableListOf<String>()
+    val summaryNotes = mutableListOf<String>()
+
+    val version = lines.getOrNull(1)?.trim()?.toIntOrNull() ?: 3
+    var blendMode = "OPAQUE"
+    var expectedLodParts = -1
+    var totalAnimFrames = 1
+
+    var currentTexture: String? = null
+    var expectedVerts = 0
+    var expectedFrames = 1
+    var vertexLinesRemaining = 0
+    var facesRemaining = 0
+    var currentVerts = mutableListOf<EvoVertex>()
+    var currentFaces = mutableListOf<EvoFace>()
+    var partIndex = 0
+
+    fun flushPart() {
+      if (currentVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
+        partIndex++
+        val partTitle =
+          if (partIndex == 1) fileName.substringBeforeLast('.') else "${fileName.substringBeforeLast('.')}_$partIndex"
+        val normalizedFaces = normalizeFaceIndexBase(currentFaces, currentVerts.size)
+        subMeshes +=
+          EvoSubMesh(
+            name = partTitle,
+            textureName = currentTexture ?: textureRefs.firstOrNull(),
+            vertices = currentVerts,
+            faces = normalizedFaces,
+          )
+      }
+      currentVerts = mutableListOf()
+      currentFaces = mutableListOf()
+      vertexLinesRemaining = 0
+      facesRemaining = 0
+    }
+
+    // Start scanning from line 2 (after "C3DModel" and version)
+    var seenFirstLodRange = false
+    for (idx in 2 until lines.size) {
+      val line = lines[idx]
+      val tokens = splitTokens(line)
+      if (tokens.isEmpty()) continue
+
+      // Check for material/texture line first (e.g. "1.0,1.0,32.0,0,0,STEERINGWHE.RAW")
+      val explicitTex = extractTextureFilename(tokens)
+      if (explicitTex != null || (tokens.size >= 6 && tokens.last().toFloatOrNull() == null)) {
+        val tex = (explicitTex ?: tokens.last()).trim('"', '\'', ',')
+        if (tex.isNotEmpty() && !tex.equals("none", ignoreCase = true)) {
+          currentTexture = tex
+          if (tex !in textureRefs) textureRefs += tex
+        }
+        continue
+      }
+
+      // If currently consuming vertex lines (Frame 0 + subsequent animation frames)
+      if (vertexLinesRemaining > 0) {
+        val isPureIntFaceEarly =
+          currentVerts.size >= expectedVerts &&
+            tokens.size in 3..4 &&
+            tokens.all { !it.contains('.') && it.toIntOrNull() != null }
+        if (!isPureIntFaceEarly) {
+          val v = parseVertexTokens(tokens)
+          if (v != null) {
+            if (currentVerts.size < expectedVerts) {
+              currentVerts += v
+            }
+            vertexLinesRemaining--
+            continue
+          }
+        } else {
+          // Fewer vertex lines than expected; transition cleanly to faces
+          vertexLinesRemaining = 0
+        }
+      }
+
+      // If currently consuming face lines for the active part
+      if (facesRemaining > 0) {
+        val ints = tokens.mapNotNull { it.substringBefore('/').toIntOrNull() }
+        if (ints.size >= 3 && tokens.all { !it.contains('.') }) {
+          val i0 = ints[0]
+          val i1 = ints[1]
+          val i2 = ints[2]
+          val texIdx = ints.getOrElse(3) { 0 }
+          if (i0 in 0..currentVerts.size && i1 in 0..currentVerts.size && i2 in 0..currentVerts.size) {
+            currentFaces += EvoFace(i0, i1, i2, texIdx)
+          }
+          facesRemaining--
+          if (facesRemaining == 0) {
+            flushPart()
+          }
+          continue
+        }
+      }
+
+      // Between parts / inside C3DModel headers:
+      // 1) LOD header in v4+ e.g. "0,50.000000" -> stop after LOD 0 is complete so LOD 1 doesn't overlap
+      if (tokens.size == 2 && tokens[0].toIntOrNull() != null && tokens[1].toFloatOrNull() != null && tokens[1].contains('.')) {
+        if (seenFirstLodRange && subMeshes.isNotEmpty() && (expectedLodParts <= 0 || subMeshes.size >= expectedLodParts)) {
+          break
+        }
+        seenFirstLodRange = true
+        summaryNotes += "LOD ${tokens[0]} @ ${tokens[1]}"
+        continue
+      }
+
+      // 2) Render/blend mode keyword (OPAQUE, TRANSPARENT, GLOSS, etc.)
+      if (tokens.size == 1 && tokens[0].toFloatOrNull() == null && tokens[0].toIntOrNull() == null) {
+        blendMode = tokens[0].uppercase()
+        continue
+      }
+
+      // 3) 4-integer part descriptor: "<numVerts>,<numFrames>,<numFaces>,<flags>"
+      if (tokens.size == 4 && tokens.all { !it.contains('.') && it.toIntOrNull() != null }) {
+        flushPart()
+        expectedVerts = tokens[0].toInt().coerceAtLeast(0)
+        expectedFrames = tokens[1].toInt().coerceAtLeast(1)
+        facesRemaining = tokens[2].toInt().coerceAtLeast(0)
+        vertexLinesRemaining = expectedVerts * expectedFrames
+        if (expectedFrames > totalAnimFrames) totalAnimFrames = expectedFrames
+        continue
+      }
+
+      // 4) Track part count hint if single integer right after blend mode
+      val singleInt = if (tokens.size == 1) tokens[0].toIntOrNull() else null
+      if (singleInt != null && seenFirstLodRange && expectedLodParts < 0 && singleInt > 0) {
+        expectedLodParts = singleInt
+      }
+    }
+
+    flushPart()
+
+    val frameNote = if (totalAnimFrames > 1) "$totalAnimFrames anim frames (Frame 0 shown)" else "Static mesh"
+    val formatLabel =
+      if (subMeshes.isNotEmpty()) {
+        "TRI C3DModel v$version (${subMeshes.size} mesh${if (subMeshes.size > 1) "es" else ""})"
+      } else {
+        "Empty C3DModel v$version"
+      }
+
+    return EvoModel3D(
+      name = fileName,
+      formatLabel = formatLabel,
+      subMeshes = subMeshes,
+      textureRefs = textureRefs,
+      minBounds = Vec3(0f, 0f, 0f),
+      maxBounds = Vec3(0f, 0f, 0f),
+      rawSummary = (listOf("C3DModel v$version", blendMode, frameNote) + summaryNotes).joinToString(" • "),
+    )
   }
 
   private fun parseSmf(fileName: String, lines: List<String>): EvoModel3D {
@@ -592,7 +763,7 @@ object SmfModelParser {
   }
 
   private fun parseVertexTokens(tokens: List<String>): EvoVertex? {
-    val nums = tokens.mapNotNull { it.toFloatOrNull() }
+    val nums = tokens.mapNotNull { it.toFloatOrNull()?.takeIf(Float::isFinite) }
     return when {
       nums.size >= 8 ->
         EvoVertex(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], nums[6], nums[7])
@@ -662,13 +833,17 @@ object SmfModelParser {
     if (nextTokens.isEmpty()) return LookaheadKind.NONE
     if (extractTextureFilename(nextTokens) != null) return LookaheadKind.TEXTURE
     val cleaned = stripOptionalIndexPrefix(nextTokens)
-    val floats = cleaned.mapNotNull { it.toFloatOrNull() }
+    val floats = cleaned.mapNotNull { it.toFloatOrNull()?.takeIf(Float::isFinite) }
     val ints = cleaned.mapNotNull { it.toIntOrNull() }
+    // A 4-integer tuple without decimals (e.g. "19,1,20,0") is a header count descriptor, not a vertex
+    if (cleaned.size == 4 && ints.size == 4 && cleaned.none { it.contains('.') }) {
+      return LookaheadKind.NONE
+    }
     return when {
       hasVertices && looksLikePerFaceUvLine(cleaned) -> LookaheadKind.FACE
       hasVertices && ints.size >= 3 && ints.size == cleaned.size -> LookaheadKind.FACE
       floats.size >= 3 && cleaned.any { it.contains('.') } -> LookaheadKind.VERTEX
-      !hasVertices && floats.size >= 3 -> LookaheadKind.VERTEX
+      !hasVertices && floats.size in listOf(3, 5, 6, 8) -> LookaheadKind.VERTEX
       else -> LookaheadKind.NONE
     }
   }

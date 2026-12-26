@@ -111,6 +111,46 @@ class EvoParsersTest {
   }
 
   @Test
+  fun `parse real Build 5 Demo C3DModel SMF files without distant outlier vertices`() {
+    fun loadDemoSmf(name: String): String {
+      val candidates = listOf(java.io.File("../DemoData/$name"), java.io.File("DemoData/$name"))
+      val file = candidates.firstOrNull { it.exists() }
+      assertNotNull("Missing sample file $name in DemoData", file)
+      return file!!.readText(Charsets.UTF_8)
+    }
+
+    val stwheel = SmfModelParser.parse("STWHEEL.SMF", loadDemoSmf("STWHEEL.SMF"))
+    assertEquals(1, stwheel.subMeshes.size)
+    assertEquals(74, stwheel.totalVertices)
+    assertEquals(62, stwheel.totalFaces)
+    assertEquals(listOf("STEERINGWHE.RAW"), stwheel.textureRefs)
+    assertTrue("STWHEEL bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.x < 2.0f && stwheel.minBounds.x > -2.0f)
+    assertTrue("STWHEEL Y bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.y < 2.0f && stwheel.minBounds.y > -2.0f)
+    assertTrue("STWHEEL Z bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.z < 2.0f && stwheel.minBounds.z > -2.0f)
+
+    val torso = SmfModelParser.parse("TORSO.SMF", loadDemoSmf("TORSO.SMF"))
+    assertEquals(1, torso.subMeshes.size)
+    assertEquals(19, torso.totalVertices)
+    assertEquals(20, torso.totalFaces)
+    assertEquals(listOf("TORSO.RAW"), torso.textureRefs)
+    assertTrue("TORSO bounds too large: ${torso.maxBounds}", torso.maxBounds.x < 2.5f && torso.minBounds.x > -2.5f)
+
+    val larmst = SmfModelParser.parse("LARMST.SMF", loadDemoSmf("LARMST.SMF"))
+    assertEquals(1, larmst.subMeshes.size)
+    assertEquals(15, larmst.totalVertices)
+    assertEquals(13, larmst.totalFaces)
+    assertEquals(listOf("LEFTARM.RAW"), larmst.textureRefs)
+    assertTrue("LARMST bounds too large: ${larmst.maxBounds}", larmst.maxBounds.x < 2.5f && larmst.minBounds.x > -2.5f)
+
+    val rarmshb = SmfModelParser.parse("RARMSHB.SMF", loadDemoSmf("RARMSHB.SMF"))
+    assertEquals(1, rarmshb.subMeshes.size)
+    assertEquals(15, rarmshb.totalVertices)
+    assertEquals(13, rarmshb.totalFaces)
+    assertEquals(listOf("RIGHTARM-SH.RAW"), rarmshb.textureRefs)
+    assertTrue("RARMSHB bounds too large: ${rarmshb.maxBounds}", rarmshb.maxBounds.x < 2.5f && rarmshb.minBounds.x > -2.5f)
+  }
+
+  @Test
   fun `parse plain text LVL track with heightmap raw`() {
     val lvl =
       """
