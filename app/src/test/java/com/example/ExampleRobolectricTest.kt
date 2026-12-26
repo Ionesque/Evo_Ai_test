@@ -726,4 +726,142 @@ class ExampleRobolectricTest {
     assertEquals("6-Inch Trail Lift", cat.parts[0].displayName)
     assertEquals(listOf("6LiftKit", "33Tire"), cat.parts[2].prerequisites)
   }
+
+  @Test
+  fun `truck model submeshes control parts txt availability auto-enable unlisted parts and replace tires`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val demoPartsCandidates = listOf(java.io.File("../DemoData/PARTS.TXT"), java.io.File("DemoData/PARTS.TXT"))
+    val demoPartsFile = demoPartsCandidates.firstOrNull { it.exists() }
+    assertTrue("Missing DemoData/PARTS.TXT", demoPartsFile != null)
+
+    fun makeTriSmf(vararg partNames: String): ByteArray {
+      val vertsPerPart = 3
+      val facesPerPart = 1
+      val totalVerts = partNames.size * vertsPerPart
+      val totalFaces = partNames.size * facesPerPart
+      val sb = StringBuilder()
+      sb.appendLine("C3DModel")
+      sb.appendLine(totalVerts)
+      sb.appendLine(totalFaces)
+      sb.appendLine("OPAQUE")
+      sb.appendLine(partNames.size)
+      sb.appendLine(1)
+      partNames.forEach { part ->
+        sb.appendLine(part)
+        sb.appendLine("3,1,1,0")
+        sb.appendLine("1.0,1.0,32.0,0,0,xtest.raw")
+        sb.appendLine("0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0")
+        sb.appendLine("1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0")
+        sb.appendLine("0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0")
+        sb.appendLine("0,1,2")
+      }
+      return sb.toString().toByteArray(Charsets.US_ASCII)
+    }
+
+    val trkBytes =
+      """
+      version
+      6
+      truckName
+      Parts Filter Test Truck
+      truckModelBaseName
+      xtest
+      tireModelBaseName
+      xtire
+      faxle.rtire.static_bpos
+      +2.5,-0.7,+4.5
+      faxle.ltire.static_bpos
+      -2.5,-0.7,+4.5
+      raxle.rtire.static_bpos
+      +2.5,-0.7,-4.0
+      raxle.ltire.static_bpos
+      -2.5,-0.7,-4.0
+      numStockParts
+      0
+      stockPartList[]
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("data/PARTS.TXT", demoPartsFile!!.readBytes())
+      put("trucks/testparts.trk", trkBytes)
+      // Body SMF includes BODY, CAB (not in parts.txt -> auto-enabled) and MUDFLPS (in parts.txt -> MudFlaps),
+      // while omitting BUSHBAR (Bushguard must be unavailable).
+      put("models/xtest.smf", makeTriSmf("BODY", "CAB", "MUDFLPS"))
+      put("models/xtire16L.smf", makeTriSmf("TIRE"))
+      put("models/xtire16R.smf", makeTriSmf("TIRE"))
+      put("models/31x10_16L.smf", makeTriSmf("TIRE31"))
+      put("models/31x10_16R.smf", makeTriSmf("TIRE31"))
+      put("models/31x10_12L.smf", makeTriSmf("TIRE31"))
+      put("models/31x10_12R.smf", makeTriSmf("TIRE31"))
+      put("models/31x10_08L.smf", makeTriSmf("TIRE31"))
+      put("models/31x10_08R.smf", makeTriSmf("TIRE31"))
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "parts_model.zip", "pmodel", items, pods)
+    val catalogs = repo.loadPartsCatalogs(items)
+    assertEquals(1, catalogs.size)
+    val partsCatalog = catalogs[0]
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    // 1. Default stock assembly: BODY & CAB auto-enabled, MudFlaps available but not yet equipped, Bushguard unavailable
+    val defaultAsm = repo.loadTruckAssembly(trkItem, items, partsCatalog = partsCatalog)
+    val res = defaultAsm.partsResolution!!
+    assertTrue(res.hasPartsCatalog)
+    assertTrue(res.autoEnabledSubMeshNames.containsAll(listOf("BODY", "CAB")))
+    assertTrue(res.availableModelParts.any { it.id.equals("MudFlaps", ignoreCase = true) })
+    assertTrue(res.unavailableParts.any { it.part.id.equals("Bushguard", ignoreCase = true) && it.reason.contains("BUSHBAR") })
+    val defaultNames = defaultAsm.model.subMeshes.map { it.name }
+    assertTrue(defaultNames.contains("BODY"))
+    assertTrue(defaultNames.contains("CAB"))
+    assertTrue(!defaultNames.contains("MUDFLPS"))
+    assertEquals("xtire16L.smf", defaultAsm.resolvedLeftTireName)
+    assertEquals("xtire16R.smf", defaultAsm.resolvedRightTireName)
+
+    // 2. Equip MudFlaps + 31Tire (31x10_): MUDFLPS renders and 31x10_ replaces xtire across High/Med/Low LOD
+    val highCustom =
+      repo.loadTruckAssembly(
+        trkItem,
+        items,
+        detailLevel = TruckDetailLevel.HIGH,
+        partsCatalog = partsCatalog,
+        equippedPartIds = setOf("MudFlaps", "31Tire"),
+      )
+    val customNames = highCustom.model.subMeshes.map { it.name }
+    assertTrue(customNames.containsAll(listOf("BODY", "CAB", "MUDFLPS")))
+    assertEquals("31x10_", highCustom.partsResolution!!.activeTireModelOverride)
+    assertEquals("31x10_16L.smf", highCustom.resolvedLeftTireName)
+    assertEquals("31x10_16R.smf", highCustom.resolvedRightTireName)
+
+    val medCustom =
+      repo.loadTruckAssembly(
+        trkItem,
+        items,
+        detailLevel = TruckDetailLevel.MEDIUM,
+        partsCatalog = partsCatalog,
+        equippedPartIds = setOf("31Tire"),
+      )
+    assertEquals("31x10_12L.smf", medCustom.resolvedLeftTireName)
+    assertEquals("31x10_12R.smf", medCustom.resolvedRightTireName)
+
+    val lowCustom =
+      repo.loadTruckAssembly(
+        trkItem,
+        items,
+        detailLevel = TruckDetailLevel.LOW,
+        partsCatalog = partsCatalog,
+        equippedPartIds = setOf("31Tire"),
+      )
+    assertEquals("31x10_08L.smf", lowCustom.resolvedLeftTireName)
+    assertEquals("31x10_08R.smf", lowCustom.resolvedRightTireName)
+  }
 }

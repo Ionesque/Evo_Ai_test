@@ -22,6 +22,7 @@ import com.example.model.SpringType
 import com.example.model.SuspensionType
 import com.example.model.TruckDetailLevel
 import com.example.data.TruckAssemblyResult
+import com.example.data.TruckPartsResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +79,7 @@ data class EvoStudioUiState(
   val selectedPaintIndex: Int = 0,
   val applyTruckPaintTint: Boolean = true,
   val opaAsPaintMask: Boolean = true,
+  val equippedTruckPartIds: Set<String>? = null,
 
   // Texture Workbench State
   val activeTextureItem: EvoAssetItem? = null,
@@ -140,8 +142,8 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               statusBanner = "Loaded bundled 4x4 Evolution format demo assets",
             )
           }
-          preloadInitialItems(workspace.items)
           refreshPartsCatalogs(workspace.items, announceIfFound = false)
+          preloadInitialItems(workspace.items)
         }
         .onFailure { err ->
           _uiState.update {
@@ -182,8 +184,8 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
                   "Indexed ${workspace.items.size} assets across ${workspace.mountedPods.size} .POD archive(s)",
               )
             }
-            preloadInitialItems(workspace.items)
             refreshPartsCatalogs(workspace.items, announceIfFound = true)
+            preloadInitialItems(workspace.items)
           }
         }
         .onFailure { err ->
@@ -582,11 +584,56 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             rearSuspOverride = null,
             frontSpringOverride = null,
             rearSpringOverride = null,
+            equippedTruckPartIds = null,
             hiddenModelPartIndices = emptySet(),
           )
         }
         previewTruckInternal(item, onNavigateRoute)
       }
+  }
+
+  fun toggleTruckEquippedPart(partId: String) {
+    val cur = _uiState.value
+    val item = cur.activeTruckItem ?: return
+    val catalog = cur.activePartsCatalog
+    val baseEquipped =
+      cur.equippedTruckPartIds
+        ?: cur.truckAssembly?.partsResolution?.equippedPartIds
+        ?: cur.activeTruckSpec?.stockParts?.toSet()
+        ?: emptySet()
+    val next = baseEquipped.toMutableSet()
+    val targetPart = catalog?.parts?.firstOrNull { it.id.equals(partId, ignoreCase = true) }
+    val canonicalId = targetPart?.id ?: partId
+    val existing = next.firstOrNull { it.equals(canonicalId, ignoreCase = true) }
+    if (existing != null) {
+      next.remove(existing)
+    } else {
+      if (targetPart != null) {
+        val incompatLower = targetPart.incompatibles.map { it.lowercase() }.toSet()
+        next.removeAll { it.lowercase() in incompatLower }
+        if (TruckPartsResolver.isTirePart(targetPart)) {
+          val otherTireIdsLower =
+            catalog.parts
+              .filter { TruckPartsResolver.isTirePart(it) && !it.id.equals(canonicalId, ignoreCase = true) }
+              .map { it.id.lowercase() }
+              .toSet()
+          next.removeAll { it.lowercase() in otherTireIdsLower }
+        }
+      }
+      next.add(canonicalId)
+    }
+    _uiState.update { it.copy(equippedTruckPartIds = next) }
+    truckAssemblyJob?.cancel()
+    truckAssemblyJob = viewModelScope.launch { previewTruckInternal(item, onNavigateRoute = null) }
+  }
+
+  fun resetTruckEquippedParts() {
+    val item = _uiState.value.activeTruckItem
+    _uiState.update { it.copy(equippedTruckPartIds = null) }
+    if (item != null) {
+      truckAssemblyJob?.cancel()
+      truckAssemblyJob = viewModelScope.launch { previewTruckInternal(item, onNavigateRoute = null) }
+    }
   }
 
   fun setTruckDetailLevel(detailLevel: TruckDetailLevel) {
@@ -670,6 +717,8 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         frontSpringOverride = st.frontSpringOverride,
         rearSpringOverride = st.rearSpringOverride,
         steeringAngle = st.truckSteeringAngle,
+        partsCatalog = st.activePartsCatalog,
+        equippedPartIds = st.equippedTruckPartIds,
       )
     val text = repository.readAssetText(item.source)
     _uiState.update { cur ->
@@ -795,6 +844,8 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           applyPaintTint = st.applyTruckPaintTint,
           opaAsPaintMask = st.opaAsPaintMask,
           detailLevel = st.truckDetailLevel,
+          partsCatalog = st.activePartsCatalog,
+          equippedPartIds = st.equippedTruckPartIds,
         )
       _uiState.update {
         it.copy(
@@ -847,6 +898,10 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         statusBanner = foundMsg,
       )
     }
+    val activeTruck = _uiState.value.activeTruckItem
+    if (activeTruck != null) {
+      previewTruckInternal(activeTruck, onNavigateRoute = null)
+    }
   }
 
   fun selectPartsCatalog(index: Int) {
@@ -857,7 +912,13 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         activePartsCatalogIndex = safeIdx,
         selectedPartId = cat?.parts?.firstOrNull()?.id,
         simulatedInstalledPartIds = emptySet(),
+        equippedTruckPartIds = null,
       )
+    }
+    val activeTruck = _uiState.value.activeTruckItem
+    if (activeTruck != null) {
+      truckAssemblyJob?.cancel()
+      truckAssemblyJob = viewModelScope.launch { previewTruckInternal(activeTruck, onNavigateRoute = null) }
     }
   }
 

@@ -12,6 +12,7 @@ import com.example.model.DecodedTexture
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
 import com.example.model.EvoModel3D
+import com.example.model.EvoPartsCatalog
 import com.example.model.EvoSubMesh
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
@@ -69,6 +70,7 @@ data class TruckAssemblyResult(
   val resolvedLeftTireName: String?,
   val resolvedRightTireName: String?,
   val driverPartsFound: List<String> = emptyList(),
+  val partsResolution: TruckPartsResolution? = null,
 ) {
   val tireAssetFound: Boolean
     get() = leftTireAssetFound || rightTireAssetFound
@@ -549,6 +551,8 @@ class EvoContentRepository(private val context: Context) {
     frontSpringOverride: SpringType? = null,
     rearSpringOverride: SpringType? = null,
     steeringAngle: Float = 0f,
+    partsCatalog: EvoPartsCatalog? = null,
+    equippedPartIds: Set<String>? = null,
   ): TruckAssemblyResult =
     withContext(Dispatchers.IO) {
       val spec = TrackAndTruckParser.parseTruckSpec(truckItem.name, readAssetText(truckItem.source))
@@ -565,14 +569,12 @@ class EvoContentRepository(private val context: Context) {
         }
 
       val bodyItem = spec.modelRef?.let { findTruckBodyAsset(it, detailLevel, truckItem, catalog) }
-      val leftTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'L', detailLevel, truckItem, catalog) }
-      val rightTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'R', detailLevel, truckItem, catalog) }
       val axleItem = spec.axleModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
       val frontAxleFileItem = findModelAssetByBaseOrRef("axlef", truckItem, catalog)
       val rearAxleFileItem = findModelAssetByBaseOrRef("axler", truckItem, catalog)
 
       val texturesByName = LinkedHashMap<String, DecodedTexture>()
-      val rawBodySubMeshes = mutableListOf<EvoSubMesh>()
+      val allBodySubMeshes = mutableListOf<EvoSubMesh>()
       val wheelSubMeshes = mutableListOf<EvoSubMesh>()
       val textureRefs = mutableListOf<String>()
 
@@ -603,9 +605,29 @@ class EvoContentRepository(private val context: Context) {
 
       if (bodyItem != null) {
         val bodyModel = parseModelAsset(bodyItem)
-        rawBodySubMeshes += bodyModel.subMeshes
+        allBodySubMeshes += bodyModel.subMeshes
         loadModelTextures(bodyItem, bodyModel, withPaint = true)
       }
+
+      val partsResolution =
+        TruckPartsResolver.resolve(
+          spec = spec,
+          truckFileName = truckItem.name,
+          bodySubMeshes = allBodySubMeshes,
+          partsCatalog = partsCatalog,
+          equippedOverrideIds = equippedPartIds,
+        )
+
+      val rawBodySubMeshes =
+        allBodySubMeshes.filterIndexed { idx, _ -> idx in partsResolution.enabledSubMeshIndices }
+
+      // Tire exception: an equipped tire addon's model prefix (e.g. 31x10_) completely replaces spec.tireModelRef
+      val effectiveTireRef = partsResolution.activeTireModelOverride ?: spec.tireModelRef
+      val effectiveSpec =
+        if (effectiveTireRef != spec.tireModelRef) spec.copy(tireModelRef = effectiveTireRef) else spec
+
+      val leftTireItem = effectiveTireRef?.let { findTruckTireAsset(it, 'L', detailLevel, truckItem, catalog) }
+      val rightTireItem = effectiveTireRef?.let { findTruckTireAsset(it, 'R', detailLevel, truckItem, catalog) }
 
       // Load optional shock texture (e.g. susp.raw)
       var shockTextureLoaded = false
@@ -781,7 +803,7 @@ class EvoContentRepository(private val context: Context) {
         }
 
       TruckAssemblyResult(
-        spec = spec,
+        spec = effectiveSpec,
         model = assembledModel,
         texturesByName = texturesByName,
         primaryTexture = texturesByName.values.firstOrNull(),
@@ -799,6 +821,7 @@ class EvoContentRepository(private val context: Context) {
         resolvedLeftTireName = leftTireItem?.name,
         resolvedRightTireName = rightTireItem?.name,
         driverPartsFound = driverOutput.resolvedPartNames,
+        partsResolution = partsResolution,
       )
     }
 

@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ColorLens
@@ -82,6 +81,8 @@ fun TruckPreviewScreen(
   onToggleOpaPaintMask: () -> Unit,
   onChangeSteeringAngle: (Float) -> Unit,
   onResetSteeringAngle: () -> Unit,
+  onToggleEquippedPart: (String) -> Unit,
+  onResetEquippedParts: () -> Unit,
   onToggleWireframe: () -> Unit,
   onOpenFullStage: () -> Unit,
   onOpenSource: () -> Unit,
@@ -498,41 +499,24 @@ fun TruckPreviewScreen(
         }
       }
 
-      // Stock Parts Card (e.g. LiftKit, Tires, TurboCharger)
-      if (spec.stockParts.isNotEmpty()) {
-        item {
-          Card(
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Default.Build, contentDescription = null, tint = SageTeal, modifier = Modifier.size(18.dp))
-                Text("Stock Build Parts (${spec.stockParts.size})", style = MaterialTheme.typography.titleMedium)
-              }
-              FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                spec.stockParts.forEach { part ->
-                  Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = SageTeal.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, SageTeal.copy(alpha = 0.35f)),
-                  ) {
-                    Text(
-                      text = part,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = SageTeal,
-                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                  }
-                }
-              }
-            }
+      // Model-Available Addon Parts, Tires Replacement & Auto-Enabled SMF Submeshes
+      item {
+        val baseTrkTireRef =
+          if (assembly.partsResolution?.activeTireModelOverride != null) {
+            null
+          } else {
+            spec.tireModelRef
           }
-        }
+        TruckPartsResolutionCard(
+          spec = spec,
+          baseTrkTireRef = baseTrkTireRef ?: spec.tireModelRef,
+          resolution = assembly.partsResolution,
+          detailLevel = uiState.truckDetailLevel,
+          hasCustomOverrides = uiState.equippedTruckPartIds != null,
+          onToggleEquippedPart = onToggleEquippedPart,
+          onResetEquippedParts = onResetEquippedParts,
+          modifier = Modifier.fillMaxWidth(),
+        )
       }
     } else {
       item {

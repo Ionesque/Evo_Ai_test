@@ -549,75 +549,81 @@ class EvoParsersTest {
       """.trimIndent()
     val tsvCat = com.example.parser.PartsTxtParser.parse("parts.txt", tsv)
     assertEquals(3, tsvCat.parts.size)
-    assertEquals("Engine & Intake", tsvCat.parts[0].category)
+    assertEquals("Engine", tsvCat.parts[0].category)
     assertEquals(listOf("ColdAirIntake", "SportThrottleBody"), tsvCat.parts[2].prerequisites)
 
-    // 2. Braced block format + parts.loc localization
-    val braced =
+    // 2. Key-value fallback + parts.loc localization
+    val kvFallback =
       """
-      6LiftKit {
-        category = Suspension
-        cost = 1200
-        hp = +0
-        prereq = none
-      }
-      33Tire {
-        category = Tires
-        cost = 1800
-        prereq = 6LiftKit
-        incompatible = 38Tire
-      }
+      code = 6LiftKit
+      category = Suspension
+      cost = 1200
+      prereq = none
+      code = 33Tire
+      category = Tires
+      cost = 1800
+      prereq = 6LiftKit
+      incompatible = 38Tire
       """.trimIndent()
     val loc =
       """
       6LiftKit = "6-Inch Lift Kit|Raises ride height for larger tires."
-      PART_33Tire "33-Inch Off-Road Tires" "Extra mud traction."
+      PART_33Tire = "33-Inch Off-Road Tires|Extra mud traction."
       """.trimIndent()
-    val bracedCat = com.example.parser.PartsTxtParser.parse("parts.txt", braced, locText = loc, locFileName = "parts.loc")
-    assertEquals(2, bracedCat.parts.size)
-    assertEquals("6-Inch Lift Kit", bracedCat.parts[0].displayName)
-    assertEquals("Raises ride height for larger tires.", bracedCat.parts[0].description)
-    assertEquals("33-Inch Off-Road Tires", bracedCat.parts[1].displayName)
-    assertEquals(listOf("6LiftKit"), bracedCat.parts[1].prerequisites)
-    assertEquals(listOf("38Tire"), bracedCat.parts[1].incompatibles)
+    val kvCat = com.example.parser.PartsTxtParser.parse("parts.txt", kvFallback, locText = loc, locFileName = "parts.loc")
+    assertEquals(2, kvCat.parts.size)
+    assertEquals("6-Inch Lift Kit", kvCat.parts[0].displayName)
+    assertEquals("Raises ride height for larger tires.", kvCat.parts[0].description)
+    assertEquals("33-Inch Off-Road Tires", kvCat.parts[1].displayName)
+    assertEquals(listOf("6LiftKit"), kvCat.parts[1].prerequisites)
+    assertEquals(listOf("38Tire"), kvCat.parts[1].incompatibles)
 
-    // 3. Paired-line TRI format with prereqList[]
-    val paired =
-      """
-      version
-      6
-      numParts
-      2
-      partName
-      RaceHeaders
-      cost
-      750
-      partName
-      SportExhaust
-      cost
-      900
-      prereqList[]
-      RaceHeaders
-      """.trimIndent()
-    val pairedCat = com.example.parser.PartsTxtParser.parse("parts.txt", paired)
-    assertEquals(2, pairedCat.parts.size)
-    assertEquals(listOf("RaceHeaders"), pairedCat.parts[1].prerequisites)
+    // 3. Parse real DemoData/PARTS.TXT (99 parts, 9 types, boolean AND/OR expressions)
+    val candidates = listOf(java.io.File("../DemoData/PARTS.TXT"), java.io.File("DemoData/PARTS.TXT"))
+    val realFile = candidates.firstOrNull { it.exists() }
+    assertNotNull("Missing DemoData/PARTS.TXT", realFile)
+    val realCat = com.example.parser.PartsTxtParser.parse("PARTS.TXT", realFile!!.readText(Charsets.UTF_8))
+    assertEquals(99, realCat.parts.size)
+    assertEquals(
+      listOf("Appearance", "Brakes", "Chassis", "Drivetrain", "Electronics", "Engine", "Lights", "Suspension", "Tires"),
+      realCat.categories,
+    )
 
-    // 4. Topological graph & cycle safety
-    val graph = com.example.data.PartsGraphBuilder.build(tsvCat.parts)
-    assertEquals(0, graph.depthById["ColdAirIntake"])
-    assertEquals(1, graph.depthById["SportThrottleBody"])
-    assertEquals(2, graph.depthById["Supercharger"])
-    assertEquals(setOf("ColdAirIntake", "SportThrottleBody"), graph.upstreamChain("Supercharger"))
-    assertEquals(setOf("SportThrottleBody", "Supercharger"), graph.downstreamChain("ColdAirIntake"))
-    assertEquals(listOf("SportThrottleBody"), graph.missingPrereqsFor(tsvCat.parts[2], setOf("ColdAirIntake")))
+    val realGraph = com.example.data.PartsGraphBuilder.build(realCat.parts)
+    assertEquals(21, realGraph.gatedCount)
+    assertTrue("Expected zero unresolved prereq codes in real PARTS.TXT: ${realGraph.missingPrereqRefs}", realGraph.missingPrereqRefs.isEmpty())
 
-    val cyclic =
-      listOf(
-        com.example.model.EvoAddonPart("A", "Part A", "Engine & Intake", prerequisites = listOf("B")),
-        com.example.model.EvoAddonPart("B", "Part B", "Engine & Intake", prerequisites = listOf("A")),
-      )
-    val cyclicGraph = com.example.data.PartsGraphBuilder.build(cyclic)
-    assertEquals(2, cyclicGraph.partsById.size)
+    // Simple prereq + models: FogLights <= Bushguard
+    val fogLights = realGraph.findPart("FogLights")!!
+    assertEquals("Lights", fogLights.category)
+    assertEquals(listOf("FOGB1", "FOGB2", "FOGB3", "FOGB4"), fogLights.models)
+    assertFalse(realGraph.isUnlocked(fogLights, emptySet()))
+    assertTrue(realGraph.isUnlocked(fogLights, setOf("Bushguard")))
+
+    // OR prereq: HighDrivingLights <= Rollbar | Rollbar2
+    val highLights = realGraph.findPart("HighDrivingLights")!!
+    assertFalse(realGraph.isUnlocked(highLights, emptySet()))
+    assertTrue(realGraph.isUnlocked(highLights, setOf("Rollbar")))
+    assertTrue(realGraph.isUnlocked(highLights, setOf("Rollbar2")))
+
+    // Complex nested AND/OR: DynoTune2 <= DynoTune1 & FuelSystem & ( SportExhaust | RaceExhaust | FIExhaust ) & SportEcu
+    val dyno2 = realGraph.findPart("DynoTune2")!!
+    assertFalse(realGraph.isUnlocked(dyno2, setOf("DynoTune1", "FuelSystem", "SportEcu")))
+    assertTrue(realGraph.isUnlocked(dyno2, setOf("DynoTune1", "FuelSystem", "SportExhaust", "SportEcu")))
+    assertTrue(realGraph.isUnlocked(dyno2, setOf("DynoTune1", "FuelSystem", "FIExhaust", "SportEcu")))
+
+    // Complex nested OR-of-AND: 35Tire <= ((Hood|Body) & (2|4|6Lift)) | (8|10|12|14Lift)
+    val tire35 = realGraph.findPart("35Tire")!!
+    assertFalse(realGraph.isUnlocked(tire35, setOf("4LiftKit")))
+    assertTrue(realGraph.isUnlocked(tire35, setOf("FiberglassHood", "4LiftKit")))
+    assertTrue(realGraph.isUnlocked(tire35, setOf("8LiftKit")))
+    assertTrue(realGraph.activeConflictsFor(tire35, setOf("33Tire")).contains("33Tire"))
+    assertEquals(listOf("35x12_"), tire35.models)
+
+    // Reverse dependency role check: Bushguard strictly required by FogLights; Rollbar optional (OR) for HighDrivingLights
+    val bushLinks = realGraph.dependentLinksById["Bushguard"].orEmpty()
+    assertTrue(bushLinks.any { it.targetId == "FogLights" && it.isStrictlyRequired })
+    val rollbarLinks = realGraph.dependentLinksById["Rollbar"].orEmpty()
+    assertTrue(rollbarLinks.any { it.targetId == "HighDrivingLights" && !it.isStrictlyRequired })
   }
 }

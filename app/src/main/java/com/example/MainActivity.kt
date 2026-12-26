@@ -300,6 +300,8 @@ fun Evo4x4StudioApp(
                 onToggleOpaPaintMask = { viewModel.setTruckPaintOptions(opaAsPaintMask = !uiState.opaAsPaintMask) },
                 onChangeSteeringAngle = { angle -> viewModel.setTruckSteeringAngle(angle) },
                 onResetSteeringAngle = { viewModel.setTruckSteeringAngle(0f) },
+                onToggleEquippedPart = { partId -> viewModel.toggleTruckEquippedPart(partId) },
+                onResetEquippedParts = { viewModel.resetTruckEquippedParts() },
                 onToggleWireframe = { viewModel.toggleWireframe() },
                 onOpenFullStage = { navigateToTab(EvoRoute.VIEWPORT) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },

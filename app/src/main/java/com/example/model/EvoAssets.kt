@@ -279,6 +279,14 @@ data class MountedPodInfo(
   val totalFileBytes: Long,
 )
 
+sealed interface PrereqExpr {
+  data class PartRef(val code: String) : PrereqExpr
+
+  data class And(val terms: List<PrereqExpr>) : PrereqExpr
+
+  data class Or(val terms: List<PrereqExpr>) : PrereqExpr
+}
+
 data class EvoAddonPart(
   val id: String,
   val displayName: String,
@@ -286,8 +294,13 @@ data class EvoAddonPart(
   val cost: Int? = null,
   val tier: Int? = null,
   val description: String = "",
+  val notes: String = "",
+  val models: List<String> = emptyList(),
   val prerequisites: List<String> = emptyList(),
+  val rawPrerequisiteExpr: String = "",
+  val prerequisiteExpr: PrereqExpr? = null,
   val incompatibles: List<String> = emptyList(),
+  val incompatibleTrucks: List<String> = emptyList(),
   val statModifiers: List<Pair<String, String>> = emptyList(),
   val compatibilityHint: String? = null,
 )
