@@ -85,6 +85,8 @@ data class EvoStudioUiState(
   val showCollisionBoxes: Boolean = true,
   val terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
   val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  val terrainTexRotationOffset: Int = 0,
+  val terrainTexIndexOffset: Int = 0,
   val freeCameraEnabled: Boolean = false,
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
@@ -675,6 +677,18 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun toggleCollisionBoxes() {
     _uiState.update { it.copy(showCollisionBoxes = !it.showCollisionBoxes) }
+  }
+
+  fun rotateTerrainTexturesBy90(step: Int = 1) {
+    _uiState.update { it.copy(terrainTexRotationOffset = (it.terrainTexRotationOffset + step) and 3) }
+  }
+
+  fun shiftTerrainTextureIndex(delta: Int) {
+    _uiState.update { it.copy(terrainTexIndexOffset = (it.terrainTexIndexOffset + delta).coerceIn(-16, 16)) }
+  }
+
+  fun resetTerrainTextureDebug() {
+    _uiState.update { it.copy(terrainTexRotationOffset = 0, terrainTexIndexOffset = 0) }
   }
 
   fun toggleFreeCamera() {

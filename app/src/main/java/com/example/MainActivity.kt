@@ -325,6 +325,9 @@ fun Evo4x4StudioApp(
                 onToggleTrackProps = { viewModel.toggleTrackProps() },
                 onToggleTrackWaypoints = { viewModel.toggleTrackWaypoints() },
                 onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
+                onRotateTextures = { step -> viewModel.rotateTerrainTexturesBy90(step) },
+                onShiftTextureIndex = { delta -> viewModel.shiftTerrainTextureIndex(delta) },
+                onResetTextureDebug = { viewModel.resetTerrainTextureDebug() },
                 onToggleFreeCamera = { viewModel.toggleFreeCamera() },
                 onStepFreeCamera = { mx, my, lx, ly, elev, dt ->
                   viewModel.stepFreeCamera(mx, my, lx, ly, elev, dt)

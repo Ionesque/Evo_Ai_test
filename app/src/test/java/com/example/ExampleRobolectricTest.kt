@@ -1492,4 +1492,105 @@ class ExampleRobolectricTest {
     assertTrue(vm.uiState.value.freeCameraPitchDeg > startPitch)
     assertTrue(vm.uiState.value.freeCameraHeightOffset > startHeight)
   }
+
+  @Test
+  fun `debug offsets rotate ground tile UVs by 90 degrees and shift texture indices by plus or minus 1`() = runTest {
+    val grid = 8
+    val heights = FloatArray(grid * grid) { 100f }
+    // All tiles reference index 1 by default (leaving slot 0 and slot 2 adjacent for +/-1 shift checks)
+    val clr = IntArray(grid * grid) { 1 }
+    val texEntries =
+      listOf(
+        com.example.model.TrackTileTexEntry(index = 0, flags = 0, rotation = 0, fileName = "T0.RAW", isShadowVariant = false),
+        com.example.model.TrackTileTexEntry(index = 1, flags = 0, rotation = 0, fileName = "T1.RAW", isShadowVariant = false),
+        com.example.model.TrackTileTexEntry(index = 2, flags = 0, rotation = 0, fileName = "T2.RAW", isShadowVariant = false),
+      )
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 100f,
+        maxHeightFt = 100f,
+        clrIndices = clr,
+        sdwIndices = null,
+        texEntries = texEntries,
+        baseTextureCount = 3,
+        shadowTextureCount = 0,
+      )
+    val track =
+      com.example.model.EvoTrackData(
+        name = "Debug Offset Test",
+        formatLabel = "Test",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+        atlasColumns = 3,
+        atlasRows = 1,
+        atlasTileToSlot = mapOf(0 to 0, 1 to 1, 2 to 2),
+        loadedTileTextureCount = 3,
+        totalTileTextureCount = 3,
+      )
+
+    val stride = com.example.render.EndlessTerrainBuilder.FLOATS_PER_VERTEX
+    fun sampleMesh(rotOff: Int, idxOff: Int) =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 2f,
+        centerZ = 2f,
+        renderRadius = 10,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+        subdivision = com.example.model.TerrainSubdivision.LOW,
+        textureRotationOffset = rotOff,
+        textureIndexOffset = idxOff,
+      )!!
+
+    // Baseline: index 1 -> middle third of atlas (u in [0.33, 0.67])
+    val base = sampleMesh(rotOff = 0, idxOff = 0)
+    val baseU00 = base.triFloats[0 * stride + 6]
+    assertTrue("Expected index 1 U in middle atlas slot (got $baseU00)", baseU00 in 0.33f..0.67f)
+
+    // Shift -1: index 0 -> left third of atlas (u in [0.0, 0.33])
+    val minus1 = sampleMesh(rotOff = 0, idxOff = -1)
+    val minusU00 = minus1.triFloats[0 * stride + 6]
+    assertTrue("Expected shifted -1 U in slot 0 (got $minusU00)", minusU00 in 0.0f..0.33f)
+
+    // Shift +1: index 2 -> right third of atlas (u in [0.67, 1.0])
+    val plus1 = sampleMesh(rotOff = 0, idxOff = 1)
+    val plusU00 = plus1.triFloats[0 * stride + 6]
+    assertTrue("Expected shifted +1 U in slot 2 (got $plusU00)", plusU00 in 0.67f..1.0f)
+
+    // Rotate +90° changes UV corner assignment (p00 switches from case 2 [u1,v1] to case 3 [u1,v0])
+    val baseV00 = base.triFloats[0 * stride + 7]
+    val rot90 = sampleMesh(rotOff = 1, idxOff = 0)
+    val rot90V00 = rot90.triFloats[0 * stride + 7]
+    assertTrue("Expected +90 deg rotation to change p00 V coord ($baseV00 -> $rot90V00)", baseV00 > 0.5f && rot90V00 < 0.5f)
+
+    // ViewModel actions cycle cleanly and reset
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    vm.rotateTerrainTexturesBy90(1)
+    assertEquals(1, vm.uiState.value.terrainTexRotationOffset)
+    vm.rotateTerrainTexturesBy90(3)
+    assertEquals(0, vm.uiState.value.terrainTexRotationOffset)
+    vm.shiftTerrainTextureIndex(1)
+    assertEquals(1, vm.uiState.value.terrainTexIndexOffset)
+    vm.shiftTerrainTextureIndex(-2)
+    assertEquals(-1, vm.uiState.value.terrainTexIndexOffset)
+    vm.resetTerrainTextureDebug()
+    assertEquals(0, vm.uiState.value.terrainTexRotationOffset)
+    assertEquals(0, vm.uiState.value.terrainTexIndexOffset)
+  }
 }

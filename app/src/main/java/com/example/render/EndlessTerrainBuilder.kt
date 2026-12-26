@@ -73,6 +73,8 @@ object EndlessTerrainBuilder {
     includeWaypoints: Boolean = true,
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
     subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+    textureRotationOffset: Int = 0,
+    textureIndexOffset: Int = 0,
   ): EndlessTerrainMesh? {
     val terrain = track.terrainData ?: return null
     val grid = terrain.gridSize
@@ -190,8 +192,9 @@ object EndlessTerrainBuilder {
       val u1 = (col + 1) * cellU - insetU
       val v0 = row * cellV + insetV
       val v1 = (row + 1) * cellV - insetV
-      // 4x4 Evolution tile orientation is rotated 180 degrees relative to our GL X/Z grid.
-      when ((rot + 2) and 3) {
+      // 4x4 Evolution tile orientation is rotated 180 degrees relative to our GL X/Z grid,
+      // plus any live debug rotation offset (steps of 90 degrees CW).
+      when ((rot + 2 + textureRotationOffset) and 3) {
         1 -> { // 90 deg CW
           uvCorners[0] = u0; uvCorners[1] = v1
           uvCorners[2] = u0; uvCorners[3] = v0
@@ -234,8 +237,15 @@ object EndlessTerrainBuilder {
         val tx = terrain.wrapCoord(worldTx)
         val tz = terrain.wrapCoord(worldTz)
 
-        val clrIdx = terrain.clrIndexAt(tx, tz)
-        val sdwIdx = if (applyShadows) terrain.sdwIndexAt(tx, tz) else TrackTerrainData.UNSHADOWED_MARKER
+        val rawClrIdx = terrain.clrIndexAt(tx, tz)
+        val clrIdx = if (rawClrIdx >= 0) rawClrIdx + textureIndexOffset else rawClrIdx
+        val rawSdwIdx = if (applyShadows) terrain.sdwIndexAt(tx, tz) else TrackTerrainData.UNSHADOWED_MARKER
+        val sdwIdx =
+          if (applyShadows && rawSdwIdx != TrackTerrainData.UNSHADOWED_MARKER) {
+            rawSdwIdx + textureIndexOffset
+          } else {
+            TrackTerrainData.UNSHADOWED_MARKER
+          }
         val hasShadow = applyShadows && sdwIdx != TrackTerrainData.UNSHADOWED_MARKER && sdwIdx in terrain.texEntries.indices
         if (hasShadow) shadowedTiles++
 

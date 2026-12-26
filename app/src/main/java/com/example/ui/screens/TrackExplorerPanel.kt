@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +61,9 @@ fun TrackExplorerPanel(
   onToggleProps: () -> Unit,
   onToggleWaypoints: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
+  onRotateTextures: (Int) -> Unit,
+  onShiftTextureIndex: (Int) -> Unit,
+  onResetTextureDebug: () -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onClose: () -> Unit,
@@ -71,7 +76,8 @@ fun TrackExplorerPanel(
   val tileX = terrain.wrapCoord(floor(uiState.terrainCenterX.toDouble()).toInt())
   val tileZ = terrain.wrapCoord(floor(uiState.terrainCenterZ.toDouble()).toInt())
   val heightFt = terrain.heightAt(tileX, tileZ)
-  val clrIdx = terrain.clrIndexAt(tileX, tileZ)
+  val rawClrIdx = terrain.clrIndexAt(tileX, tileZ)
+  val clrIdx = if (rawClrIdx >= 0) rawClrIdx + uiState.terrainTexIndexOffset else rawClrIdx
   val activeTexName =
     if (clrIdx in terrain.texEntries.indices) terrain.texEntries[clrIdx].fileName else "—"
 
@@ -291,6 +297,64 @@ fun TrackExplorerPanel(
               color = TelemetryBlue,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             )
+          }
+        }
+      }
+
+      HorizontalDivider()
+
+      // Live Texture Alignment Debug Controls
+      val rotDeg = uiState.terrainTexRotationOffset * 90
+      val idxOff = uiState.terrainTexIndexOffset
+      val idxOffLabel = if (idxOff > 0) "+$idxOff" else "$idxOff"
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "Texture Debug: Rot +${rotDeg}° (base +180°) • Idx $idxOffLabel",
+          style = MaterialTheme.typography.labelSmall,
+          color = TrailAmber,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          OutlinedButton(
+            onClick = { onRotateTextures(-1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("track_panel_rot_minus_90"),
+          ) {
+            Text("-90°")
+          }
+          OutlinedButton(
+            onClick = { onRotateTextures(1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("track_panel_rot_plus_90"),
+          ) {
+            Icon(Icons.Default.RotateRight, contentDescription = "Rotate textures 90 degrees", modifier = Modifier.size(16.dp))
+            Text("+90°")
+          }
+          OutlinedButton(
+            onClick = { onShiftTextureIndex(-1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("track_panel_idx_minus_1"),
+          ) {
+            Text("Idx -1")
+          }
+          OutlinedButton(
+            onClick = { onShiftTextureIndex(1) },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("track_panel_idx_plus_1"),
+          ) {
+            Text("Idx +1")
+          }
+          if (rotDeg != 0 || idxOff != 0) {
+            OutlinedButton(
+              onClick = onResetTextureDebug,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+              modifier = Modifier.testTag("track_debug_reset"),
+            ) {
+              Icon(Icons.Default.Refresh, contentDescription = "Reset texture debug offsets", modifier = Modifier.size(16.dp))
+              Text("Reset")
+            }
           }
         }
       }

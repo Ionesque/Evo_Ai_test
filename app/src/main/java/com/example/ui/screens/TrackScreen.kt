@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Polyline
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
@@ -66,6 +67,9 @@ fun TrackScreen(
   onToggleTrackProps: () -> Unit,
   onToggleTrackWaypoints: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
+  onRotateTextures: (Int) -> Unit,
+  onShiftTextureIndex: (Int) -> Unit,
+  onResetTextureDebug: () -> Unit,
   onToggleFreeCamera: () -> Unit,
   onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
@@ -104,6 +108,8 @@ fun TrackScreen(
         propAssets = uiState.activeTrackPropAssets,
         terrainSurfaceMode = uiState.terrainSurfaceMode,
         terrainSubdivision = uiState.terrainSubdivision,
+        terrainTexRotationOffset = uiState.terrainTexRotationOffset,
+        terrainTexIndexOffset = uiState.terrainTexIndexOffset,
         freeCameraEnabled = uiState.freeCameraEnabled,
         freeCameraYawDeg = uiState.freeCameraYawDeg,
         freeCameraPitchDeg = uiState.freeCameraPitchDeg,
@@ -211,6 +217,49 @@ fun TrackScreen(
                         selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                       ),
                     modifier = Modifier.testTag("track_cycle_smoothing_chip"),
+                  )
+                }
+                item {
+                  val rotDeg = uiState.terrainTexRotationOffset * 90
+                  FilterChip(
+                    selected = rotDeg != 0,
+                    onClick = { onRotateTextures(1) },
+                    leadingIcon = { Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Rot +90° (${rotDeg}°)") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_debug_rot_90"),
+                  )
+                }
+                item {
+                  val idxOff = uiState.terrainTexIndexOffset
+                  FilterChip(
+                    selected = idxOff < 0,
+                    onClick = { onShiftTextureIndex(-1) },
+                    label = { Text(if (idxOff != 0) "Idx -1 (${if (idxOff > 0) "+$idxOff" else idxOff})" else "Idx -1") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_debug_idx_minus_1"),
+                  )
+                }
+                item {
+                  val idxOff = uiState.terrainTexIndexOffset
+                  FilterChip(
+                    selected = idxOff > 0,
+                    onClick = { onShiftTextureIndex(1) },
+                    label = { Text(if (idxOff != 0) "Idx +1 (${if (idxOff > 0) "+$idxOff" else idxOff})" else "Idx +1") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_debug_idx_plus_1"),
                   )
                 }
                 item {
@@ -361,6 +410,9 @@ fun TrackScreen(
             onToggleProps = onToggleTrackProps,
             onToggleWaypoints = onToggleTrackWaypoints,
             onToggleCollisionBoxes = onToggleCollisionBoxes,
+            onRotateTextures = onRotateTextures,
+            onShiftTextureIndex = onShiftTextureIndex,
+            onResetTextureDebug = onResetTextureDebug,
             onChangeSurfaceMode = onChangeSurfaceMode,
             onChangeSubdivision = onChangeSubdivision,
             onClose = { showTrackPanel = false },

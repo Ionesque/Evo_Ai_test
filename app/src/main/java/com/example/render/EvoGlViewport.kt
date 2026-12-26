@@ -55,6 +55,8 @@ fun Evo3DViewport(
   propAssets: TrackPropAssets = TrackPropAssets(),
   terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
   terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  terrainTexRotationOffset: Int = 0,
+  terrainTexIndexOffset: Int = 0,
   freeCameraEnabled: Boolean = false,
   freeCameraYawDeg: Float = 0f,
   freeCameraPitchDeg: Float = -14f,
@@ -91,6 +93,8 @@ fun Evo3DViewport(
     propAssets = propAssets,
     terrainSurfaceMode = terrainSurfaceMode,
     terrainSubdivision = terrainSubdivision,
+    terrainTexRotationOffset = terrainTexRotationOffset,
+    terrainTexIndexOffset = terrainTexIndexOffset,
     freeCameraEnabled = freeCameraEnabled,
     freeCameraYawDeg = freeCameraYawDeg,
     freeCameraPitchDeg = freeCameraPitchDeg,
@@ -175,6 +179,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var propTexturesDirty = false
   private var pendingSurfaceMode = TerrainSurfaceMode.AUTO
   private var pendingSubdivision = TerrainSubdivision.MEDIUM
+  private var pendingTexRotationOffset = 0
+  private var pendingTexIndexOffset = 0
   private var isEndlessTerrain = false
   private var propMarkerVertexBuffer: FloatBuffer? = null
   private var propMarkerVertexCount = 0
@@ -262,6 +268,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     propAssets: TrackPropAssets,
     terrainSurfaceMode: TerrainSurfaceMode,
     terrainSubdivision: TerrainSubdivision,
+    terrainTexRotationOffset: Int,
+    terrainTexIndexOffset: Int,
     freeCameraEnabled: Boolean,
     freeCameraYawDeg: Float,
     freeCameraPitchDeg: Float,
@@ -299,7 +307,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             showTrackWaypoints != pendingShowWaypoints ||
             showCollisionBoxes != pendingShowCollisionBoxes ||
             terrainSurfaceMode != pendingSurfaceMode ||
-            terrainSubdivision != pendingSubdivision
+            terrainSubdivision != pendingSubdivision ||
+            terrainTexRotationOffset != pendingTexRotationOffset ||
+            terrainTexIndexOffset != pendingTexIndexOffset
           )
       ) {
         pendingTerrainCenterX = terrainCenterX
@@ -311,6 +321,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
+        pendingTexRotationOffset = terrainTexRotationOffset
+        pendingTexIndexOffset = terrainTexIndexOffset
         sceneDirty = true
       } else {
         pendingTerrainCenterX = terrainCenterX
@@ -322,6 +334,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
+        pendingTexRotationOffset = terrainTexRotationOffset
+        pendingTexIndexOffset = terrainTexIndexOffset
       }
       if (texture !== pendingTexture || subMeshTextures !== pendingSubMeshTextures) {
         pendingTexture = texture
@@ -385,6 +399,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rebuildPropTex: Boolean
     val surfaceMode: TerrainSurfaceMode
     val subdivision: TerrainSubdivision
+    val texRotOffset: Int
+    val texIdxOffset: Int
 
     synchronized(lock) {
       rebuildScene = sceneDirty
@@ -404,6 +420,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       propAssetsToBuild = pendingPropAssets
       surfaceMode = pendingSurfaceMode
       subdivision = pendingSubdivision
+      texRotOffset = pendingTexRotationOffset
+      texIdxOffset = pendingTexIndexOffset
       sceneDirty = false
       textureDirty = false
       propTexturesDirty = false
@@ -426,6 +444,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             showBoxes,
             surfaceMode,
             subdivision,
+            texRotOffset,
+            texIdxOffset,
           )
         } else {
           isEndlessTerrain = false
@@ -775,6 +795,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     showCollisionBoxes: Boolean,
     surfaceMode: TerrainSurfaceMode,
     subdivision: TerrainSubdivision,
+    texRotOffset: Int,
+    texIdxOffset: Int,
   ) {
     val terrain = track.terrainData ?: return
     val refHeightFt = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
@@ -802,6 +824,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         includeWaypoints = showWaypoints,
         surfaceMode = surfaceMode,
         subdivision = subdivision,
+        textureRotationOffset = texRotOffset,
+        textureIndexOffset = texIdxOffset,
       ) ?: return
 
     meshVertexBuffer = allocateFloatBuffer(built.triFloats)
