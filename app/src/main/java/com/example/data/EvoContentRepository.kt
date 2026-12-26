@@ -12,14 +12,21 @@ import com.example.model.DecodedTexture
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
 import com.example.model.EvoModel3D
+import com.example.model.EvoSubMesh
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
+import com.example.model.EvoVertex
+import com.example.model.EvoFace
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.Vec3
+import com.example.parser.BinModelParser
 import com.example.parser.SmfModelParser
 import com.example.parser.TrackAndTruckParser
 import com.example.parser.UncompressedAudioParser
 import com.example.parser.UncompressedImageDecoder
+import kotlin.math.cos
+import kotlin.math.sin
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -38,6 +45,17 @@ data class ExtractionResult(
   val extractedCount: Int,
   val totalBytes: Long,
   val failedNames: List<String>,
+)
+
+data class TruckAssemblyResult(
+  val spec: EvoTruckSpec,
+  val model: EvoModel3D,
+  val texturesByName: Map<String, DecodedTexture>,
+  val primaryTexture: DecodedTexture?,
+  val bodyAssetFound: Boolean,
+  val tireAssetFound: Boolean,
+  val resolvedBodyName: String?,
+  val resolvedTireName: String?,
 )
 
 class EvoContentRepository(private val context: Context) {
@@ -419,17 +437,55 @@ class EvoContentRepository(private val context: Context) {
       readAssetBytes(source).toString(Charsets.UTF_8)
     }
 
-  suspend fun loadModel3D(item: EvoAssetItem, catalog: List<EvoAssetItem>): Pair<EvoModel3D, DecodedTexture?> =
+  suspend fun loadModel3D(
+    item: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+    applyOpa: Boolean = true,
+  ): Pair<EvoModel3D, DecodedTexture?> =
     withContext(Dispatchers.IO) {
-      val text = readAssetText(item.source)
-      val model = SmfModelParser.parse(item.name, text)
-      val matchedTexture =
-        model.textureRefs.firstNotNullOfOrNull { ref ->
-          findMatchingAsset(ref, item, catalog)?.let { texItem ->
-            decodeTextureAuto(texItem, catalog)
+      val (model, texMap) = loadModel3DWithTextures(item, catalog, applyOpa = applyOpa)
+      val primary = texMap.values.firstOrNull()
+      model to primary
+    }
+
+  suspend fun loadModel3DWithTextures(
+    item: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+    applyOpa: Boolean = true,
+  ): Pair<EvoModel3D, Map<String, DecodedTexture>> =
+    withContext(Dispatchers.IO) {
+      val rawModel =
+        if (item.extension == "bin") {
+          val bytes = readAssetBytes(item.source)
+          val parsedBin = BinModelParser.parse(item.name, bytes)
+          if (parsedBin.subMeshes.isEmpty() && parsedBin.formatLabel.contains("Animated") && parsedBin.textureRefs.isNotEmpty()) {
+            val frame0 = findMatchingAsset(parsedBin.textureRefs.first(), item, catalog)
+            if (frame0 != null) {
+              BinModelParser.parse(frame0.name, readAssetBytes(frame0.source))
+            } else {
+              parsedBin
+            }
+          } else {
+            parsedBin
           }
+        } else {
+          SmfModelParser.parse(item.name, readAssetText(item.source))
         }
-      model to matchedTexture
+
+      val texRefs =
+        (rawModel.textureRefs + rawModel.subMeshes.mapNotNull { it.textureName })
+          .map { it.trim() }
+          .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("null.raw", ignoreCase = true) }
+          .distinctBy { it.lowercase() }
+
+      val texMap = LinkedHashMap<String, DecodedTexture>()
+      for (ref in texRefs) {
+        val texItem = findMatchingAsset(ref, item, catalog) ?: continue
+        val decoded = decodeTextureAuto(texItem, catalog, applyOpa = applyOpa) ?: continue
+        texMap[ref.lowercase()] = decoded
+        texMap[texItem.name.lowercase()] = decoded
+      }
+      rawModel to texMap
     }
 
   suspend fun loadTrackData(item: EvoAssetItem, catalog: List<EvoAssetItem>): Pair<EvoTrackData, DecodedTexture?> =
@@ -458,6 +514,156 @@ class EvoContentRepository(private val context: Context) {
       TrackAndTruckParser.parseTruckSpec(item.name, readAssetText(item.source))
     }
 
+  suspend fun loadTruckAssembly(
+    truckItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+    paintIndex: Int = 0,
+    applyPaintTint: Boolean = true,
+    opaAsPaintMask: Boolean = true,
+  ): TruckAssemblyResult =
+    withContext(Dispatchers.IO) {
+      val spec = TrackAndTruckParser.parseTruckSpec(truckItem.name, readAssetText(truckItem.source))
+      val activePaint =
+        if (applyPaintTint && spec.paintColors.isNotEmpty()) {
+          spec.paintColors.getOrElse(paintIndex) { spec.paintColors.first() }
+        } else {
+          null
+        }
+
+      val bodyItem = spec.modelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
+      val tireItem = spec.tireModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
+      val axleItem = spec.axleModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
+
+      val texturesByName = LinkedHashMap<String, DecodedTexture>()
+      val combinedSubMeshes = mutableListOf<EvoSubMesh>()
+      val textureRefs = mutableListOf<String>()
+
+      if (bodyItem != null) {
+        val bodyModel =
+          if (bodyItem.extension == "bin") {
+            BinModelParser.parse(bodyItem.name, readAssetBytes(bodyItem.source))
+          } else {
+            SmfModelParser.parse(bodyItem.name, readAssetText(bodyItem.source))
+          }
+        for (mesh in bodyModel.subMeshes) {
+          combinedSubMeshes += mesh
+        }
+        val bodyTexRefs =
+          (listOfNotNull(activePaint?.altTextureName) + bodyModel.textureRefs + bodyModel.subMeshes.mapNotNull { it.textureName })
+            .distinctBy { it.lowercase() }
+        for (ref in bodyTexRefs) {
+          val texItem = findMatchingAsset(ref, bodyItem, catalog) ?: continue
+          val decoded =
+            decodeTextureAuto(
+              item = texItem,
+              catalog = catalog,
+              applyOpa = true,
+              opaAsPaintMask = opaAsPaintMask && activePaint != null,
+              paintHsvShift = activePaint?.let { Triple(it.hueShift, it.satShift, it.valShift) },
+              paintPreviewRgb = activePaint?.let { Triple(it.r, it.g, it.b) },
+            ) ?: continue
+          texturesByName[ref.lowercase()] = decoded
+          texturesByName[texItem.name.lowercase()] = decoded
+          if (texItem.name !in textureRefs) textureRefs += texItem.name
+        }
+      }
+
+      if (tireItem != null) {
+        val tireModel =
+          if (tireItem.extension == "bin") {
+            BinModelParser.parse(tireItem.name, readAssetBytes(tireItem.source))
+          } else {
+            SmfModelParser.parse(tireItem.name, readAssetText(tireItem.source))
+          }
+        val tireTexRefs =
+          (tireModel.textureRefs + tireModel.subMeshes.mapNotNull { it.textureName })
+            .distinctBy { it.lowercase() }
+        for (ref in tireTexRefs) {
+          val texItem = findMatchingAsset(ref, tireItem, catalog) ?: continue
+          val decoded = decodeTextureAuto(texItem, catalog, applyOpa = true) ?: continue
+          texturesByName[ref.lowercase()] = decoded
+          texturesByName[texItem.name.lowercase()] = decoded
+          if (texItem.name !in textureRefs) textureRefs += texItem.name
+        }
+
+        val mounts =
+          spec.wheelMounts.ifEmpty {
+            val halfTrack = (spec.widthFt * 0.42f)
+            val halfWb = (spec.lengthFt * 0.30f)
+            listOf(
+              com.example.model.TruckWheelMount("Front Right", halfTrack, -0.7f, halfWb),
+              com.example.model.TruckWheelMount("Front Left", -halfTrack, -0.7f, halfWb),
+              com.example.model.TruckWheelMount("Rear Right", halfTrack, -0.7f, -halfWb),
+              com.example.model.TruckWheelMount("Rear Left", -halfTrack, -0.7f, -halfWb),
+            )
+          }
+        for (mount in mounts) {
+          val mirrorX = mount.x < 0f
+          for (tireMesh in tireModel.subMeshes) {
+            val transformedVerts =
+              tireMesh.vertices.map { v ->
+                val vx = if (mirrorX) -v.x else v.x
+                val nx = if (mirrorX) -v.nx else v.nx
+                v.copy(
+                  x = vx + mount.x,
+                  y = v.y + mount.y,
+                  z = v.z + mount.z,
+                  nx = nx,
+                )
+              }
+            val fixedFaces =
+              if (mirrorX) {
+                tireMesh.faces.map { f -> f.copy(i0 = f.i0, i1 = f.i2, i2 = f.i1) }
+              } else {
+                tireMesh.faces
+              }
+            combinedSubMeshes +=
+              EvoSubMesh(
+                name = "${tireMesh.name}_${mount.label}",
+                textureName = tireMesh.textureName,
+                vertices = transformedVerts,
+                faces = fixedFaces,
+              )
+          }
+        }
+      }
+
+      if (axleItem != null) {
+        val axleModel =
+          if (axleItem.extension == "bin") {
+            BinModelParser.parse(axleItem.name, readAssetBytes(axleItem.source))
+          } else {
+            SmfModelParser.parse(axleItem.name, readAssetText(axleItem.source))
+          }
+        combinedSubMeshes += axleModel.subMeshes
+      }
+
+      // If no .SMF/.BIN models are loaded yet, build a clean 3D silhouette/wheel cage from the .TRK geometry
+      val assembledModel =
+        if (combinedSubMeshes.isNotEmpty()) {
+          computeBoundsModel(
+            name = spec.name,
+            formatLabel = "Assembled 4x4 Truck (${combinedSubMeshes.size} parts)",
+            subMeshes = combinedSubMeshes,
+            textureRefs = textureRefs,
+            summary = "${spec.make} ${spec.model} • Body: ${bodyItem?.name ?: "missing"} • Tires: ${tireItem?.name ?: "missing"}",
+          )
+        } else {
+          buildTrkWirePreviewModel(spec)
+        }
+
+      TruckAssemblyResult(
+        spec = spec,
+        model = assembledModel,
+        texturesByName = texturesByName,
+        primaryTexture = texturesByName.values.firstOrNull(),
+        bodyAssetFound = bodyItem != null,
+        tireAssetFound = tireItem != null,
+        resolvedBodyName = bodyItem?.name,
+        resolvedTireName = tireItem?.name,
+      )
+    }
+
   suspend fun decodeTextureAuto(
     item: EvoAssetItem,
     catalog: List<EvoAssetItem>,
@@ -465,17 +671,51 @@ class EvoContentRepository(private val context: Context) {
     overrideHeight: Int? = null,
     overrideFormat: RawPixelFormat? = null,
     overridePaletteItem: EvoAssetItem? = null,
+    applyOpa: Boolean = true,
+    opaAsPaintMask: Boolean = false,
+    paintHsvShift: Triple<Float, Float, Float>? = null,
+    paintPreviewRgb: Triple<Int, Int, Int>? = null,
   ): DecodedTexture? =
     withContext(Dispatchers.IO) {
       val bytes = readAssetBytes(item.source)
       if (bytes.isEmpty()) return@withContext null
 
+      val opaItem = if (applyOpa && item.extension != "opa" && item.extension != "act") findMatchingOpa(item, catalog) else null
+      val opaBytes = opaItem?.let { readAssetBytes(it.source) }
+
       when (item.extension) {
-        "tga" -> UncompressedImageDecoder.decodeTga(item.name, bytes)
+        "tga" -> {
+          val tga = UncompressedImageDecoder.decodeTga(item.name, bytes) ?: return@withContext null
+          if (opaBytes != null && !opaAsPaintMask) {
+            UncompressedImageDecoder.applyOpaAlpha(tga, opaBytes, opaItem.name)
+          } else {
+            tga
+          }
+        }
         "bmp",
         "png",
         "jpg",
-        "jpeg" -> UncompressedImageDecoder.decodeBmpOrStandardImage(item.name, bytes)
+        "jpeg" -> {
+          val img = UncompressedImageDecoder.decodeBmpOrStandardImage(item.name, bytes) ?: return@withContext null
+          if (opaBytes != null && !opaAsPaintMask) {
+            UncompressedImageDecoder.applyOpaAlpha(img, opaBytes, opaItem.name)
+          } else {
+            img
+          }
+        }
+        "opa" -> {
+          val (_, inferredW, inferredH) =
+            UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = false)
+          UncompressedImageDecoder.decodeRaw(
+            name = item.name,
+            bytes = bytes,
+            width = overrideWidth ?: inferredW,
+            height = overrideHeight ?: inferredH,
+            format = overrideFormat ?: RawPixelFormat.GRAYSCALE_8,
+            palette = null,
+            paletteName = null,
+          )
+        }
         "act" -> {
           val pal = UncompressedImageDecoder.parseActPalette(bytes) ?: return@withContext null
           val swatchW = 256
@@ -517,6 +757,11 @@ class EvoContentRepository(private val context: Context) {
             format = fmt,
             palette = palette,
             paletteName = paletteItem?.name,
+            opaBytes = opaBytes,
+            opaName = opaItem?.name,
+            opaAsPaintMask = opaAsPaintMask,
+            paintHsvShift = paintHsvShift,
+            paintPreviewRgb = paintPreviewRgb,
           )
         }
       }
@@ -573,6 +818,53 @@ class EvoContentRepository(private val context: Context) {
     return sameFolderAct ?: catalog.firstOrNull { it.type == EvoAssetType.PALETTE_ACT }
   }
 
+  private fun findMatchingOpa(rawItem: EvoAssetItem, catalog: List<EvoAssetItem>): EvoAssetItem? {
+    val stem = rawItem.name.substringBeforeLast('.')
+    val originPod = podContainerPrefix(rawItem)
+    if (originPod != null) {
+      catalog.firstOrNull {
+        it.type == EvoAssetType.TEXTURE_OPA &&
+          podContainerPrefix(it) == originPod &&
+          it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+      }?.let { return it }
+    }
+    return catalog.firstOrNull {
+      it.type == EvoAssetType.TEXTURE_OPA &&
+        it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+    }
+  }
+
+  private fun findModelAssetByBaseOrRef(
+    baseOrFile: String,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): EvoAssetItem? {
+    val clean = baseOrFile.replace('\\', '/').substringAfterLast('/').trim()
+    if (clean.isEmpty() || clean.equals("NULL", ignoreCase = true)) return null
+    val candidates =
+      if (clean.contains('.')) {
+        listOf(clean)
+      } else {
+        listOf("$clean.smf", "$clean.bin", "${clean}0.smf", "${clean}0.bin")
+      }
+    for (c in candidates) {
+      findMatchingAsset(c, originItem, catalog)?.let { return it }
+    }
+    val stem = clean.substringBeforeLast('.')
+    val originPod = podContainerPrefix(originItem)
+    if (originPod != null) {
+      catalog.firstOrNull {
+        podContainerPrefix(it) == originPod &&
+          it.type == EvoAssetType.MODEL_3D &&
+          it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+      }?.let { return it }
+    }
+    return catalog.firstOrNull {
+      it.type == EvoAssetType.MODEL_3D &&
+        it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+    }
+  }
+
   private fun findMatchingAsset(
     reference: String,
     originItem: EvoAssetItem,
@@ -621,6 +913,129 @@ class EvoContentRepository(private val context: Context) {
     }
   }
 
+  private fun computeBoundsModel(
+    name: String,
+    formatLabel: String,
+    subMeshes: List<EvoSubMesh>,
+    textureRefs: List<String>,
+    summary: String,
+  ): EvoModel3D {
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var minZ = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    var maxZ = Float.NEGATIVE_INFINITY
+    for (mesh in subMeshes) {
+      for (v in mesh.vertices) {
+        if (v.x < minX) minX = v.x
+        if (v.y < minY) minY = v.y
+        if (v.z < minZ) minZ = v.z
+        if (v.x > maxX) maxX = v.x
+        if (v.y > maxY) maxY = v.y
+        if (v.z > maxZ) maxZ = v.z
+      }
+    }
+    if (!minX.isFinite()) {
+      minX = 0f; minY = 0f; minZ = 0f; maxX = 0f; maxY = 0f; maxZ = 0f
+    }
+    return EvoModel3D(
+      name = name,
+      formatLabel = formatLabel,
+      subMeshes = subMeshes,
+      textureRefs = textureRefs,
+      minBounds = Vec3(minX, minY, minZ),
+      maxBounds = Vec3(maxX, maxY, maxZ),
+      rawSummary = summary,
+    )
+  }
+
+  /**
+   * Builds a clean 3D geometric chassis & 4-wheel stance preview directly from .TRK collision points
+   * and static_bpos wheel positions when the referenced .SMF/.BIN models haven't been loaded yet.
+   */
+  private fun buildTrkWirePreviewModel(spec: EvoTruckSpec): EvoModel3D {
+    val verts = mutableListOf<EvoVertex>()
+    val faces = mutableListOf<EvoFace>()
+
+    fun addBox(cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float) {
+      val base = verts.size
+      val corners =
+        listOf(
+          Vec3(cx - hx, cy - hy, cz - hz),
+          Vec3(cx + hx, cy - hy, cz - hz),
+          Vec3(cx + hx, cy + hy, cz - hz),
+          Vec3(cx - hx, cy + hy, cz - hz),
+          Vec3(cx - hx, cy - hy, cz + hz),
+          Vec3(cx + hx, cy - hy, cz + hz),
+          Vec3(cx + hx, cy + hy, cz + hz),
+          Vec3(cx - hx, cy + hy, cz + hz),
+        )
+      for (p in corners) {
+        verts += EvoVertex(p.x, p.y, p.z, 0f, 1f, 0f, 0f, 0f)
+      }
+      val boxTris =
+        listOf(
+          intArrayOf(0, 2, 1), intArrayOf(0, 3, 2),
+          intArrayOf(4, 5, 6), intArrayOf(4, 6, 7),
+          intArrayOf(0, 1, 5), intArrayOf(0, 5, 4),
+          intArrayOf(2, 3, 7), intArrayOf(2, 7, 6),
+          intArrayOf(1, 2, 6), intArrayOf(1, 6, 5),
+          intArrayOf(0, 4, 7), intArrayOf(0, 7, 3),
+        )
+      for (t in boxTris) {
+        faces += EvoFace(base + t[0], base + t[1], base + t[2])
+      }
+    }
+
+    val hx = (spec.widthFt * 0.5f).coerceIn(1.5f, 6f)
+    val hz = (spec.lengthFt * 0.5f).coerceIn(3f, 12f)
+    val hy = (spec.heightFt * 0.35f).coerceIn(1f, 4f)
+    addBox(0f, hy + 0.5f, 0f, hx, hy, hz)
+
+    val mounts =
+      spec.wheelMounts.ifEmpty {
+        listOf(
+          com.example.model.TruckWheelMount("FR", hx * 0.85f, -0.7f, hz * 0.6f),
+          com.example.model.TruckWheelMount("FL", -hx * 0.85f, -0.7f, hz * 0.6f),
+          com.example.model.TruckWheelMount("RR", hx * 0.85f, -0.7f, -hz * 0.55f),
+          com.example.model.TruckWheelMount("RL", -hx * 0.85f, -0.7f, -hz * 0.55f),
+        )
+      }
+
+    val tireRad = 1.45f
+    val tireHalfW = 0.55f
+    for (m in mounts) {
+      val segs = 10
+      val ringLeft = verts.size
+      for (s in 0 until segs) {
+        val ang = (2.0 * Math.PI * s / segs).toFloat()
+        val cy = cos(ang) * tireRad
+        val cz = sin(ang) * tireRad
+        verts += EvoVertex(m.x - tireHalfW, m.y + cy, m.z + cz, -1f, 0f, 0f, 0f, 0f)
+        verts += EvoVertex(m.x + tireHalfW, m.y + cy, m.z + cz, 1f, 0f, 0f, 1f, 1f)
+      }
+      for (s in 0 until segs) {
+        val next = (s + 1) % segs
+        val l0 = ringLeft + s * 2
+        val r0 = l0 + 1
+        val l1 = ringLeft + next * 2
+        val r1 = l1 + 1
+        faces += EvoFace(l0, r0, r1)
+        faces += EvoFace(l0, r1, l1)
+      }
+    }
+
+    val mesh = EvoSubMesh("${spec.name}_trk_stance", null, verts, faces)
+    return computeBoundsModel(
+      name = spec.name,
+      formatLabel = "TRK Stance Preview (${spec.modelRef ?: "body"}.smf/.bin not mounted)",
+      subMeshes = listOf(mesh),
+      textureRefs = emptyList(),
+      summary = "Dimensions ${spec.lengthFt}×${spec.widthFt}×${spec.heightFt} ft • ${mounts.size} wheel mounts",
+    )
+  }
+
   private fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
     var name = uri.lastPathSegment?.substringAfterLast('/') ?: "asset.dat"
     var size = 0L
@@ -655,6 +1070,7 @@ class EvoContentRepository(private val context: Context) {
       "bmp",
       "png",
       "jpg" -> EvoAssetType.TEXTURE_IMAGE
+      "opa" -> EvoAssetType.TEXTURE_OPA
       "act" -> EvoAssetType.PALETTE_ACT
       "wav" -> EvoAssetType.AUDIO_WAV
       "pcm",
@@ -819,23 +1235,17 @@ class EvoContentRepository(private val context: Context) {
   }
 
   private fun mimeTypeForExtension(ext: String): String {
+    // Only use standard MIME types whose MimeTypeMap extension matches the exact extension.
+    // Using "text/plain" for .SMF/.TRK/.LVL causes Android SAF ExternalStorageProvider to append ".txt".
     return when (ext.lowercase()) {
-      "smf",
-      "lvl",
-      "sit",
-      "scn",
-      "trk",
-      "txt",
-      "ini",
-      "cfg",
-      "lst" -> "text/plain"
+      "txt" -> "text/plain"
       "wav" -> "audio/wav"
       "bmp" -> "image/bmp"
       "png" -> "image/png"
       "jpg",
       "jpeg" -> "image/jpeg"
       "zip" -> "application/zip"
-      else -> "application/octet-stream"
+      else -> "application/x-evo4x4"
     }
   }
 }

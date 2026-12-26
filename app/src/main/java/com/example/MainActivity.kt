@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ViewInAr
@@ -56,6 +57,7 @@ import com.example.ui.screens.AudioScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.TextureScreen
+import com.example.ui.screens.TruckPreviewScreen
 import com.example.ui.screens.ViewportScreen
 import com.example.ui.theme.Evo4x4Theme
 
@@ -120,6 +122,7 @@ private data class NavDestinationItem(
 private val Destinations =
   listOf(
     NavDestinationItem(EvoRoute.LIBRARY, R.string.nav_library, Icons.Default.FolderOpen),
+    NavDestinationItem(EvoRoute.TRUCKS, R.string.nav_trucks, Icons.Default.DirectionsCar),
     NavDestinationItem(EvoRoute.VIEWPORT, R.string.nav_viewport, Icons.Default.ViewInAr),
     NavDestinationItem(EvoRoute.TEXTURES, R.string.nav_textures, Icons.Default.Image),
     NavDestinationItem(EvoRoute.AUDIO, R.string.nav_audio, Icons.Default.AudioFile),
@@ -210,7 +213,14 @@ fun Evo4x4StudioApp(
                 selected = currentRoute == dest.route,
                 onClick = { navigateToTab(dest.route) },
                 icon = { Icon(dest.icon, contentDescription = label) },
-                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = {
+                  Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
                 modifier = Modifier.testTag("nav_${dest.route}"),
               )
             }
@@ -268,6 +278,20 @@ fun Evo4x4StudioApp(
               )
             }
 
+            composable(EvoRoute.TRUCKS) {
+              TruckPreviewScreen(
+                uiState = uiState,
+                onImportTrkOrPod = { filesLauncher.launch(arrayOf("*/*")) },
+                onSelectTruck = { trkItem -> viewModel.previewTruck(trkItem) },
+                onSelectPaintIndex = { idx -> viewModel.setTruckPaintOptions(paintIndex = idx, applyTint = true) },
+                onTogglePaintTint = { viewModel.setTruckPaintOptions(applyTint = !uiState.applyTruckPaintTint) },
+                onToggleOpaPaintMask = { viewModel.setTruckPaintOptions(opaAsPaintMask = !uiState.opaAsPaintMask) },
+                onToggleWireframe = { viewModel.toggleWireframe() },
+                onOpenFullStage = { navigateToTab(EvoRoute.VIEWPORT) },
+                onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
+              )
+            }
+
             composable(EvoRoute.VIEWPORT) {
               ViewportScreen(
                 uiState = uiState,
@@ -287,6 +311,7 @@ fun Evo4x4StudioApp(
                 onChangeRawConfig = { w, h, fmt, pal ->
                   viewModel.updateRawDecoding(w, h, fmt, pal)
                 },
+                onToggleApplyOpa = { viewModel.toggleApplyOpaInWorkbench() },
                 onToggleCrispPixels = { viewModel.toggleCrispPixelFilter() },
                 onApplyToStage = { tex ->
                   viewModel.applyTextureToStage(tex)

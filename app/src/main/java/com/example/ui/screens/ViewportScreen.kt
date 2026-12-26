@@ -69,6 +69,7 @@ fun ViewportScreen(
       model = activeModel,
       track = activeTrack,
       texture = uiState.stageTexture,
+      subMeshTextures = uiState.stageSubMeshTextures,
       wireframe = uiState.wireframeEnabled,
       autoRotate = uiState.autoRotateEnabled,
       showGrid = uiState.showGridEnabled,

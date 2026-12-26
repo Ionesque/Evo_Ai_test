@@ -64,6 +64,7 @@ fun TextureScreen(
   uiState: EvoStudioUiState,
   onSelectTextureAsset: (EvoAssetItem) -> Unit,
   onChangeRawConfig: (width: Int?, height: Int?, format: RawPixelFormat?, palette: EvoAssetItem?) -> Unit,
+  onToggleApplyOpa: () -> Unit,
   onToggleCrispPixels: () -> Unit,
   onApplyToStage: (DecodedTexture) -> Unit,
   modifier: Modifier = Modifier,
@@ -71,6 +72,7 @@ fun TextureScreen(
   val textureAssets =
     uiState.catalog.filter {
       it.type == EvoAssetType.TEXTURE_RAW ||
+        it.type == EvoAssetType.TEXTURE_OPA ||
         it.type == EvoAssetType.TEXTURE_IMAGE ||
         it.type == EvoAssetType.PALETTE_ACT
     }
@@ -123,13 +125,29 @@ fun TextureScreen(
                   style = MaterialTheme.typography.labelMedium,
                   color = TelemetryBlue,
                 )
+                decoded.opaName?.let { opa ->
+                  Text(
+                    text = "Opacity Map: $opa",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SageTeal,
+                  )
+                }
               }
-              FilterChip(
-                selected = uiState.crispPixelFilter,
-                onClick = onToggleCrispPixels,
-                leadingIcon = { Icon(Icons.Default.Gradient, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (uiState.crispPixelFilter) "Nearest" else "Smooth") },
-              )
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (uiState.activeTextureItem?.type != EvoAssetType.TEXTURE_OPA && uiState.activeTextureItem?.type != EvoAssetType.PALETTE_ACT) {
+                  FilterChip(
+                    selected = uiState.applyOpaInWorkbench,
+                    onClick = onToggleApplyOpa,
+                    label = { Text(if (uiState.applyOpaInWorkbench) ".OPA On" else ".OPA Off") },
+                  )
+                }
+                FilterChip(
+                  selected = uiState.crispPixelFilter,
+                  onClick = onToggleCrispPixels,
+                  leadingIcon = { Icon(Icons.Default.Gradient, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text(if (uiState.crispPixelFilter) "Nearest" else "Smooth") },
+                )
+              }
             }
 
             // Checkerboard alpha backdrop + decoded pixel image

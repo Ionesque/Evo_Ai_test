@@ -4,6 +4,9 @@ import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.TrackPlacedObject
 import com.example.model.TrackWaypoint
+import com.example.model.TruckPaintColor
+import com.example.model.TruckWheelMount
+import com.example.model.Vec3
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
@@ -156,15 +159,223 @@ object TrackAndTruckParser {
   }
 
   fun parseTruckSpec(fileName: String, text: String): EvoTruckSpec {
+    val lines =
+      text
+        .removePrefix("\uFEFF")
+        .lineSequence()
+        .map { it.substringBefore("//").substringBefore(";").trim() }
+        .filter { it.isNotEmpty() && !(it.startsWith("[") && it.endsWith("]")) }
+        .toList()
+
+    // Detect whether this is a TRI paired-line .TRK file (key on line N, value on line N+1)
+    // vs a legacy single-line key=value / key value file.
+    val isPairedLineTrk =
+      lines.any {
+        val lower = it.lowercase()
+        lower == "truckmodelbasename" ||
+          lower == "tiremodelbasename" ||
+          lower == "truckname" ||
+          lower == "version" ||
+          lower == "faxle.rtire.static_bpos" ||
+          lower == "colorlist[]"
+      }
+
+    return if (isPairedLineTrk) {
+      parsePairedTrk(fileName, lines)
+    } else {
+      parseLegacySingleLineTrk(fileName, lines)
+    }
+  }
+
+  private fun parsePairedTrk(fileName: String, lines: List<String>): EvoTruckSpec {
+    var truckName = fileName.substringBeforeLast('.')
+    var make = ""
+    var model = ""
+    var truckClass = ""
+    var year = ""
+    var cost: Int? = null
+    var quickClass: Int? = null
+    var hp: Float? = null
+    var torque: Float? = null
+    var dryWeight: Float? = null
+    var lengthFt = 14.8f
+    var widthFt = 5.8f
+    var heightFt = 5.8f
+    var modelRef: String? = null
+    var tireRef: String? = null
+    var axleRef: String? = null
+    var shockTexRef: String? = null
+    var barTexRef: String? = null
+
+    val wheelMounts = mutableListOf<TruckWheelMount>()
+    val stockParts = mutableListOf<String>()
+    val paintColors = mutableListOf<TruckPaintColor>()
+    val collisionPoints = mutableListOf<Vec3>()
+    val specs = mutableListOf<Pair<String, String>>()
+
+    var maxGear = 8
+    var torqueTableCount = 13
+    var numLights = 0
+    var numStockParts = 0
+    var numColors = 1
+
+    var i = 0
+    while (i < lines.size) {
+      val key = lines[i]
+      val lower = key.lowercase()
+
+      // Check inline "key = value" just in case
+      val eqIdx = key.indexOf('=')
+      if (eqIdx > 0) {
+        val k = key.substring(0, eqIdx).trim()
+        val v = key.substring(eqIdx + 1).trim().trim('"', '\'')
+        specs += k to v
+        i++
+        continue
+      }
+
+      when {
+        lower.startsWith("xm.gear_ratio[]") -> {
+          val vals = lines.subList((i + 1).coerceAtMost(lines.size), (i + 1 + maxGear).coerceAtMost(lines.size))
+          specs += "Gear Ratios" to vals.joinToString(", ")
+          i += 1 + vals.size
+        }
+        lower.startsWith("xm.gearinertia[]") -> {
+          val count = minOf(maxGear, lines.size - i - 1)
+          i += 1 + count.coerceAtLeast(0)
+        }
+        lower.startsWith("eng.torquetable[]") -> {
+          val count = minOf(torqueTableCount, lines.size - i - 1).coerceAtLeast(0)
+          i += 1 + count
+        }
+        lower == "sc[].pt" -> {
+          var j = i + 1
+          while (j < lines.size && isFloatTuple(lines[j], 3)) {
+            val nums = parseFloatList(lines[j])
+            collisionPoints += Vec3(nums[0], nums[1], nums[2])
+            j++
+          }
+          specs += "Collision Hull Points" to "${collisionPoints.size}"
+          i = j
+        }
+        lower == "wave file" -> {
+          var j = i + 1
+          val waves = mutableListOf<String>()
+          while (j < lines.size && waves.size < 3 && lines[j].contains(".wav", ignoreCase = true)) {
+            waves += lines[j]
+            j++
+          }
+          if (waves.isNotEmpty()) specs += "Wave Files" to waves.distinct().joinToString(", ")
+          i = j
+        }
+        lower == "stockpartlist[]" -> {
+          val count = minOf(numStockParts, lines.size - i - 1).coerceAtLeast(0)
+          for (k in 1..count) {
+            stockParts += lines[i + k]
+          }
+          if (stockParts.isNotEmpty()) specs += "Stock Parts ($count)" to stockParts.joinToString(", ")
+          i += 1 + count
+        }
+        lower == "colorlist[]" -> {
+          var j = i + 1
+          var read = 0
+          while (j < lines.size && read < numColors) {
+            val parts = lines[j].split(',').map { it.trim() }
+            val floats = parts.take(3).mapNotNull { it.toFloatOrNull() }
+            val rgb = parts.drop(3).take(3).mapNotNull { it.toIntOrNull() }
+            if (floats.size == 3 && rgb.size == 3) {
+              val altTex = parts.getOrNull(6)?.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
+              paintColors +=
+                TruckPaintColor(
+                  hueShift = floats[0],
+                  satShift = floats[1],
+                  valShift = floats[2],
+                  r = rgb[0].coerceIn(0, 255),
+                  g = rgb[1].coerceIn(0, 255),
+                  b = rgb[2].coerceIn(0, 255),
+                  altTextureName = altTex,
+                )
+              read++
+              j++
+            } else {
+              break
+            }
+          }
+          i = j
+        }
+        else -> {
+          val value = lines.getOrNull(i + 1) ?: ""
+          when (lower) {
+            "truckname" -> truckName = value
+            "truckmake" -> make = value
+            "truckmodel" -> model = value
+            "truckclass" -> truckClass = value
+            "truckmodelyear" -> year = value
+            "truckcost" -> cost = value.toIntOrNull()
+            "truckquickclass" -> quickClass = value.toIntOrNull()
+            "trucklength" -> lengthFt = value.toFloatOrNull() ?: lengthFt
+            "truckwidth" -> widthFt = value.toFloatOrNull() ?: widthFt
+            "truckheight" -> heightFt = value.toFloatOrNull() ?: heightFt
+            "truckmodelbasename" -> modelRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
+            "tiremodelbasename" -> tireRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
+            "axlemodelname" -> axleRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) && !it.equals("NULL.BIN", ignoreCase = true) }
+            "shocktexturename" -> shockTexRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL.RAW", ignoreCase = true) }
+            "bartexturename" -> barTexRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL.RAW", ignoreCase = true) }
+            "xm.maxgear" -> maxGear = value.toIntOrNull() ?: maxGear
+            "eng.torquetablecount" -> torqueTableCount = value.toIntOrNull() ?: torqueTableCount
+            "eng.maxhp" -> hp = value.toFloatOrNull()
+            "eng.maxtorque" -> torque = value.toFloatOrNull()
+            "dry_weight" -> dryWeight = value.toFloatOrNull()
+            "number of lights" -> numLights = value.toIntOrNull() ?: numLights
+            "numstockparts" -> numStockParts = value.toIntOrNull() ?: 0
+            "numcolors" -> numColors = value.toIntOrNull() ?: 1
+            "faxle.rtire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Front Right", it.x, it.y, it.z) }
+            "faxle.ltire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Front Left", it.x, it.y, it.z) }
+            "raxle.rtire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Rear Right", it.x, it.y, it.z) }
+            "raxle.ltire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Rear Left", it.x, it.y, it.z) }
+          }
+          if (value.isNotEmpty()) {
+            specs += key to value
+          }
+          i += 2
+        }
+      }
+    }
+
+    return EvoTruckSpec(
+      name = truckName,
+      make = make,
+      model = model,
+      truckClass = truckClass,
+      year = year,
+      cost = cost,
+      quickClass = quickClass,
+      horsepower = hp,
+      torque = torque,
+      dryWeight = dryWeight,
+      lengthFt = lengthFt,
+      widthFt = widthFt,
+      heightFt = heightFt,
+      modelRef = modelRef,
+      tireModelRef = tireRef,
+      axleModelRef = axleRef,
+      shockTextureRef = shockTexRef,
+      barTextureRef = barTexRef,
+      wheelMounts = wheelMounts,
+      stockParts = stockParts,
+      paintColors = paintColors,
+      collisionPoints = collisionPoints,
+      specs = specs,
+    )
+  }
+
+  private fun parseLegacySingleLineTrk(fileName: String, lines: List<String>): EvoTruckSpec {
     var truckName = fileName.substringBeforeLast('.')
     var modelRef: String? = null
     var tireRef: String? = null
     val specs = mutableListOf<Pair<String, String>>()
 
-    text.lineSequence().forEach { raw ->
-      val line = raw.substringBefore("//").substringBefore(";").trim()
-      if (line.isEmpty() || (line.startsWith("[") && line.endsWith("]"))) return@forEach
-
+    lines.forEach { line ->
       val eqIdx = line.indexOf('=')
       val key: String
       val value: String
@@ -180,8 +391,8 @@ object TrackAndTruckParser {
 
       val lower = key.lowercase()
       if (lower == "truckname" || lower == "name" || lower == "vehicle_name") truckName = value
-      if (lower == "bodymodel" || lower == "model" || lower == "chassismodel") modelRef = value
-      if (lower == "tiremodel" || lower == "wheelmodel") tireRef = value
+      if (lower == "bodymodel" || lower == "model" || lower == "chassismodel" || lower == "truckmodelbasename") modelRef = value
+      if (lower == "tiremodel" || lower == "wheelmodel" || lower == "tiremodelbasename") tireRef = value
       specs += key to value
     }
 
@@ -191,6 +402,19 @@ object TrackAndTruckParser {
       tireModelRef = tireRef,
       specs = specs,
     )
+  }
+
+  private fun isFloatTuple(line: String, minCount: Int): Boolean {
+    val parts = line.split(',').map { it.trim() }
+    return parts.size >= minCount && parts.all { it.toFloatOrNull() != null }
+  }
+
+  private fun parseFloatList(line: String): List<Float> =
+    line.split(',').mapNotNull { it.trim().toFloatOrNull() }
+
+  private fun parseFloatTupleVec(line: String): Vec3? {
+    val nums = parseFloatList(line)
+    return if (nums.size >= 3) Vec3(nums[0], nums[1], nums[2]) else null
   }
 
   private fun parsePlacedObject(spec: String): TrackPlacedObject? {

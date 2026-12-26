@@ -17,6 +17,7 @@ import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.data.TruckAssemblyResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 enum class AssetFilterCategory(val label: String) {
   ALL("All"),
   MODELS("3D Models"),
+  TRUCKS("Trucks"),
   TRACKS("Tracks"),
   TEXTURES("Textures"),
   AUDIO("Audio"),
@@ -54,9 +56,17 @@ data class EvoStudioUiState(
   val activeTrackItem: EvoAssetItem? = null,
   val activeTrack: EvoTrackData? = null,
   val stageTexture: DecodedTexture? = null,
+  val stageSubMeshTextures: Map<String, DecodedTexture> = emptyMap(),
   val wireframeEnabled: Boolean = false,
   val autoRotateEnabled: Boolean = true,
   val showGridEnabled: Boolean = true,
+
+  // Truck Assembly Preview State (.TRK)
+  val activeTruckItem: EvoAssetItem? = null,
+  val truckAssembly: TruckAssemblyResult? = null,
+  val selectedPaintIndex: Int = 0,
+  val applyTruckPaintTint: Boolean = true,
+  val opaAsPaintMask: Boolean = true,
 
   // Texture Workbench State
   val activeTextureItem: EvoAssetItem? = null,
@@ -65,6 +75,7 @@ data class EvoStudioUiState(
   val rawHeightOverride: Int? = null,
   val rawFormatOverride: RawPixelFormat? = null,
   val selectedActPaletteItem: EvoAssetItem? = null,
+  val applyOpaInWorkbench: Boolean = true,
   val crispPixelFilter: Boolean = true,
 
   // Audio Deck State
@@ -212,15 +223,21 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     viewModelScope.launch {
       when (item.type) {
         EvoAssetType.MODEL_3D -> {
-          val (model, tex) = repository.loadModel3D(item, _uiState.value.catalog)
-          val text = repository.readAssetText(item.source)
+          val (model, texMap) = repository.loadModel3DWithTextures(item, _uiState.value.catalog)
+          val text =
+            if (item.extension == "bin") {
+              model.rawSummary
+            } else {
+              repository.readAssetText(item.source)
+            }
           _uiState.update {
             it.copy(
               activeModelItem = item,
               activeModel = model,
               activeTrack = null,
               activeTrackItem = null,
-              stageTexture = tex,
+              stageTexture = texMap.values.firstOrNull(),
+              stageSubMeshTextures = texMap,
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
@@ -238,6 +255,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               activeModel = null,
               activeModelItem = null,
               stageTexture = tex,
+              stageSubMeshTextures = emptyMap(),
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
@@ -246,9 +264,11 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
         }
         EvoAssetType.TEXTURE_RAW,
+        EvoAssetType.TEXTURE_OPA,
         EvoAssetType.TEXTURE_IMAGE,
         EvoAssetType.PALETTE_ACT -> {
-          val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog)
+          val applyOpa = _uiState.value.applyOpaInWorkbench
+          val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog, applyOpa = applyOpa)
           _uiState.update {
             it.copy(
               activeTextureItem = item,
@@ -281,16 +301,16 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           }
           onNavigateRoute?.invoke(EvoRoute.AUDIO)
         }
-        EvoAssetType.TRUCK_DEF,
+        EvoAssetType.TRUCK_DEF -> {
+          previewTruckInternal(item, onNavigateRoute = onNavigateRoute)
+        }
         EvoAssetType.PLAIN_TEXT -> {
           val text = repository.readAssetText(item.source)
-          val truckSpec =
-            if (item.type == EvoAssetType.TRUCK_DEF) repository.loadTruckSpec(item) else null
           _uiState.update {
             it.copy(
               activeTextItem = item,
               activeTextContent = text,
-              activeTruckSpec = truckSpec,
+              activeTruckSpec = null,
             )
           }
           onNavigateRoute?.invoke(EvoRoute.INSPECTOR)
@@ -500,10 +520,64 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update {
       it.copy(
         stageTexture = texture,
+        stageSubMeshTextures = emptyMap(),
         statusBanner =
           if (texture != null) "Applied ${texture.name} to 3D Stage" else "Cleared 3D Stage texture",
       )
     }
+  }
+
+  fun previewTruck(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)? = null) {
+    viewModelScope.launch {
+      previewTruckInternal(item, onNavigateRoute)
+    }
+  }
+
+  fun setTruckPaintOptions(
+    paintIndex: Int = _uiState.value.selectedPaintIndex,
+    applyTint: Boolean = _uiState.value.applyTruckPaintTint,
+    opaAsPaintMask: Boolean = _uiState.value.opaAsPaintMask,
+  ) {
+    val item = _uiState.value.activeTruckItem ?: return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          selectedPaintIndex = paintIndex,
+          applyTruckPaintTint = applyTint,
+          opaAsPaintMask = opaAsPaintMask,
+        )
+      }
+      previewTruckInternal(item, onNavigateRoute = null)
+    }
+  }
+
+  private suspend fun previewTruckInternal(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)?) {
+    val st = _uiState.value
+    val assembly =
+      repository.loadTruckAssembly(
+        truckItem = item,
+        catalog = st.catalog,
+        paintIndex = st.selectedPaintIndex,
+        applyPaintTint = st.applyTruckPaintTint,
+        opaAsPaintMask = st.opaAsPaintMask,
+      )
+    val text = repository.readAssetText(item.source)
+    _uiState.update {
+      it.copy(
+        activeTruckItem = item,
+        truckAssembly = assembly,
+        activeModelItem = item,
+        activeModel = assembly.model,
+        activeTrack = null,
+        activeTrackItem = null,
+        stageTexture = assembly.primaryTexture,
+        stageSubMeshTextures = assembly.texturesByName,
+        activeTextItem = item,
+        activeTextContent = text,
+        activeTruckSpec = assembly.spec,
+      )
+    }
+    onNavigateRoute?.invoke(EvoRoute.TRUCKS)
   }
 
   fun updateRawDecoding(
@@ -511,6 +585,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     height: Int? = _uiState.value.rawHeightOverride,
     format: RawPixelFormat? = _uiState.value.rawFormatOverride,
     paletteItem: EvoAssetItem? = _uiState.value.selectedActPaletteItem,
+    applyOpa: Boolean = _uiState.value.applyOpaInWorkbench,
   ) {
     val item = _uiState.value.activeTextureItem ?: return
     viewModelScope.launch {
@@ -522,6 +597,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           overrideHeight = height,
           overrideFormat = format,
           overridePaletteItem = paletteItem,
+          applyOpa = applyOpa,
         )
       _uiState.update {
         it.copy(
@@ -530,9 +606,14 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           rawHeightOverride = height,
           rawFormatOverride = format,
           selectedActPaletteItem = paletteItem,
+          applyOpaInWorkbench = applyOpa,
         )
       }
     }
+  }
+
+  fun toggleApplyOpaInWorkbench() {
+    updateRawDecoding(applyOpa = !_uiState.value.applyOpaInWorkbench)
   }
 
   fun toggleCrispPixelFilter() {
@@ -570,17 +651,37 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   private suspend fun preloadInitialItems(items: List<EvoAssetItem>) {
     items.firstOrNull { it.type == EvoAssetType.MODEL_3D }?.let { modelItem ->
-      val (model, tex) = repository.loadModel3D(modelItem, items)
-      val text = repository.readAssetText(modelItem.source)
+      val (model, texMap) = repository.loadModel3DWithTextures(modelItem, items)
+      val text =
+        if (modelItem.extension == "bin") model.rawSummary else repository.readAssetText(modelItem.source)
       _uiState.update {
         it.copy(
           activeModelItem = modelItem,
           activeModel = model,
           activeTrack = null,
           activeTrackItem = null,
-          stageTexture = tex,
+          stageTexture = texMap.values.firstOrNull(),
+          stageSubMeshTextures = texMap,
           activeTextItem = modelItem,
           activeTextContent = text,
+        )
+      }
+    }
+    items.firstOrNull { it.type == EvoAssetType.TRUCK_DEF }?.let { trkItem ->
+      val st = _uiState.value
+      val assembly =
+        repository.loadTruckAssembly(
+          truckItem = trkItem,
+          catalog = items,
+          paintIndex = st.selectedPaintIndex,
+          applyPaintTint = st.applyTruckPaintTint,
+          opaAsPaintMask = st.opaAsPaintMask,
+        )
+      _uiState.update {
+        it.copy(
+          activeTruckItem = trkItem,
+          truckAssembly = assembly,
+          activeTruckSpec = assembly.spec,
         )
       }
     }
@@ -614,6 +715,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
 object EvoRoute {
   const val LIBRARY = "library"
+  const val TRUCKS = "trucks"
   const val VIEWPORT = "viewport"
   const val TEXTURES = "textures"
   const val AUDIO = "audio"

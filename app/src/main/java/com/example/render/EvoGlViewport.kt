@@ -37,6 +37,7 @@ fun Evo3DViewport(
   model: EvoModel3D?,
   track: EvoTrackData?,
   texture: DecodedTexture?,
+  subMeshTextures: Map<String, DecodedTexture> = emptyMap(),
   wireframe: Boolean,
   autoRotate: Boolean,
   showGrid: Boolean,
@@ -54,6 +55,7 @@ fun Evo3DViewport(
     model = model,
     track = track,
     texture = texture,
+    subMeshTextures = subMeshTextures,
     wireframe = wireframe,
     autoRotate = autoRotate,
     showGrid = showGrid,
@@ -111,6 +113,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var pendingModel: EvoModel3D? = null
   private var pendingTrack: EvoTrackData? = null
   private var pendingTexture: DecodedTexture? = null
+  private var pendingSubMeshTextures: Map<String, DecodedTexture> = emptyMap()
   private var sceneDirty = false
   private var textureDirty = false
 
@@ -138,9 +141,17 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
   private var glTextureId = 0
   private var hasActiveTexture = false
+  private val subMeshGlTextures = LinkedHashMap<String, Int>()
+
+  private data class DrawBatch(
+    val textureKey: String?,
+    val startVertex: Int,
+    val vertexCount: Int,
+  )
 
   private var meshVertexBuffer: FloatBuffer? = null
   private var meshVertexCount = 0
+  private var drawBatches: List<DrawBatch> = emptyList()
   private var wireVertexBuffer: FloatBuffer? = null
   private var wireVertexCount = 0
   private var gridVertexBuffer: FloatBuffer? = null
@@ -160,6 +171,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     model: EvoModel3D?,
     track: EvoTrackData?,
     texture: DecodedTexture?,
+    subMeshTextures: Map<String, DecodedTexture>,
     wireframe: Boolean,
     autoRotate: Boolean,
     showGrid: Boolean,
@@ -180,8 +192,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingTrack = track
         sceneDirty = true
       }
-      if (texture !== pendingTexture) {
+      if (texture !== pendingTexture || subMeshTextures !== pendingSubMeshTextures) {
         pendingTexture = texture
+        pendingSubMeshTextures = subMeshTextures
         textureDirty = true
       }
     }
@@ -224,6 +237,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val modelToUpload: EvoModel3D?
     val trackToUpload: EvoTrackData?
     val texToUpload: DecodedTexture?
+    val texMapToUpload: Map<String, DecodedTexture>
     val rebuildScene: Boolean
     val rebuildTex: Boolean
 
@@ -233,6 +247,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       modelToUpload = pendingModel
       trackToUpload = pendingTrack
       texToUpload = pendingTexture
+      texMapToUpload = pendingSubMeshTextures
       sceneDirty = false
       textureDirty = false
     }
@@ -247,6 +262,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       } else {
         meshVertexBuffer = null
         meshVertexCount = 0
+        drawBatches = emptyList()
         wireVertexBuffer = null
         wireVertexCount = 0
         markerVertexBuffer = null
@@ -255,7 +271,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
 
     if (rebuildTex) {
-      uploadTexture(texToUpload)
+      uploadTextures(texToUpload, texMapToUpload)
     }
 
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
@@ -289,17 +305,35 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val vBuf = meshVertexBuffer
     if (vBuf != null && meshVertexCount > 0) {
       bindInterleavedBuffer(vBuf)
-      if (hasActiveTexture && glTextureId != 0) {
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextureId)
-        GLES20.glUniform1i(texSamplerHandle, 0)
-        GLES20.glUniform1i(useTextureHandle, 1)
-      } else {
-        GLES20.glUniform1i(useTextureHandle, 0)
-      }
       GLES20.glUniform1i(useVertexColorHandle, if (isTrackScene && !hasActiveTexture) 1 else 0)
       GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
-      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, meshVertexCount)
+
+      if (!isTrackScene && drawBatches.isNotEmpty() && subMeshGlTextures.isNotEmpty()) {
+        for (batch in drawBatches) {
+          val texId =
+            batch.textureKey?.let { subMeshGlTextures[it] }
+              ?: if (hasActiveTexture && glTextureId != 0) glTextureId else 0
+          if (texId != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glUniform1i(texSamplerHandle, 0)
+            GLES20.glUniform1i(useTextureHandle, 1)
+          } else {
+            GLES20.glUniform1i(useTextureHandle, 0)
+          }
+          GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+        }
+      } else {
+        if (hasActiveTexture && glTextureId != 0) {
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextureId)
+          GLES20.glUniform1i(texSamplerHandle, 0)
+          GLES20.glUniform1i(useTextureHandle, 1)
+        } else {
+          GLES20.glUniform1i(useTextureHandle, 0)
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, meshVertexCount)
+      }
     }
 
     // 3. Optional Wireframe Overlay
@@ -370,10 +404,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     val triFloats = FloatArray(totalFaces * 3 * FLOATS_PER_VERTEX)
     val wireFloats = FloatArray(totalFaces * 6 * 3)
+    val batches = mutableListOf<DrawBatch>()
     var tIdx = 0
     var wIdx = 0
+    var vertCursor = 0
 
     for (mesh in model.subMeshes) {
+      val batchStart = vertCursor
       for (face in mesh.faces) {
         val v0 = mesh.vertices[face.i0]
         val v1 = mesh.vertices[face.i1]
@@ -392,6 +429,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           triFloats[tIdx++] = 0.92f
           triFloats[tIdx++] = 0.62f
           triFloats[tIdx++] = 0.16f
+          vertCursor++
         }
 
         // 3 edges for wireframe
@@ -405,10 +443,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           wireFloats[wIdx++] = (b.z - cz) * scale
         }
       }
+      val batchCount = vertCursor - batchStart
+      if (batchCount > 0) {
+        batches += DrawBatch(mesh.textureName?.lowercase(), batchStart, batchCount)
+      }
     }
 
     meshVertexBuffer = allocateFloatBuffer(triFloats)
     meshVertexCount = totalFaces * 3
+    drawBatches = batches
     wireVertexBuffer = allocateFloatBuffer(wireFloats)
     wireVertexCount = totalFaces * 6
     markerVertexBuffer = null
@@ -576,33 +619,52 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     gridVertexCount = lines.size / 3
   }
 
-  private fun uploadTexture(texture: DecodedTexture?) {
+  private fun uploadTextures(
+    primary: DecodedTexture?,
+    subMeshMap: Map<String, DecodedTexture>,
+  ) {
     if (glTextureId != 0) {
       GLES20.glDeleteTextures(1, intArrayOf(glTextureId), 0)
       glTextureId = 0
     }
-    if (texture == null) {
-      hasActiveTexture = false
-      return
+    if (subMeshGlTextures.isNotEmpty()) {
+      val oldIds = subMeshGlTextures.values.distinct().toIntArray()
+      GLES20.glDeleteTextures(oldIds.size, oldIds, 0)
+      subMeshGlTextures.clear()
     }
 
+    if (primary != null) {
+      glTextureId = uploadSingleBitmapTexture(primary)
+      hasActiveTexture = glTextureId != 0
+    } else {
+      hasActiveTexture = false
+    }
+
+    val uploadedByIdentity = HashMap<DecodedTexture, Int>()
+    for ((key, tex) in subMeshMap) {
+      val texId = uploadedByIdentity.getOrPut(tex) { uploadSingleBitmapTexture(tex) }
+      if (texId != 0) {
+        subMeshGlTextures[key.lowercase()] = texId
+        subMeshGlTextures[tex.name.lowercase()] = texId
+      }
+    }
+  }
+
+  private fun uploadSingleBitmapTexture(texture: DecodedTexture): Int {
     val ids = IntArray(1)
     GLES20.glGenTextures(1, ids, 0)
-    glTextureId = ids[0]
-    if (glTextureId == 0) {
-      hasActiveTexture = false
-      return
-    }
+    val id = ids[0]
+    if (id == 0) return 0
 
     val bmp = UncompressedImageDecoder.toBitmap(texture)
-    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextureId)
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
     bmp.recycle()
-    hasActiveTexture = true
+    return id
   }
 
   private fun allocateFloatBuffer(data: FloatArray): FloatBuffer {
@@ -654,6 +716,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         vec4 baseColor = uFlatColor;
         if (uUseTexture == 1) {
           baseColor = texture2D(uTexture, vTexCoord);
+          if (baseColor.a < 0.08) discard;
         } else if (uUseVertexColor == 1) {
           baseColor = vec4(vColor, 1.0);
         }

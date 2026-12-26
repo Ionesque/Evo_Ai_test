@@ -1,15 +1,18 @@
 package com.example
 
 import com.example.model.RawPixelFormat
+import com.example.parser.BinModelParser
 import com.example.parser.PodArchiveParser
 import com.example.parser.SmfModelParser
 import com.example.parser.TrackAndTruckParser
 import com.example.parser.UncompressedAudioParser
 import com.example.parser.UncompressedImageDecoder
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -391,5 +394,146 @@ class EvoParsersTest {
       "pod5 content",
       String(com.example.io.PodArchiveReader.readEntry(source, archive.entries[0]), Charsets.US_ASCII),
     )
+  }
+
+  @Test
+  fun `apply OPA opacity map as alpha channel and as truck paint mask`() {
+    val act = ByteArray(768) { 0 }
+    // Yellowish base color at index 1: (230, 190, 40)
+    act[3] = 230.toByte()
+    act[4] = 190.toByte()
+    act[5] = 40.toByte()
+    val palette = UncompressedImageDecoder.parseActPalette(act)!!
+
+    val raw = ByteArray(16 * 16) { 1.toByte() }
+    val opa =
+      ByteArray(16 * 16) { idx ->
+        if (idx == 0) 0 else 255.toByte() // pixel 0 transparent / unmasked, others 255
+      }
+
+    // 1. Standard object opacity mode
+    val alphaTex =
+      UncompressedImageDecoder.decodeRaw(
+        name = "fence.raw",
+        bytes = raw,
+        width = 16,
+        height = 16,
+        format = RawPixelFormat.INDEXED_8,
+        palette = palette,
+        paletteName = "fence.act",
+        opaBytes = opa,
+        opaName = "fence.opa",
+        opaAsPaintMask = false,
+      )
+    assertTrue(alphaTex.hasAlphaChannel)
+    assertEquals("fence.opa", alphaTex.opaName)
+    assertEquals(0, (alphaTex.argbPixels[0] ushr 24) and 0xFF)
+    assertEquals(255, (alphaTex.argbPixels[1] ushr 24) and 0xFF)
+
+    // 2. Truck paint mask + HSV shift mode (leaves pixel 0 untouched yellow trim, shifts pixel 1 blue)
+    val paintedTex =
+      UncompressedImageDecoder.decodeRaw(
+        name = "xterray.raw",
+        bytes = raw,
+        width = 16,
+        height = 16,
+        format = RawPixelFormat.INDEXED_8,
+        palette = palette,
+        paletteName = "xterray.act",
+        opaBytes = opa,
+        opaName = "xterray.opa",
+        opaAsPaintMask = true,
+        paintHsvShift = Triple(187.5f, 6.25f, -62.08f),
+        paintPreviewRgb = Triple(43, 55, 82),
+      )
+    // Pixel 0 unmasked stays original yellow RGB
+    assertEquals(230, (paintedTex.argbPixels[0] ushr 16) and 0xFF)
+    // Pixel 1 masked becomes dark blue (blue channel > red channel)
+    val p1R = (paintedTex.argbPixels[1] ushr 16) and 0xFF
+    val p1B = paintedTex.argbPixels[1] and 0xFF
+    assertTrue("Expected painted pixel 1 to shift toward blue (R=$p1R, B=$p1B)", p1B > p1R)
+  }
+
+  @Test
+  fun `parse MTM binary BIN 0x14 model with texture block and textured quad`() {
+    val bos = ByteArrayOutputStream()
+    fun putInt(v: Int) {
+      val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array()
+      bos.write(b)
+    }
+
+    // Header 0x14
+    putInt(0x14)
+    putInt(0x10000) // scale
+    putInt(0)
+    putInt(0)
+    putInt(4) // 4 vertices
+
+    // 4 vertices at (+/- 256, 0, +/- 256) => (+/- 1.0, 0, +/- 1.0)
+    putInt(-256); putInt(0); putInt(-256)
+    putInt(256); putInt(0); putInt(-256)
+    putInt(256); putInt(512); putInt(256)
+    putInt(-256); putInt(512); putInt(256)
+
+    // Texture block 0x0D (flags=0 + 16-byte texture name)
+    putInt(0x0D)
+    putInt(0)
+    bos.write("xbody.raw\u0000".toByteArray(Charsets.US_ASCII).copyOf(16))
+
+    // Textured quad block 0x18 (4 verts, nx, ny, nz, d, 4*(idx, u, v))
+    putInt(0x18)
+    putInt(4)
+    putInt(0); putInt(65536); putInt(0); putInt(0)
+    putInt(0); putInt(0); putInt(0)
+    putInt(1); putInt(255 shl 16); putInt(0)
+    putInt(2); putInt(255 shl 16); putInt(255 shl 16)
+    putInt(3); putInt(0); putInt(255 shl 16)
+
+    // End block 0x00
+    putInt(0x00)
+
+    val model = BinModelParser.parse("truck.bin", bos.toByteArray())
+    assertEquals(1, model.subMeshes.size)
+    assertEquals(listOf("xbody.raw"), model.textureRefs)
+    assertEquals(2, model.totalFaces) // Quad split into 2 triangles
+    assertEquals(-1.0f, model.minBounds.x, 0.01f)
+    assertEquals(2.0f, model.maxBounds.y, 0.01f)
+  }
+
+  @Test
+  fun `parse real Build 5 Demo TRK truck files with wheel mounts stock parts and paint color`() {
+    fun loadDemoTrk(name: String): String {
+      val candidates = listOf(java.io.File("../DemoData/$name"), java.io.File("DemoData/$name"))
+      val file = candidates.firstOrNull { it.exists() }
+      assertNotNull("Missing sample file $name in DemoData", file)
+      return file!!.readText(Charsets.UTF_8)
+    }
+
+    val b1 = TrackAndTruckParser.parseTruckSpec("XTRKB1.TRK", loadDemoTrk("XTRKB1.TRK"))
+    assertEquals("Nissan Xterra (Blue)", b1.name)
+    assertEquals("Nissan", b1.make)
+    assertEquals("xterray", b1.modelRef)
+    assertEquals("xtire", b1.tireModelRef)
+    assertEquals(1, b1.quickClass)
+    assertEquals(4, b1.wheelMounts.size)
+    assertEquals(0, b1.stockParts.size)
+    assertEquals(1, b1.paintColors.size)
+    assertEquals(43, b1.paintColors[0].r)
+    assertEquals(55, b1.paintColors[0].g)
+    assertEquals(82, b1.paintColors[0].b)
+    assertEquals(12, b1.collisionPoints.size)
+
+    val b2 = TrackAndTruckParser.parseTruckSpec("XTRKB2.TRK", loadDemoTrk("XTRKB2.TRK"))
+    assertEquals(2, b2.quickClass)
+    assertEquals(16, b2.stockParts.size)
+    assertTrue(b2.stockParts.contains("6LiftKit"))
+    assertTrue(b2.stockParts.contains("33Tire"))
+
+    val b3 = TrackAndTruckParser.parseTruckSpec("XTRKB3.TRK", loadDemoTrk("XTRKB3.TRK"))
+    assertEquals(3, b3.quickClass)
+    assertEquals(17, b3.stockParts.size)
+    assertTrue(b3.stockParts.contains("12LiftKit"))
+    assertTrue(b3.stockParts.contains("38Tire"))
+    assertFalse(b3.modelRef.isNullOrBlank())
   }
 }

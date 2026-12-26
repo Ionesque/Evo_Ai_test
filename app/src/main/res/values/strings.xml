@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">Evo4x4 Loader</string>
     <string name="nav_library">Archive</string>
-    <string name="nav_viewport">3D Stage</string>
+    <string name="nav_trucks">Trucks</string>
+    <string name="nav_viewport">3D</string>
     <string name="nav_textures">Textures</string>
     <string name="nav_audio">Audio</string>
     <string name="nav_inspector">Source</string>

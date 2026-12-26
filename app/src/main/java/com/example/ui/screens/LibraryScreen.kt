@@ -134,9 +134,11 @@ fun LibraryScreen(
           when (uiState.selectedCategory) {
             AssetFilterCategory.ALL -> true
             AssetFilterCategory.MODELS -> item.type == EvoAssetType.MODEL_3D
+            AssetFilterCategory.TRUCKS -> item.type == EvoAssetType.TRUCK_DEF
             AssetFilterCategory.TRACKS -> item.type == EvoAssetType.TRACK_DEF
             AssetFilterCategory.TEXTURES ->
               item.type == EvoAssetType.TEXTURE_RAW ||
+                item.type == EvoAssetType.TEXTURE_OPA ||
                 item.type == EvoAssetType.TEXTURE_IMAGE ||
                 item.type == EvoAssetType.PALETTE_ACT
             AssetFilterCategory.AUDIO ->
@@ -809,6 +811,7 @@ private fun assetVisuals(type: EvoAssetType): Pair<ImageVector, Color> {
     EvoAssetType.TRUCK_DEF -> Icons.Default.DirectionsCar to CanyonRust
     EvoAssetType.TEXTURE_RAW,
     EvoAssetType.TEXTURE_IMAGE -> Icons.Default.Image to TelemetryBlue
+    EvoAssetType.TEXTURE_OPA -> Icons.Default.Layers to SageTeal
     EvoAssetType.PALETTE_ACT -> Icons.Default.Palette to TrailAmber
     EvoAssetType.AUDIO_WAV,
     EvoAssetType.AUDIO_PCM -> Icons.Default.AudioFile to SageTeal

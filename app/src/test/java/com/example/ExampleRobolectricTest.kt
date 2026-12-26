@@ -150,4 +150,107 @@ class ExampleRobolectricTest {
     assertTrue(extractedContents.values.any { it.contains("build 5") })
     assertTrue(extractedContents.values.any { it.contains("retail") })
   }
+
+  @Test
+  fun `assemble Build 5 truck with SMF body tires OPA paint and preserve extensions without txt suffix`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    // Verify MimeTypeMap does not append .txt for our custom game asset MIME
+    val extForCustomMime = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType("application/x-evo4x4")
+    assertTrue("Expected null extension for application/x-evo4x4 so .txt is never appended", extForCustomMime == null)
+
+    val trkContent =
+      """
+      version
+      6
+      truckName
+      Test Xterra
+      truckMake
+      Nissan
+      truckModelBaseName
+      xbody
+      tireModelBaseName
+      xtire
+      faxle.rtire.static_bpos
+      +2.5,-0.7,+4.49
+      faxle.ltire.static_bpos
+      -2.5,-0.7,+4.49
+      raxle.rtire.static_bpos
+      +2.47,-0.7,-4.14
+      raxle.ltire.static_bpos
+      -2.47,-0.7,-4.14
+      numColors
+      1
+      colorList[]
+      180.0,0.0,0.0,40,80,160,NULL
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val bodySmf =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      3,1,1,0
+      1.0,1.0,32.0,0,0,xbody.raw
+      0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0
+      1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+      0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val tireSmf =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      3,1,1,0
+      1.0,1.0,32.0,0,0,xtire.raw
+      -0.2,-0.5,-0.5,1.0,0.0,0.0,0.0,0.0
+       0.2, 0.5,-0.5,1.0,0.0,0.0,1.0,0.0
+       0.2, 0.5, 0.5,1.0,0.0,0.0,1.0,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val rawTex = ByteArray(16 * 16) { 1.toByte() }
+    val actPal = ByteArray(768).apply { this[3] = 240.toByte(); this[4] = 200.toByte(); this[5] = 40.toByte() }
+    val opaMask = ByteArray(16 * 16) { 255.toByte() }
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("trucks/test.trk", trkContent)
+      put("models/xbody.smf", bodySmf)
+      put("models/xtire.smf", tireSmf)
+      put("art/xbody.raw", rawTex)
+      put("art/xbody.act", actPal)
+      put("art/xbody.opa", opaMask)
+      put("art/xtire.raw", rawTex)
+      put("art/xtire.act", actPal)
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "truck_pack.zip", "trkpack", items, pods)
+
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+    val assembly = repo.loadTruckAssembly(trkItem, items, paintIndex = 0, applyPaintTint = true, opaAsPaintMask = true)
+    assertTrue(assembly.bodyAssetFound)
+    assertTrue(assembly.tireAssetFound)
+    // 1 body submesh + 4 wheel instances
+    assertEquals(5, assembly.model.subMeshes.size)
+    assertEquals(5, assembly.model.totalFaces)
+    assertTrue(assembly.texturesByName.containsKey("xbody.raw"))
+    assertTrue(assembly.texturesByName.containsKey("xtire.raw"))
+  }
 }

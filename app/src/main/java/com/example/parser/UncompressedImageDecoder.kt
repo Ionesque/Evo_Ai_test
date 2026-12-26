@@ -81,6 +81,11 @@ object UncompressedImageDecoder {
     format: RawPixelFormat,
     palette: IntArray? = null,
     paletteName: String? = null,
+    opaBytes: ByteArray? = null,
+    opaName: String? = null,
+    opaAsPaintMask: Boolean = false,
+    paintHsvShift: Triple<Float, Float, Float>? = null,
+    paintPreviewRgb: Triple<Int, Int, Int>? = null,
   ): DecodedTexture {
     val safeW = width.coerceIn(1, 2048)
     val safeH = height.coerceIn(1, 2048)
@@ -152,16 +157,147 @@ object UncompressedImageDecoder {
       }
     }
 
+    var hasAlpha = (format == RawPixelFormat.RGBA_8888)
+    var appliedPaint: Triple<Int, Int, Int>? = null
+    val hasValidOpa = opaBytes != null && opaBytes.size >= totalPixels
+
+    if (paintHsvShift != null) {
+      applyPaintShiftInPlace(
+        pixels = pixels,
+        maskBytes = if (hasValidOpa && opaAsPaintMask) opaBytes else null,
+        hueShift = paintHsvShift.first,
+        satShift = paintHsvShift.second,
+        valShift = paintHsvShift.third,
+      )
+      appliedPaint = paintPreviewRgb
+    }
+
+    if (hasValidOpa && !opaAsPaintMask) {
+      for (i in 0 until totalPixels) {
+        val alpha = opaBytes!![i].toInt() and 0xFF
+        pixels[i] = (alpha shl 24) or (pixels[i] and 0x00FFFFFF)
+      }
+      hasAlpha = true
+    }
+
+    val opaSuffix =
+      when {
+        hasValidOpa && opaAsPaintMask && paintHsvShift != null -> " + .OPA Paint Mask"
+        hasValidOpa && !opaAsPaintMask -> " + .OPA Alpha"
+        else -> ""
+      }
+
     return DecodedTexture(
       name = name,
-      formatLabel = format.label,
+      formatLabel = "${format.label}$opaSuffix",
       width = safeW,
       height = safeH,
       argbPixels = pixels,
       hasPalette = palette != null && format == RawPixelFormat.INDEXED_8,
       paletteName = paletteName,
       paletteColors = if (format == RawPixelFormat.INDEXED_8) effectivePalette else null,
+      opaName = if (hasValidOpa) opaName else null,
+      hasAlphaChannel = hasAlpha,
+      appliedPaintRgb = appliedPaint,
     )
+  }
+
+  fun applyOpaAlpha(texture: DecodedTexture, opaBytes: ByteArray, opaName: String): DecodedTexture {
+    val total = texture.width * texture.height
+    if (opaBytes.size < total) return texture
+    val out = texture.argbPixels.copyOf()
+    for (i in 0 until total) {
+      val a = opaBytes[i].toInt() and 0xFF
+      out[i] = (a shl 24) or (out[i] and 0x00FFFFFF)
+    }
+    return texture.copy(
+      formatLabel = "${texture.formatLabel} + .OPA Alpha",
+      argbPixels = out,
+      opaName = opaName,
+      hasAlphaChannel = true,
+    )
+  }
+
+  /**
+   * Applies 4x4 Evolution TRK colorList[] HSB/HSV shifts (hueDeg, satPct, valPct)
+   * to a decoded texture. When an .OPA paint mask is present, mask intensity (0..255)
+   * blends smoothly between original trim/decals (0) and painted body panels (255).
+   */
+  fun applyPaintShiftInPlace(
+    pixels: IntArray,
+    maskBytes: ByteArray?,
+    hueShift: Float,
+    satShift: Float,
+    valShift: Float,
+  ) {
+    val hsv = FloatArray(3)
+    for (i in pixels.indices) {
+      val weight = if (maskBytes != null && i < maskBytes.size) (maskBytes[i].toInt() and 0xFF) / 255.0f else 1.0f
+      if (weight <= 0.01f) continue
+
+      val px = pixels[i]
+      val a = (px ushr 24) and 0xFF
+      val r = (px ushr 16) and 0xFF
+      val g = (px ushr 8) and 0xFF
+      val b = px and 0xFF
+
+      rgbToHsv(r, g, b, hsv)
+      val newH = ((hsv[0] + hueShift) % 360.0f + 360.0f) % 360.0f
+      val newS = (hsv[1] + satShift / 100.0f).coerceIn(0.0f, 1.0f)
+      val newV = (hsv[2] + valShift / 100.0f).coerceIn(0.0f, 1.0f)
+      val shiftedRgb = hsvToRgbInt(newH, newS, newV)
+
+      if (weight >= 0.99f) {
+        pixels[i] = (a shl 24) or shiftedRgb
+      } else {
+        val sr = (shiftedRgb ushr 16) and 0xFF
+        val sg = (shiftedRgb ushr 8) and 0xFF
+        val sb = shiftedRgb and 0xFF
+        val mr = (r + (sr - r) * weight).toInt().coerceIn(0, 255)
+        val mg = (g + (sg - g) * weight).toInt().coerceIn(0, 255)
+        val mb = (b + (sb - b) * weight).toInt().coerceIn(0, 255)
+        pixels[i] = (a shl 24) or (mr shl 16) or (mg shl 8) or mb
+      }
+    }
+  }
+
+  private fun rgbToHsv(r: Int, g: Int, b: Int, out: FloatArray) {
+    val rf = r / 255.0f
+    val gf = g / 255.0f
+    val bf = b / 255.0f
+    val maxC = maxOf(rf, gf, bf)
+    val minC = minOf(rf, gf, bf)
+    val delta = maxC - minC
+
+    val h =
+      when {
+        delta < 1e-5f -> 0f
+        maxC == rf -> 60f * (((gf - bf) / delta) % 6f)
+        maxC == gf -> 60f * (((bf - rf) / delta) + 2f)
+        else -> 60f * (((rf - gf) / delta) + 4f)
+      }
+    out[0] = (h + 360f) % 360f
+    out[1] = if (maxC < 1e-5f) 0f else delta / maxC
+    out[2] = maxC
+  }
+
+  private fun hsvToRgbInt(h: Float, s: Float, v: Float): Int {
+    val c = v * s
+    val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+    val m = v - c
+    val (r1, g1, b1) =
+      when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+      }
+    val r = ((r1 + m) * 255f).toInt().coerceIn(0, 255)
+    val g = ((g1 + m) * 255f).toInt().coerceIn(0, 255)
+    val b = ((b1 + m) * 255f).toInt().coerceIn(0, 255)
+    return (r shl 16) or (g shl 8) or b
   }
 
   fun decodeTga(name: String, bytes: ByteArray): DecodedTexture? {

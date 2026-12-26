@@ -5,6 +5,7 @@ enum class EvoAssetType(val label: String) {
   TRACK_DEF("Track / Level"),
   TRUCK_DEF("Truck Spec"),
   TEXTURE_RAW("RAW Texture"),
+  TEXTURE_OPA("OPA Alpha Mask"),
   TEXTURE_IMAGE("Image (TGA/BMP)"),
   AUDIO_WAV("WAV Audio"),
   AUDIO_PCM("Raw PCM"),
@@ -121,10 +122,46 @@ data class EvoTrackData(
   val metadataPairs: List<Pair<String, String>>,
 )
 
+data class TruckPaintColor(
+  val hueShift: Float,
+  val satShift: Float,
+  val valShift: Float,
+  val r: Int,
+  val g: Int,
+  val b: Int,
+  val altTextureName: String?,
+)
+
+data class TruckWheelMount(
+  val label: String,
+  val x: Float,
+  val y: Float,
+  val z: Float,
+)
+
 data class EvoTruckSpec(
   val name: String,
+  val make: String = "",
+  val model: String = "",
+  val truckClass: String = "",
+  val year: String = "",
+  val cost: Int? = null,
+  val quickClass: Int? = null,
+  val horsepower: Float? = null,
+  val torque: Float? = null,
+  val dryWeight: Float? = null,
+  val lengthFt: Float = 14.8f,
+  val widthFt: Float = 5.8f,
+  val heightFt: Float = 5.8f,
   val modelRef: String?,
   val tireModelRef: String?,
+  val axleModelRef: String? = null,
+  val shockTextureRef: String? = null,
+  val barTextureRef: String? = null,
+  val wheelMounts: List<TruckWheelMount> = emptyList(),
+  val stockParts: List<String> = emptyList(),
+  val paintColors: List<TruckPaintColor> = emptyList(),
+  val collisionPoints: List<Vec3> = emptyList(),
   val specs: List<Pair<String, String>>,
 )
 
@@ -146,6 +183,9 @@ data class DecodedTexture(
   val hasPalette: Boolean,
   val paletteName: String?,
   val paletteColors: IntArray?,
+  val opaName: String? = null,
+  val hasAlphaChannel: Boolean = false,
+  val appliedPaintRgb: Triple<Int, Int, Int>? = null,
 )
 
 data class DecodedAudio(
