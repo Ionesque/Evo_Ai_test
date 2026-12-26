@@ -87,6 +87,8 @@ data class EvoStudioUiState(
   val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
   val terrainTexRotationOffset: Int = 0,
   val terrainTexIndexOffset: Int = 0,
+  val terrainTexFlipX: Boolean = false,
+  val terrainTexFlipY: Boolean = false,
   val freeCameraEnabled: Boolean = false,
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
@@ -687,8 +689,23 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update { it.copy(terrainTexIndexOffset = (it.terrainTexIndexOffset + delta).coerceIn(-16, 16)) }
   }
 
+  fun toggleTerrainTextureFlipX() {
+    _uiState.update { it.copy(terrainTexFlipX = !it.terrainTexFlipX) }
+  }
+
+  fun toggleTerrainTextureFlipY() {
+    _uiState.update { it.copy(terrainTexFlipY = !it.terrainTexFlipY) }
+  }
+
   fun resetTerrainTextureDebug() {
-    _uiState.update { it.copy(terrainTexRotationOffset = 0, terrainTexIndexOffset = 0) }
+    _uiState.update {
+      it.copy(
+        terrainTexRotationOffset = 0,
+        terrainTexIndexOffset = 0,
+        terrainTexFlipX = false,
+        terrainTexFlipY = false,
+      )
+    }
   }
 
   fun toggleFreeCamera() {

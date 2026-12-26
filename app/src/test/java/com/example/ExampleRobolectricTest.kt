@@ -1578,6 +1578,39 @@ class ExampleRobolectricTest {
     val rot90V00 = rot90.triFloats[0 * stride + 7]
     assertTrue("Expected +90 deg rotation to change p00 V coord ($baseV00 -> $rot90V00)", baseV00 > 0.5f && rot90V00 < 0.5f)
 
+    // Flip X mirrors U inside the same atlas cell (slot 1: ~0.33..0.67)
+    val flipX =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 2f,
+        centerZ = 2f,
+        renderRadius = 10,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+        subdivision = com.example.model.TerrainSubdivision.LOW,
+        flipTextureX = true,
+      )!!
+    val baseU10 = base.triFloats[5 * stride + 6]
+    val flipXU00 = flipX.triFloats[0 * stride + 6]
+    val flipXU10 = flipX.triFloats[5 * stride + 6]
+    assertTrue("Expected Flip X to swap U edges ($baseU00/$baseU10 -> $flipXU00/$flipXU10)", baseU00 > baseU10 && flipXU00 < flipXU10)
+    assertTrue("Expected Flip X to stay within slot 1", flipXU00 in 0.33f..0.67f && flipXU10 in 0.33f..0.67f)
+
+    // Flip Y mirrors V inside the same atlas cell
+    val flipY =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 2f,
+        centerZ = 2f,
+        renderRadius = 10,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+        subdivision = com.example.model.TerrainSubdivision.LOW,
+        flipTextureY = true,
+      )!!
+    val baseV01 = base.triFloats[1 * stride + 7]
+    val flipYV00 = flipY.triFloats[0 * stride + 7]
+    val flipYV01 = flipY.triFloats[1 * stride + 7]
+    assertTrue("Expected Flip Y to swap V edges ($baseV00/$baseV01 -> $flipYV00/$flipYV01)", baseV00 > baseV01 && flipYV00 < flipYV01)
+
     // ViewModel actions cycle cleanly and reset
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.EvoStudioViewModel(app)
@@ -1589,8 +1622,14 @@ class ExampleRobolectricTest {
     assertEquals(1, vm.uiState.value.terrainTexIndexOffset)
     vm.shiftTerrainTextureIndex(-2)
     assertEquals(-1, vm.uiState.value.terrainTexIndexOffset)
+    vm.toggleTerrainTextureFlipX()
+    assertTrue(vm.uiState.value.terrainTexFlipX)
+    vm.toggleTerrainTextureFlipY()
+    assertTrue(vm.uiState.value.terrainTexFlipY)
     vm.resetTerrainTextureDebug()
     assertEquals(0, vm.uiState.value.terrainTexRotationOffset)
     assertEquals(0, vm.uiState.value.terrainTexIndexOffset)
+    assertTrue(!vm.uiState.value.terrainTexFlipX)
+    assertTrue(!vm.uiState.value.terrainTexFlipY)
   }
 }

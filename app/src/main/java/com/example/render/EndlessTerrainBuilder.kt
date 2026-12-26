@@ -75,6 +75,8 @@ object EndlessTerrainBuilder {
     subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
     textureRotationOffset: Int = 0,
     textureIndexOffset: Int = 0,
+    flipTextureX: Boolean = false,
+    flipTextureY: Boolean = false,
   ): EndlessTerrainMesh? {
     val terrain = track.terrainData ?: return null
     val grid = terrain.gridSize
@@ -188,10 +190,20 @@ object EndlessTerrainBuilder {
       }
       val col = slot % atlasCols
       val row = slot / atlasCols
-      val u0 = col * cellU + insetU
-      val u1 = (col + 1) * cellU - insetU
-      val v0 = row * cellV + insetV
-      val v1 = (row + 1) * cellV - insetV
+      var u0 = col * cellU + insetU
+      var u1 = (col + 1) * cellU - insetU
+      var v0 = row * cellV + insetV
+      var v1 = (row + 1) * cellV - insetV
+      if (flipTextureX) {
+        val tmp = u0
+        u0 = u1
+        u1 = tmp
+      }
+      if (flipTextureY) {
+        val tmp = v0
+        v0 = v1
+        v1 = tmp
+      }
       // 4x4 Evolution tile orientation is rotated 180 degrees relative to our GL X/Z grid,
       // plus any live debug rotation offset (steps of 90 degrees CW).
       when ((rot + 2 + textureRotationOffset) and 3) {

@@ -63,6 +63,8 @@ fun TrackExplorerPanel(
   onToggleCollisionBoxes: () -> Unit,
   onRotateTextures: (Int) -> Unit,
   onShiftTextureIndex: (Int) -> Unit,
+  onToggleFlipX: () -> Unit,
+  onToggleFlipY: () -> Unit,
   onResetTextureDebug: () -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
@@ -307,9 +309,14 @@ fun TrackExplorerPanel(
       val rotDeg = uiState.terrainTexRotationOffset * 90
       val idxOff = uiState.terrainTexIndexOffset
       val idxOffLabel = if (idxOff > 0) "+$idxOff" else "$idxOff"
+      val flipLabel =
+        buildString {
+          if (uiState.terrainTexFlipX) append("X")
+          if (uiState.terrainTexFlipY) append("Y")
+        }.ifEmpty { "None" }
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-          text = "Texture Debug: Rot +${rotDeg}° (base +180°) • Idx $idxOffLabel",
+          text = "Texture Debug: Rot +${rotDeg}° • Idx $idxOffLabel • Flip: $flipLabel",
           style = MaterialTheme.typography.labelSmall,
           color = TrailAmber,
         )
@@ -346,7 +353,19 @@ fun TrackExplorerPanel(
           ) {
             Text("Idx +1")
           }
-          if (rotDeg != 0 || idxOff != 0) {
+          FilterChip(
+            selected = uiState.terrainTexFlipX,
+            onClick = onToggleFlipX,
+            label = { Text("Flip X") },
+            modifier = Modifier.testTag("track_panel_flip_x"),
+          )
+          FilterChip(
+            selected = uiState.terrainTexFlipY,
+            onClick = onToggleFlipY,
+            label = { Text("Flip Y") },
+            modifier = Modifier.testTag("track_panel_flip_y"),
+          )
+          if (rotDeg != 0 || idxOff != 0 || uiState.terrainTexFlipX || uiState.terrainTexFlipY) {
             OutlinedButton(
               onClick = onResetTextureDebug,
               contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),

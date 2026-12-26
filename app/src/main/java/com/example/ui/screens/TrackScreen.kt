@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
@@ -69,6 +70,8 @@ fun TrackScreen(
   onToggleCollisionBoxes: () -> Unit,
   onRotateTextures: (Int) -> Unit,
   onShiftTextureIndex: (Int) -> Unit,
+  onToggleFlipX: () -> Unit,
+  onToggleFlipY: () -> Unit,
   onResetTextureDebug: () -> Unit,
   onToggleFreeCamera: () -> Unit,
   onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
@@ -110,6 +113,8 @@ fun TrackScreen(
         terrainSubdivision = uiState.terrainSubdivision,
         terrainTexRotationOffset = uiState.terrainTexRotationOffset,
         terrainTexIndexOffset = uiState.terrainTexIndexOffset,
+        terrainTexFlipX = uiState.terrainTexFlipX,
+        terrainTexFlipY = uiState.terrainTexFlipY,
         freeCameraEnabled = uiState.freeCameraEnabled,
         freeCameraYawDeg = uiState.freeCameraYawDeg,
         freeCameraPitchDeg = uiState.freeCameraPitchDeg,
@@ -264,6 +269,34 @@ fun TrackScreen(
                 }
                 item {
                   FilterChip(
+                    selected = uiState.terrainTexFlipX,
+                    onClick = onToggleFlipX,
+                    leadingIcon = { Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Flip X") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_debug_flip_x"),
+                  )
+                }
+                item {
+                  FilterChip(
+                    selected = uiState.terrainTexFlipY,
+                    onClick = onToggleFlipY,
+                    leadingIcon = { Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Flip Y") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_debug_flip_y"),
+                  )
+                }
+                item {
+                  FilterChip(
                     selected = uiState.freeCameraEnabled,
                     onClick = {
                       onToggleFreeCamera()
@@ -412,6 +445,8 @@ fun TrackScreen(
             onToggleCollisionBoxes = onToggleCollisionBoxes,
             onRotateTextures = onRotateTextures,
             onShiftTextureIndex = onShiftTextureIndex,
+            onToggleFlipX = onToggleFlipX,
+            onToggleFlipY = onToggleFlipY,
             onResetTextureDebug = onResetTextureDebug,
             onChangeSurfaceMode = onChangeSurfaceMode,
             onChangeSubdivision = onChangeSubdivision,
