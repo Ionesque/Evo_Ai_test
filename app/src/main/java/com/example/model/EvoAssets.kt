@@ -98,6 +98,26 @@ data class TrackPlacedObject(
   val scale: Float,
 )
 
+data class TrackCollisionBox(
+  val index: Int,
+  val x: Float,
+  val y: Float,
+  val z: Float,
+  val lengthFt: Float,
+  val widthFt: Float,
+  val heightFt: Float,
+  val yawDeg: Float,
+  val pitchDeg: Float,
+  val rollDeg: Float,
+  val boxType: Int = 0,
+  val flags: Int = 0,
+)
+
+data class TrackPropAssets(
+  val modelsByName: Map<String, EvoModel3D> = emptyMap(),
+  val texturesByName: Map<String, DecodedTexture> = emptyMap(),
+)
+
 data class TrackWaypoint(
   val index: Int,
   val x: Float,
@@ -197,6 +217,9 @@ data class EvoTrackData(
   val hasShadowMap: Boolean = false,
   val hasClrMap: Boolean = false,
   val sitVersion: Int = 3,
+  val collisionBoxes: List<TrackCollisionBox> = emptyList(),
+  val loadedPropModelCount: Int = 0,
+  val totalUniquePropModelCount: Int = 0,
 )
 
 enum class TerrainSurfaceMode(val label: String, val shortLabel: String) {

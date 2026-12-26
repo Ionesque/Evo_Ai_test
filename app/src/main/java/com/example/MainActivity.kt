@@ -324,6 +324,11 @@ fun Evo4x4StudioApp(
                 onToggleTerrainShadows = { viewModel.toggleTerrainShadows() },
                 onToggleTrackProps = { viewModel.toggleTrackProps() },
                 onToggleTrackWaypoints = { viewModel.toggleTrackWaypoints() },
+                onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
+                onToggleFreeCamera = { viewModel.toggleFreeCamera() },
+                onStepFreeCamera = { mx, my, lx, ly, elev, dt ->
+                  viewModel.stepFreeCamera(mx, my, lx, ly, elev, dt)
+                },
                 onChangeSurfaceMode = { mode -> viewModel.setTerrainSurfaceMode(mode) },
                 onChangeSubdivision = { sub -> viewModel.setTerrainSubdivision(sub) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },

@@ -1267,4 +1267,229 @@ class ExampleRobolectricTest {
     assertEquals(4, fullMesh.effectiveSubdivisionSteps)
     assertEquals(20 * 20 * 16 * 6, fullMesh.triVertexCount)
   }
+
+  @Test
+  fun `terrain tile UVs apply 180 degree fix and cycleTerrainSurfaceMode toggles smoothing modes`() = runTest {
+    val grid = 8
+    val heights = FloatArray(grid * grid) { 100f }
+    val clr = IntArray(grid * grid) { i -> if (i % 2 == 0) 0 else 1 }
+    val texEntries =
+      listOf(
+        com.example.model.TrackTileTexEntry(index = 0, flags = 0, rotation = 0, fileName = "ROT0.RAW", isShadowVariant = false),
+        com.example.model.TrackTileTexEntry(index = 1, flags = 0, rotation = 2, fileName = "ROT2.RAW", isShadowVariant = false),
+      )
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 100f,
+        maxHeightFt = 100f,
+        clrIndices = clr,
+        sdwIndices = null,
+        texEntries = texEntries,
+        baseTextureCount = 2,
+        shadowTextureCount = 0,
+      )
+    val track =
+      com.example.model.EvoTrackData(
+        name = "UV Rot Test",
+        formatLabel = "Test",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+        atlasColumns = 2,
+        atlasRows = 1,
+        atlasTileToSlot = mapOf(0 to 0, 1 to 1),
+        loadedTileTextureCount = 2,
+        totalTileTextureCount = 2,
+      )
+
+    val mesh =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 2f,
+        centerZ = 2f,
+        renderRadius = 10,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+        subdivision = com.example.model.TerrainSubdivision.LOW,
+      )!!
+
+    // Tile (rx=-10, rz=-10) maps to tx=wrap(2-10)=0, tz=wrap(2-10)=0 -> clr index 0 (rot=0 -> +180° = case 2)
+    // Case 2 places (u1,v1) at p00, (u0,v1) at p10, (u1,v0) at p01 -> u00 > u10 and v00 > v01
+    // First tile has useDiag00To11 = true: tri1 = (p00, p01, p11), tri2 = (p00, p11, p10)
+    val stride = com.example.render.EndlessTerrainBuilder.FLOATS_PER_VERTEX
+    val u00 = mesh.triFloats[0 * stride + 6]
+    val v00 = mesh.triFloats[0 * stride + 7]
+    val v01 = mesh.triFloats[1 * stride + 7]
+    val u10 = mesh.triFloats[5 * stride + 6]
+    assertTrue("Expected rot=0 tile shifted +180 deg so u00 ($u00) > u10 ($u10)", u00 > u10)
+    assertTrue("Expected rot=0 tile shifted +180 deg so v00 ($v00) > v01 ($v01)", v00 > v01)
+
+    // Verify second tile (tx=1, tz=0 -> clr index 1, rot=2 -> +180° = case 0: u00 < u10 and v00 < v01)
+    // Second tile has useDiag00To11 = false: tri1 = (p00, p01, p10)
+    val t2Base = 6 * stride
+    val t2u00 = mesh.triFloats[t2Base + 0 * stride + 6]
+    val t2v00 = mesh.triFloats[t2Base + 0 * stride + 7]
+    val t2v01 = mesh.triFloats[t2Base + 1 * stride + 7]
+    val t2u10 = mesh.triFloats[t2Base + 2 * stride + 6]
+    assertTrue("Expected rot=2 tile shifted +180 deg so u00 ($t2u00) < u10 ($t2u10)", t2u00 < t2u10)
+    assertTrue("Expected rot=2 tile shifted +180 deg so v00 ($t2v00) < v01 ($t2v01)", t2v00 < t2v01)
+
+    // Verify one-tap smoothing mode cycle: AUTO (v3 -> SPLINE_EVO) -> FLATTEN_MTM -> RAW -> SPLINE_EVO
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    vm.setTerrainSurfaceMode(com.example.model.TerrainSurfaceMode.AUTO)
+    vm.cycleTerrainSurfaceMode()
+    assertEquals(com.example.model.TerrainSurfaceMode.FLATTEN_MTM, vm.uiState.value.terrainSurfaceMode)
+    vm.cycleTerrainSurfaceMode()
+    assertEquals(com.example.model.TerrainSurfaceMode.RAW, vm.uiState.value.terrainSurfaceMode)
+    vm.cycleTerrainSurfaceMode()
+    assertEquals(com.example.model.TerrainSurfaceMode.SPLINE_EVO, vm.uiState.value.terrainSurfaceMode)
+  }
+
+  @Test
+  fun `parse SIT collision boxes, render translucent rainbow texture, load prop SMF models, and step free camera`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    fun readZona(relPath: String): ByteArray {
+      val file =
+        listOf(java.io.File("../DemoData/ZONA/$relPath"), java.io.File("DemoData/ZONA/$relPath"))
+          .firstOrNull { it.exists() }
+      assertTrue("Missing DemoData/ZONA/$relPath", file != null)
+      return file!!.readBytes()
+    }
+
+    val propSmf =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      body
+      3,1,1,0
+      1.0,1.0,32.0,0,0,WT2RBD.RAW
+      0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0
+      4.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+      0.0,4.0,0.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+    val propTex = ByteArray(8 * 8) { 1.toByte() }
+    val propPal = ByteArray(768).apply { this[3] = 220.toByte(); this[4] = 150.toByte(); this[5] = 90.toByte() }
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      listOf(
+        "world/ZONA.SIT",
+        "world/ZONA.TXT",
+        "LEVELS/ZONA.LVL",
+        "DATA/ZONA.RAW",
+        "DATA/ZONA.CLR",
+        "DATA/ZONA.SDW",
+        "DATA/ZONA.TEX",
+      ).forEach { path ->
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(readZona(path))
+        zos.closeEntry()
+      }
+      zos.putNextEntry(ZipEntry("models/WT2RBD.SMF"))
+      zos.write(propSmf)
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("art/WT2RBD.RAW"))
+      zos.write(propTex)
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("art/WT2RBD.ACT"))
+      zos.write(propPal)
+      zos.closeEntry()
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "zona_props.zip", "zonaprops", items, pods)
+
+    val sitItem = items.first { it.name.equals("ZONA.SIT", ignoreCase = true) && it.type == EvoAssetType.TRACK_DEF }
+    val (track, _) = repo.loadTrackData(sitItem, items)
+
+    // 1. ZONA.SIT parses 416 modeled props (34 unique SMF names) + 156 collision boxes
+    assertEquals(416, track.placedObjects.size)
+    assertEquals(34, track.totalUniquePropModelCount)
+    assertEquals(156, track.collisionBoxes.size)
+    val box122 = track.collisionBoxes.first { it.index == 122 }
+    assertEquals(64.0f, box122.lengthFt, 0.01f)
+    assertEquals(266.0f, box122.widthFt, 0.01f)
+    assertEquals(32.5f, box122.heightFt, 0.01f)
+
+    // 2. Load mounted prop SMF & texture assets
+    val propAssets = repo.loadTrackPropAssets(track, sitItem, items)
+    assertEquals(1, propAssets.modelsByName.size)
+    assertTrue(propAssets.modelsByName.containsKey("wt2rbd.smf"))
+    assertTrue(propAssets.texturesByName.containsKey("wt2rbd.raw"))
+
+    // 3. Translucent rainbow texture has semi-transparent alpha & full hue spectrum
+    val rainbow = com.example.render.TrackOverlayBuilders.createRainbowTexturePixels(128, 64)
+    assertEquals(128 * 64, rainbow.size)
+    assertTrue(rainbow.all { ((it ushr 24) and 0xFF) in 1..254 })
+    val hasRedDom = rainbow.any { ((it ushr 16) and 0xFF) > 200 && (it and 0xFF) < 80 }
+    val hasGreenDom = rainbow.any { ((it ushr 8) and 0xFF) > 200 && ((it ushr 16) and 0xFF) < 80 }
+    val hasBlueDom = rainbow.any { (it and 0xFF) > 200 && ((it ushr 8) and 0xFF) < 120 }
+    assertTrue("Expected rainbow texture to span red, green, and blue hues", hasRedDom && hasGreenDom && hasBlueDom)
+
+    // 4. Collision box geometry near Box 122 emits 36 tri verts + 24 wire verts per visible box
+    val terrain = track.terrainData!!
+    val refH = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
+    val boxGeom =
+      com.example.render.TrackOverlayBuilders.buildCollisionBoxGeometry(
+        track = track,
+        centerX = box122.x / terrain.tileSizeFt,
+        centerZ = box122.z / terrain.tileSizeFt,
+        renderRadius = 20,
+        refHeightFt = refH,
+      )
+    assertTrue("Expected collision boxes near Box 122", boxGeom.boxCount > 0)
+    assertEquals(boxGeom.boxCount * 36, boxGeom.triVertexCount)
+    assertEquals(boxGeom.boxCount * 24, boxGeom.wireVertexCount)
+
+    // 5. Mounted prop instances around Box 1 (WT2RBD.SMF) build GL draw batches cleanly
+    val box1 = track.placedObjects.first { it.modelName.equals("WT2RBD.SMF", ignoreCase = true) }
+    val propGeom =
+      com.example.render.TrackOverlayBuilders.buildTrackPropBatches(
+        track = track,
+        propAssets = propAssets,
+        centerX = box1.x / terrain.tileSizeFt,
+        centerZ = box1.z / terrain.tileSizeFt,
+        renderRadius = 25,
+        refHeightFt = refH,
+      )
+    assertTrue("Expected at least 1 mounted WT2RBD.SMF instance rendered", propGeom.renderedInstanceCount >= 1)
+    assertTrue("Expected draw batch referencing wt2rbd.raw", propGeom.batches.any { it.textureKey == "wt2rbd.raw" })
+    assertEquals(propGeom.renderedInstanceCount * 3, propGeom.triVertexCount)
+
+    // 6. Free-camera joystick step moves relative to yaw, adjusts pitch/height, and toggles cleanly
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    vm.toggleFreeCamera()
+    assertTrue(vm.uiState.value.freeCameraEnabled)
+    val startYaw = vm.uiState.value.freeCameraYawDeg
+    val startPitch = vm.uiState.value.freeCameraPitchDeg
+    val startHeight = vm.uiState.value.freeCameraHeightOffset
+    vm.stepFreeCamera(moveX = 0.5f, moveY = 1.0f, lookX = 1.0f, lookY = 0.5f, elevDelta = 1.0f, dtSec = 0.1f)
+    assertTrue(vm.uiState.value.freeCameraYawDeg > startYaw)
+    assertTrue(vm.uiState.value.freeCameraPitchDeg > startPitch)
+    assertTrue(vm.uiState.value.freeCameraHeightOffset > startHeight)
+  }
 }

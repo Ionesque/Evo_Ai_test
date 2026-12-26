@@ -18,8 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Polyline
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -62,6 +65,9 @@ fun TrackScreen(
   onToggleTerrainShadows: () -> Unit,
   onToggleTrackProps: () -> Unit,
   onToggleTrackWaypoints: () -> Unit,
+  onToggleCollisionBoxes: () -> Unit,
+  onToggleFreeCamera: () -> Unit,
+  onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onOpenSource: () -> Unit,
@@ -94,8 +100,14 @@ fun TrackScreen(
         showTerrainShadows = uiState.showTerrainShadows,
         showTrackProps = uiState.showTrackProps,
         showTrackWaypoints = uiState.showTrackWaypoints,
+        showCollisionBoxes = uiState.showCollisionBoxes,
+        propAssets = uiState.activeTrackPropAssets,
         terrainSurfaceMode = uiState.terrainSurfaceMode,
         terrainSubdivision = uiState.terrainSubdivision,
+        freeCameraEnabled = uiState.freeCameraEnabled,
+        freeCameraYawDeg = uiState.freeCameraYawDeg,
+        freeCameraPitchDeg = uiState.freeCameraPitchDeg,
+        freeCameraHeightOffset = uiState.freeCameraHeightOffset,
         modifier = Modifier.fillMaxSize().testTag("track_gl_viewport"),
       )
     }
@@ -146,7 +158,12 @@ fun TrackScreen(
               }
             }
             Text(
-              text = "Drag: Orbit • Pinch: Zoom",
+              text =
+                if (uiState.freeCameraEnabled) {
+                  "Sticks: Move & Look"
+                } else {
+                  "Drag: Orbit • Pinch: Zoom"
+                },
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -174,6 +191,61 @@ fun TrackScreen(
           if (activeTrack != null) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               if (activeTrack.terrainData != null) {
+                val effMode = TerrainSplineProcessor.resolveEffectiveMode(uiState.terrainSurfaceMode, activeTrack.sitVersion)
+                val nextMode =
+                  when (effMode) {
+                    TerrainSurfaceMode.SPLINE_EVO -> TerrainSurfaceMode.FLATTEN_MTM
+                    TerrainSurfaceMode.FLATTEN_MTM -> TerrainSurfaceMode.RAW
+                    TerrainSurfaceMode.RAW,
+                    TerrainSurfaceMode.AUTO -> TerrainSurfaceMode.SPLINE_EVO
+                  }
+                item {
+                  FilterChip(
+                    selected = effMode != TerrainSurfaceMode.RAW,
+                    onClick = { onChangeSurfaceMode(nextMode) },
+                    leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Smooth: ${effMode.shortLabel}") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.24f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_cycle_smoothing_chip"),
+                  )
+                }
+                item {
+                  FilterChip(
+                    selected = uiState.freeCameraEnabled,
+                    onClick = {
+                      onToggleFreeCamera()
+                      if (!uiState.freeCameraEnabled) showTrackPanel = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Free Cam") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TelemetryBlue.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_free_cam_chip"),
+                  )
+                }
+                if (activeTrack.collisionBoxes.isNotEmpty()) {
+                  item {
+                    FilterChip(
+                      selected = uiState.showCollisionBoxes,
+                      onClick = onToggleCollisionBoxes,
+                      leadingIcon = { Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                      label = { Text("Boxes (${activeTrack.collisionBoxes.size})") },
+                      colors =
+                        FilterChipDefaults.filterChipColors(
+                          selectedContainerColor = TrailAmber.copy(alpha = 0.24f),
+                          selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                      modifier = Modifier.testTag("track_collision_boxes_chip"),
+                    )
+                  }
+                }
                 item {
                   FilterChip(
                     selected = showTrackPanel,
@@ -271,7 +343,14 @@ fun TrackScreen(
         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        AnimatedVisibility(visible = showTrackPanel && activeTrack.terrainData != null) {
+        AnimatedVisibility(visible = uiState.freeCameraEnabled && activeTrack.terrainData != null) {
+          FreeCamJoystickOverlay(
+            onStepCamera = onStepFreeCamera,
+            modifier = Modifier.padding(bottom = 4.dp),
+          )
+        }
+
+        AnimatedVisibility(visible = showTrackPanel && !uiState.freeCameraEnabled && activeTrack.terrainData != null) {
           TrackExplorerPanel(
             track = activeTrack,
             uiState = uiState,
@@ -281,6 +360,7 @@ fun TrackScreen(
             onToggleShadows = onToggleTerrainShadows,
             onToggleProps = onToggleTrackProps,
             onToggleWaypoints = onToggleTrackWaypoints,
+            onToggleCollisionBoxes = onToggleCollisionBoxes,
             onChangeSurfaceMode = onChangeSurfaceMode,
             onChangeSubdivision = onChangeSubdivision,
             onClose = { showTrackPanel = false },
@@ -308,7 +388,20 @@ fun TrackScreen(
                 "${activeTrack.loadedTileTextureCount}/${activeTrack.totalTileTextureCount}",
                 TelemetryBlue,
               )
-              TrackTelemetryStat("PROPS", "${activeTrack.placedObjects.size}", MaterialTheme.colorScheme.onSurface)
+              TrackTelemetryStat(
+                "BOXES",
+                "${activeTrack.collisionBoxes.size}",
+                TrailAmber,
+              )
+              TrackTelemetryStat(
+                "SMF",
+                if (activeTrack.totalUniquePropModelCount > 0) {
+                  "${activeTrack.loadedPropModelCount}/${activeTrack.totalUniquePropModelCount}"
+                } else {
+                  "${activeTrack.placedObjects.size}"
+                },
+                MaterialTheme.colorScheme.onSurface,
+              )
             } else {
               TrackTelemetryStat("GRID", "${activeTrack.terrainGridSize}²", SageTeal)
               TrackTelemetryStat(

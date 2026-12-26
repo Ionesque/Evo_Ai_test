@@ -1,6 +1,7 @@
 package com.example.parser
 
 import com.example.model.EvoTrackData
+import com.example.model.TrackCollisionBox
 import com.example.model.TrackPlacedObject
 import com.example.model.TrackTerrainData
 import com.example.model.TrackTileTexEntry
@@ -19,6 +20,7 @@ data class SitTrackInfo(
   val backdropModelName: String?,
   val startWorldPos: Vec3?,
   val placedObjects: List<TrackPlacedObject>,
+  val collisionBoxes: List<TrackCollisionBox> = emptyList(),
   val waypoints: List<TrackWaypoint>,
   val metadataPairs: List<Pair<String, String>>,
   val sitVersion: Int = 3,
@@ -71,6 +73,7 @@ object EvoSitTrackParser {
     var startPos: Vec3? = null
 
     val placedObjects = mutableListOf<TrackPlacedObject>()
+    val collisionBoxes = mutableListOf<TrackCollisionBox>()
     val waypoints = mutableListOf<TrackWaypoint>()
     val metadata = mutableListOf<Pair<String, String>>()
 
@@ -97,23 +100,49 @@ object EvoSitTrackParser {
 
     var section = "header"
     var inBox = false
+    var boxIndex = 0
     var boxPos: Vec3? = null
     var boxOrient: Vec3? = null
     var boxModel: String? = null
+    var boxDims: Vec3? = null
+    var boxType = 0
+    var boxFlags = 0
     var inCourseMain = false
 
     fun flushBox() {
       val p = boxPos
       val m = boxModel
-      if (p != null && !m.isNullOrBlank() && !m.equals("null", ignoreCase = true)) {
-        val yawDeg = Math.toDegrees((boxOrient?.z ?: 0f).toDouble()).toFloat()
-        val pitchDeg = Math.toDegrees((boxOrient?.x ?: 0f).toDouble()).toFloat()
-        val rollDeg = Math.toDegrees((boxOrient?.y ?: 0f).toDouble()).toFloat()
-        placedObjects += TrackPlacedObject(m, p.x, p.y, p.z, yawDeg, pitchDeg, rollDeg, 1f)
+      val d = boxDims
+      val yawDeg = Math.toDegrees((boxOrient?.z ?: 0f).toDouble()).toFloat()
+      val pitchDeg = Math.toDegrees((boxOrient?.x ?: 0f).toDouble()).toFloat()
+      val rollDeg = Math.toDegrees((boxOrient?.y ?: 0f).toDouble()).toFloat()
+      if (p != null) {
+        if (!m.isNullOrBlank() && !m.equals("null", ignoreCase = true) && !m.equals("none", ignoreCase = true)) {
+          placedObjects += TrackPlacedObject(m, p.x, p.y, p.z, yawDeg, pitchDeg, rollDeg, 1f)
+        } else if (d != null && (d.x > 0f || d.y > 0f || d.z > 0f)) {
+          collisionBoxes +=
+            TrackCollisionBox(
+              index = boxIndex,
+              x = p.x,
+              y = p.y,
+              z = p.z,
+              lengthFt = d.x,
+              widthFt = d.y,
+              heightFt = d.z,
+              yawDeg = yawDeg,
+              pitchDeg = pitchDeg,
+              rollDeg = rollDeg,
+              boxType = boxType,
+              flags = boxFlags,
+            )
+        }
       }
       boxPos = null
       boxOrient = null
       boxModel = null
+      boxDims = null
+      boxType = 0
+      boxFlags = 0
     }
 
     var i = 0
@@ -238,6 +267,7 @@ object EvoSitTrackParser {
             lower.startsWith("box ") && lower.contains(" of ") -> {
               if (inBox) flushBox()
               inBox = true
+              boxIndex = lower.removePrefix("box ").substringBefore(" of ").trim().toIntOrNull() ?: (collisionBoxes.size + placedObjects.size + 1)
             }
             inBox && lower == "wpos" && next != null -> {
               boxPos = parseVec3(next)
@@ -251,6 +281,18 @@ object EvoSitTrackParser {
             }
             inBox && lower == "model" && next != null -> {
               boxModel = next
+              i += 2
+              continue
+            }
+            inBox && lower == "length,width,height" && next != null -> {
+              boxDims = parseVec3(next)
+              i += 2
+              continue
+            }
+            inBox && (lower == "!type,flags" || lower == "type,flags") && next != null -> {
+              val tf = next.split(',').mapNotNull { it.trim().toIntOrNull() }
+              if (tf.isNotEmpty()) boxType = tf[0]
+              if (tf.size > 1) boxFlags = tf[1]
               i += 2
               continue
             }
@@ -283,6 +325,7 @@ object EvoSitTrackParser {
     val effectiveStem = levelFile?.substringBeforeLast('.')?.trim()?.takeIf { it.isNotEmpty() } ?: stem
     if (levelFile != null) metadata += "Level File" to levelFile!!
     if (placedObjects.isNotEmpty()) metadata += "Placed Props" to "${placedObjects.size}"
+    if (collisionBoxes.isNotEmpty()) metadata += "Collision Boxes" to "${collisionBoxes.size}"
     if (waypoints.isNotEmpty()) metadata += "Course Waypoints" to "${waypoints.size}"
 
     return SitTrackInfo(
@@ -296,6 +339,7 @@ object EvoSitTrackParser {
       backdropModelName = backdropModel,
       startWorldPos = startPos,
       placedObjects = placedObjects,
+      collisionBoxes = collisionBoxes,
       waypoints = waypoints,
       metadataPairs = metadata,
       sitVersion = sitVersion,
@@ -544,6 +588,8 @@ object EvoSitTrackParser {
       hasShadowMap = terrainData?.sdwIndices != null,
       hasClrMap = terrainData?.clrIndices != null,
       sitVersion = sitInfo.sitVersion,
+      collisionBoxes = sitInfo.collisionBoxes,
+      totalUniquePropModelCount = sitInfo.placedObjects.map { it.modelName.lowercase() }.distinct().size,
     )
   }
 

@@ -22,6 +22,7 @@ import com.example.model.SpringType
 import com.example.model.SuspensionType
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.model.TrackPropAssets
 import com.example.model.TruckDetailLevel
 import com.example.data.TruckAssemblyResult
 import com.example.data.TruckPartsResolver
@@ -72,6 +73,7 @@ data class EvoStudioUiState(
   val activeTrackItem: EvoAssetItem? = null,
   val activeTrack: EvoTrackData? = null,
   val activeTrackTexture: DecodedTexture? = null,
+  val activeTrackPropAssets: TrackPropAssets = TrackPropAssets(),
   val trackWireframeEnabled: Boolean = false,
   val trackShowGridEnabled: Boolean = false,
   val terrainCenterX: Float = 128f,
@@ -80,8 +82,13 @@ data class EvoStudioUiState(
   val showTerrainShadows: Boolean = true,
   val showTrackProps: Boolean = true,
   val showTrackWaypoints: Boolean = true,
+  val showCollisionBoxes: Boolean = true,
   val terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
   val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  val freeCameraEnabled: Boolean = false,
+  val freeCameraYawDeg: Float = 0f,
+  val freeCameraPitchDeg: Float = -14f,
+  val freeCameraHeightOffset: Float = 1.6f,
 
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
@@ -287,7 +294,9 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
         }
         EvoAssetType.TRACK_DEF -> {
-          val (track, tex) = repository.loadTrackData(item, _uiState.value.catalog)
+          val (rawTrack, tex) = repository.loadTrackData(item, _uiState.value.catalog)
+          val propAssets = repository.loadTrackPropAssets(rawTrack, item, _uiState.value.catalog)
+          val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
           val text = repository.readAssetText(item.source)
           val terrain = track.terrainData
           val initX =
@@ -309,8 +318,12 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               activeTrackItem = item,
               activeTrack = track,
               activeTrackTexture = tex,
+              activeTrackPropAssets = propAssets,
               terrainCenterX = initX,
               terrainCenterZ = initZ,
+              freeCameraYawDeg = 0f,
+              freeCameraPitchDeg = -14f,
+              freeCameraHeightOffset = 1.6f,
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
@@ -660,8 +673,78 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update { it.copy(showTrackWaypoints = !it.showTrackWaypoints) }
   }
 
+  fun toggleCollisionBoxes() {
+    _uiState.update { it.copy(showCollisionBoxes = !it.showCollisionBoxes) }
+  }
+
+  fun toggleFreeCamera() {
+    _uiState.update { it.copy(freeCameraEnabled = !it.freeCameraEnabled) }
+  }
+
+  fun stepFreeCamera(
+    moveX: Float,
+    moveY: Float,
+    lookX: Float,
+    lookY: Float,
+    elevDelta: Float,
+    dtSec: Float,
+  ) {
+    val clampedDt = dtSec.coerceIn(0f, 0.1f)
+    if (clampedDt <= 0f) return
+    _uiState.update { st ->
+      val grid = st.activeTrack?.terrainData?.gridSize?.toFloat()
+      val newYaw = ((st.freeCameraYawDeg + lookX * 95f * clampedDt) % 360f + 360f) % 360f
+      val newPitch = (st.freeCameraPitchDeg + lookY * 70f * clampedDt).coerceIn(-80f, 80f)
+      val newHeight = (st.freeCameraHeightOffset + elevDelta * 2.4f * clampedDt).coerceIn(0.15f, 18f)
+
+      if (grid != null && (moveX != 0f || moveY != 0f)) {
+        val yawRad = Math.toRadians(newYaw.toDouble())
+        val fwdX = kotlin.math.sin(yawRad).toFloat()
+        val fwdZ = -kotlin.math.cos(yawRad).toFloat()
+        val rightX = kotlin.math.cos(yawRad).toFloat()
+        val rightZ = kotlin.math.sin(yawRad).toFloat()
+        val speedTilesPerSec = 14f
+        val dx = (fwdX * moveY + rightX * moveX) * speedTilesPerSec * clampedDt
+        val dz = (fwdZ * moveY + rightZ * moveX) * speedTilesPerSec * clampedDt
+        fun wrap(v: Float): Float {
+          val m = v % grid
+          return if (m < 0f) m + grid else m
+        }
+        st.copy(
+          terrainCenterX = wrap(st.terrainCenterX + dx),
+          terrainCenterZ = wrap(st.terrainCenterZ + dz),
+          freeCameraYawDeg = newYaw,
+          freeCameraPitchDeg = newPitch,
+          freeCameraHeightOffset = newHeight,
+        )
+      } else {
+        st.copy(
+          freeCameraYawDeg = newYaw,
+          freeCameraPitchDeg = newPitch,
+          freeCameraHeightOffset = newHeight,
+        )
+      }
+    }
+  }
+
   fun setTerrainSurfaceMode(mode: TerrainSurfaceMode) {
     _uiState.update { it.copy(terrainSurfaceMode = mode) }
+  }
+
+  fun cycleTerrainSurfaceMode() {
+    _uiState.update { st ->
+      val sitVersion = st.activeTrack?.sitVersion ?: 3
+      val currentEffective =
+        com.example.render.TerrainSplineProcessor.resolveEffectiveMode(st.terrainSurfaceMode, sitVersion)
+      val next =
+        when (currentEffective) {
+          TerrainSurfaceMode.SPLINE_EVO -> TerrainSurfaceMode.FLATTEN_MTM
+          TerrainSurfaceMode.FLATTEN_MTM -> TerrainSurfaceMode.RAW
+          TerrainSurfaceMode.RAW,
+          TerrainSurfaceMode.AUTO -> TerrainSurfaceMode.SPLINE_EVO
+        }
+      st.copy(terrainSurfaceMode = next)
+    }
   }
 
   fun setTerrainSubdivision(subdivision: TerrainSubdivision) {
@@ -951,7 +1034,9 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
       items.firstOrNull { it.type == EvoAssetType.TRACK_DEF && it.extension.equals("sit", ignoreCase = true) }
         ?: items.firstOrNull { it.type == EvoAssetType.TRACK_DEF }
     if (initialTrackItem != null) {
-      val (track, tex) = repository.loadTrackData(initialTrackItem, items)
+      val (rawTrack, tex) = repository.loadTrackData(initialTrackItem, items)
+      val propAssets = repository.loadTrackPropAssets(rawTrack, initialTrackItem, items)
+      val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
       val terrain = track.terrainData
       val initX =
         if (terrain != null) {
@@ -972,6 +1057,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           activeTrackItem = initialTrackItem,
           activeTrack = track,
           activeTrackTexture = tex,
+          activeTrackPropAssets = propAssets,
           terrainCenterX = initX,
           terrainCenterZ = initZ,
         )

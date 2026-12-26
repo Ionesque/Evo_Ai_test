@@ -24,6 +24,7 @@ import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.model.TrackPropAssets
 import com.example.parser.UncompressedImageDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -50,8 +51,14 @@ fun Evo3DViewport(
   showTerrainShadows: Boolean = true,
   showTrackProps: Boolean = true,
   showTrackWaypoints: Boolean = true,
+  showCollisionBoxes: Boolean = true,
+  propAssets: TrackPropAssets = TrackPropAssets(),
   terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
   terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  freeCameraEnabled: Boolean = false,
+  freeCameraYawDeg: Float = 0f,
+  freeCameraPitchDeg: Float = -14f,
+  freeCameraHeightOffset: Float = 1.6f,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember { mutableFloatStateOf(35f) }
@@ -80,8 +87,14 @@ fun Evo3DViewport(
     showTerrainShadows = showTerrainShadows,
     showTrackProps = showTrackProps,
     showTrackWaypoints = showTrackWaypoints,
+    showCollisionBoxes = showCollisionBoxes,
+    propAssets = propAssets,
     terrainSurfaceMode = terrainSurfaceMode,
     terrainSubdivision = terrainSubdivision,
+    freeCameraEnabled = freeCameraEnabled,
+    freeCameraYawDeg = freeCameraYawDeg,
+    freeCameraPitchDeg = freeCameraPitchDeg,
+    freeCameraHeightOffset = freeCameraHeightOffset,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -114,15 +127,21 @@ fun Evo3DViewport(
       surfaceViewRef = view
     },
     modifier =
-      modifier.fillMaxSize().pointerInput(Unit) {
-        detectTransformGestures { _, pan, zoom, _ ->
-          yawDeg = (yawDeg + pan.x * 0.45f) % 360f
-          pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(-80f, 85f)
-          if (zoom != 1f) {
-            distance = (distance / zoom).coerceIn(1.2f, 24f)
+      modifier.fillMaxSize().then(
+        if (freeCameraEnabled) {
+          Modifier
+        } else {
+          Modifier.pointerInput(Unit) {
+            detectTransformGestures { _, pan, zoom, _ ->
+              yawDeg = (yawDeg + pan.x * 0.45f) % 360f
+              pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(-80f, 85f)
+              if (zoom != 1f) {
+                distance = (distance / zoom).coerceIn(1.2f, 24f)
+              }
+            }
           }
-        }
-      },
+        },
+      ),
   )
 }
 
@@ -151,11 +170,26 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var pendingShowShadows = true
   private var pendingShowProps = true
   private var pendingShowWaypoints = true
+  private var pendingShowCollisionBoxes = true
+  private var pendingPropAssets: TrackPropAssets = TrackPropAssets()
+  private var propTexturesDirty = false
   private var pendingSurfaceMode = TerrainSurfaceMode.AUTO
   private var pendingSubdivision = TerrainSubdivision.MEDIUM
   private var isEndlessTerrain = false
   private var propMarkerVertexBuffer: FloatBuffer? = null
   private var propMarkerVertexCount = 0
+  private var propMeshVertexBuffer: FloatBuffer? = null
+  private var propDrawBatches: List<PropDrawBatch> = emptyList()
+  private var collisionBoxTriBuffer: FloatBuffer? = null
+  private var collisionBoxTriVertexCount = 0
+  private var collisionBoxWireBuffer: FloatBuffer? = null
+  private var collisionBoxWireVertexCount = 0
+  private var centerGroundWorldY = 0f
+
+  @Volatile private var freeCamEnabled = false
+  @Volatile private var freeCamYawDeg = 0f
+  @Volatile private var freeCamPitchDeg = -14f
+  @Volatile private var freeCamHeightOffset = 1.6f
 
   private var autoSpinDeg = 0f
 
@@ -173,8 +207,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var texSamplerHandle = 0
 
   private var glTextureId = 0
+  private var rainbowGlTextureId = 0
   private var hasActiveTexture = false
   private val subMeshGlTextures = LinkedHashMap<String, Int>()
+  private val propGlTextures = LinkedHashMap<String, Int>()
 
   private data class DrawBatch(
     val subMeshIndex: Int,
@@ -222,8 +258,14 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     showTerrainShadows: Boolean,
     showTrackProps: Boolean,
     showTrackWaypoints: Boolean,
+    showCollisionBoxes: Boolean,
+    propAssets: TrackPropAssets,
     terrainSurfaceMode: TerrainSurfaceMode,
     terrainSubdivision: TerrainSubdivision,
+    freeCameraEnabled: Boolean,
+    freeCameraYawDeg: Float,
+    freeCameraPitchDeg: Float,
+    freeCameraHeightOffset: Float,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -232,12 +274,21 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     userYawDeg = yawDeg
     userPitchDeg = pitchDeg
     userDistance = distance
+    freeCamEnabled = freeCameraEnabled
+    freeCamYawDeg = freeCameraYawDeg
+    freeCamPitchDeg = freeCameraPitchDeg
+    freeCamHeightOffset = freeCameraHeightOffset
 
     synchronized(lock) {
       if (model !== pendingModel || track !== pendingTrack) {
         pendingModel = model
         pendingTrack = track
         sceneDirty = true
+      }
+      if (propAssets !== pendingPropAssets) {
+        pendingPropAssets = propAssets
+        sceneDirty = true
+        propTexturesDirty = true
       }
       if (track?.terrainData != null && (
           terrainCenterX != pendingTerrainCenterX ||
@@ -246,6 +297,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             showTerrainShadows != pendingShowShadows ||
             showTrackProps != pendingShowProps ||
             showTrackWaypoints != pendingShowWaypoints ||
+            showCollisionBoxes != pendingShowCollisionBoxes ||
             terrainSurfaceMode != pendingSurfaceMode ||
             terrainSubdivision != pendingSubdivision
           )
@@ -256,6 +308,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
         pendingShowWaypoints = showTrackWaypoints
+        pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
         sceneDirty = true
@@ -266,6 +319,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
         pendingShowWaypoints = showTrackWaypoints
+        pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
       }
@@ -298,9 +352,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     texSamplerHandle = GLES20.glGetUniformLocation(programId, "uTexture")
 
     buildGridGeometry()
+    rainbowGlTextureId = uploadSingleBitmapTexture(TrackOverlayBuilders.createRainbowTexture())
     synchronized(lock) {
       sceneDirty = true
       textureDirty = true
+      propTexturesDirty = true
     }
   }
 
@@ -324,12 +380,16 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val useShadows: Boolean
     val showProps: Boolean
     val showWps: Boolean
+    val showBoxes: Boolean
+    val propAssetsToBuild: TrackPropAssets
+    val rebuildPropTex: Boolean
     val surfaceMode: TerrainSurfaceMode
     val subdivision: TerrainSubdivision
 
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
+      rebuildPropTex = propTexturesDirty
       modelToUpload = pendingModel
       trackToUpload = pendingTrack
       texToUpload = pendingTexture
@@ -340,10 +400,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       useShadows = pendingShowShadows
       showProps = pendingShowProps
       showWps = pendingShowWaypoints
+      showBoxes = pendingShowCollisionBoxes
+      propAssetsToBuild = pendingPropAssets
       surfaceMode = pendingSurfaceMode
       subdivision = pendingSubdivision
       sceneDirty = false
       textureDirty = false
+      propTexturesDirty = false
     }
 
     if (rebuildScene) {
@@ -353,26 +416,26 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           isEndlessTerrain = true
           buildEndlessTrackGeometry(
             trackToUpload,
+            propAssetsToBuild,
             centerX,
             centerZ,
             radius,
             useShadows,
             showProps,
             showWps,
+            showBoxes,
             surfaceMode,
             subdivision,
           )
         } else {
           isEndlessTerrain = false
-          propMarkerVertexBuffer = null
-          propMarkerVertexCount = 0
+          clearTrackOverlayBuffers()
           buildTrackGeometry(trackToUpload)
         }
       } else if (modelToUpload != null) {
         isTrackScene = false
         isEndlessTerrain = false
-        propMarkerVertexBuffer = null
-        propMarkerVertexCount = 0
+        clearTrackOverlayBuffers()
         buildModelGeometry(modelToUpload)
       } else {
         isEndlessTerrain = false
@@ -383,29 +446,40 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         wireVertexCount = 0
         markerVertexBuffer = null
         markerVertexCount = 0
-        propMarkerVertexBuffer = null
-        propMarkerVertexCount = 0
+        clearTrackOverlayBuffers()
       }
     }
 
     if (rebuildTex) {
       uploadTextures(texToUpload, texMapToUpload)
     }
+    if (rebuildPropTex) {
+      uploadPropTextures(propAssetsToBuild.texturesByName)
+    }
 
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     GLES20.glUseProgram(programId)
 
-    if (autoRotateEnabled) {
+    if (autoRotateEnabled && !freeCamEnabled) {
       autoSpinDeg = (autoSpinDeg + 0.35f) % 360f
     }
 
-    val yawRad = Math.toRadians((userYawDeg + autoSpinDeg).toDouble())
-    val pitchRad = Math.toRadians(userPitchDeg.toDouble())
-    val camX = (userDistance * cos(pitchRad) * sin(yawRad)).toFloat()
-    val camY = (userDistance * sin(pitchRad)).toFloat()
-    val camZ = (userDistance * cos(pitchRad) * cos(yawRad)).toFloat()
-
-    Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, 0f, 0f, 0f, 1f, 0f)
+    if (freeCamEnabled && isEndlessTerrain) {
+      val yawRad = Math.toRadians(freeCamYawDeg.toDouble())
+      val pitchRad = Math.toRadians(freeCamPitchDeg.toDouble())
+      val camY = centerGroundWorldY + freeCamHeightOffset
+      val lookX = (cos(pitchRad) * sin(yawRad)).toFloat()
+      val lookY = sin(pitchRad).toFloat()
+      val lookZ = (-cos(pitchRad) * cos(yawRad)).toFloat()
+      Matrix.setLookAtM(viewMatrix, 0, 0f, camY, 0f, lookX, camY + lookY, lookZ, 0f, 1f, 0f)
+    } else {
+      val yawRad = Math.toRadians((userYawDeg + autoSpinDeg).toDouble())
+      val pitchRad = Math.toRadians(userPitchDeg.toDouble())
+      val camX = (userDistance * cos(pitchRad) * sin(yawRad)).toFloat()
+      val camY = (userDistance * sin(pitchRad)).toFloat()
+      val camZ = (userDistance * cos(pitchRad) * cos(yawRad)).toFloat()
+      Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, 0f, 0f, 0f, 1f, 0f)
+    }
     Matrix.setIdentityM(modelMatrix, 0)
     Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
     Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
@@ -472,12 +546,58 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     }
 
-    // 4. Track Waypoints & Placed Object Markers
+    // 4. Mounted Track .SMF/.BIN Prop Models
+    val pBuf = propMeshVertexBuffer
+    if (isTrackScene && isEndlessTerrain && pBuf != null && propDrawBatches.isNotEmpty()) {
+      bindInterleavedBuffer(pBuf)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+      for (batch in propDrawBatches) {
+        val texId = batch.textureKey?.let { propGlTextures[it] } ?: 0
+        if (texId != 0) {
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+          GLES20.glUniform1i(texSamplerHandle, 0)
+          GLES20.glUniform1i(useTextureHandle, 1)
+        } else {
+          val rgb = batch.solidColorRgb
+          if (rgb != null) {
+            GLES20.glUniform4f(flatColorHandle, rgb.first, rgb.second, rgb.third, 1.0f)
+          } else {
+            GLES20.glUniform4f(flatColorHandle, 0.78f, 0.68f, 0.56f, 1.0f)
+          }
+          GLES20.glUniform1i(useTextureHandle, 0)
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+      }
+    }
+
+    // 5. Track Waypoints & Fallback Prop Markers (for unmounted models)
     if (isTrackScene && markerVertexBuffer != null && markerVertexCount > 0) {
       drawLineBuffer(markerVertexBuffer!!, markerVertexCount, 0.18f, 0.86f, 0.75f, 0.95f)
     }
     if (isTrackScene && propMarkerVertexBuffer != null && propMarkerVertexCount > 0) {
       drawLineBuffer(propMarkerVertexBuffer!!, propMarkerVertexCount, 0.96f, 0.48f, 0.22f, 0.92f)
+    }
+
+    // 6. Translucent Rainbow Collision Boxes + Crisp Wireframe Edges
+    val cbBuf = collisionBoxTriBuffer
+    if (isTrackScene && isEndlessTerrain && cbBuf != null && collisionBoxTriVertexCount > 0 && rainbowGlTextureId != 0) {
+      GLES20.glEnable(GLES20.GL_BLEND)
+      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+      GLES20.glDepthMask(false)
+
+      bindInterleavedBuffer(cbBuf)
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, rainbowGlTextureId)
+      GLES20.glUniform1i(texSamplerHandle, 0)
+      GLES20.glUniform1i(useTextureHandle, 1)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, collisionBoxTriVertexCount)
+
+      GLES20.glDepthMask(true)
+    }
+    if (isTrackScene && isEndlessTerrain && collisionBoxWireBuffer != null && collisionBoxWireVertexCount > 0) {
+      drawLineBuffer(collisionBoxWireBuffer!!, collisionBoxWireVertexCount, 1.0f, 1.0f, 1.0f, 0.72f)
     }
   }
 
@@ -632,17 +752,45 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     markerVertexCount = 0
   }
 
+  private fun clearTrackOverlayBuffers() {
+    propMarkerVertexBuffer = null
+    propMarkerVertexCount = 0
+    propMeshVertexBuffer = null
+    propDrawBatches = emptyList()
+    collisionBoxTriBuffer = null
+    collisionBoxTriVertexCount = 0
+    collisionBoxWireBuffer = null
+    collisionBoxWireVertexCount = 0
+  }
+
   private fun buildEndlessTrackGeometry(
     track: EvoTrackData,
+    propAssets: TrackPropAssets,
     centerX: Float,
     centerZ: Float,
     radius: Int,
     applyShadows: Boolean,
     showProps: Boolean,
     showWaypoints: Boolean,
+    showCollisionBoxes: Boolean,
     surfaceMode: TerrainSurfaceMode,
     subdivision: TerrainSubdivision,
   ) {
+    val terrain = track.terrainData ?: return
+    val refHeightFt = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
+
+    // Bilinearly sample terrain height right under the camera center so Free Cam rides hills smoothly
+    val bx = kotlin.math.floor(centerX.toDouble()).toInt()
+    val bz = kotlin.math.floor(centerZ.toDouble()).toInt()
+    val fx = centerX - bx
+    val fz = centerZ - bz
+    val h00 = terrain.heightAt(bx, bz)
+    val h10 = terrain.heightAt(bx + 1, bz)
+    val h01 = terrain.heightAt(bx, bz + 1)
+    val h11 = terrain.heightAt(bx + 1, bz + 1)
+    val hInterp = (h00 + (h10 - h00) * fx) * (1f - fz) + (h01 + (h11 - h01) * fx) * fz
+    centerGroundWorldY = (hInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+
     val built =
       EndlessTerrainBuilder.buildWindow(
         track = track,
@@ -650,7 +798,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         centerZ = centerZ,
         renderRadius = radius,
         applyShadows = applyShadows,
-        includeProps = showProps,
+        includeProps = false,
         includeWaypoints = showWaypoints,
         surfaceMode = surfaceMode,
         subdivision = subdivision,
@@ -663,9 +811,52 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     markerVertexBuffer =
       if (built.markerVertexCount > 0) allocateFloatBuffer(built.markerFloats) else null
     markerVertexCount = built.markerVertexCount
-    propMarkerVertexBuffer =
-      if (built.propMarkerVertexCount > 0) allocateFloatBuffer(built.propMarkerFloats) else null
-    propMarkerVertexCount = built.propMarkerVertexCount
+
+    if (showProps) {
+      val propGeom =
+        TrackOverlayBuilders.buildTrackPropBatches(
+          track = track,
+          propAssets = propAssets,
+          centerX = centerX,
+          centerZ = centerZ,
+          renderRadius = radius,
+          refHeightFt = refHeightFt,
+          includeMissingMarkers = true,
+        )
+      propMeshVertexBuffer =
+        if (propGeom.triVertexCount > 0) allocateFloatBuffer(propGeom.triFloats) else null
+      propDrawBatches = propGeom.batches
+      propMarkerVertexBuffer =
+        if (propGeom.missingMarkerVertexCount > 0) allocateFloatBuffer(propGeom.missingMarkerFloats) else null
+      propMarkerVertexCount = propGeom.missingMarkerVertexCount
+    } else {
+      propMeshVertexBuffer = null
+      propDrawBatches = emptyList()
+      propMarkerVertexBuffer = null
+      propMarkerVertexCount = 0
+    }
+
+    if (showCollisionBoxes) {
+      val boxGeom =
+        TrackOverlayBuilders.buildCollisionBoxGeometry(
+          track = track,
+          centerX = centerX,
+          centerZ = centerZ,
+          renderRadius = radius,
+          refHeightFt = refHeightFt,
+        )
+      collisionBoxTriBuffer =
+        if (boxGeom.triVertexCount > 0) allocateFloatBuffer(boxGeom.triFloats) else null
+      collisionBoxTriVertexCount = boxGeom.triVertexCount
+      collisionBoxWireBuffer =
+        if (boxGeom.wireVertexCount > 0) allocateFloatBuffer(boxGeom.wireFloats) else null
+      collisionBoxWireVertexCount = boxGeom.wireVertexCount
+    } else {
+      collisionBoxTriBuffer = null
+      collisionBoxTriVertexCount = 0
+      collisionBoxWireBuffer = null
+      collisionBoxWireVertexCount = 0
+    }
   }
 
   private fun buildTrackGeometry(track: EvoTrackData) {
@@ -856,6 +1047,22 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       if (texId != 0) {
         subMeshGlTextures[key.lowercase()] = texId
         subMeshGlTextures[tex.name.lowercase()] = texId
+      }
+    }
+  }
+
+  private fun uploadPropTextures(propTexMap: Map<String, DecodedTexture>) {
+    if (propGlTextures.isNotEmpty()) {
+      val oldIds = propGlTextures.values.distinct().toIntArray()
+      GLES20.glDeleteTextures(oldIds.size, oldIds, 0)
+      propGlTextures.clear()
+    }
+    val uploadedByIdentity = HashMap<DecodedTexture, Int>()
+    for ((key, tex) in propTexMap) {
+      val texId = uploadedByIdentity.getOrPut(tex) { uploadSingleBitmapTexture(tex) }
+      if (texId != 0) {
+        propGlTextures[key.lowercase()] = texId
+        propGlTextures[tex.name.lowercase()] = texId
       }
     }
   }

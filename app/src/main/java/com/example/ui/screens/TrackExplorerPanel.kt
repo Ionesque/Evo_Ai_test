@@ -58,6 +58,7 @@ fun TrackExplorerPanel(
   onToggleShadows: () -> Unit,
   onToggleProps: () -> Unit,
   onToggleWaypoints: () -> Unit,
+  onToggleCollisionBoxes: () -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onClose: () -> Unit,
@@ -250,11 +251,25 @@ fun TrackExplorerPanel(
           )
         }
         if (track.placedObjects.isNotEmpty()) {
+          val modelLabel =
+            if (track.totalUniquePropModelCount > 0) {
+              "Props (${track.loadedPropModelCount}/${track.totalUniquePropModelCount} SMF)"
+            } else {
+              "Props (${track.placedObjects.size})"
+            }
           FilterChip(
             selected = uiState.showTrackProps,
             onClick = onToggleProps,
-            label = { Text("Props (${track.placedObjects.size})") },
+            label = { Text(modelLabel) },
             modifier = Modifier.testTag("track_toggle_props"),
+          )
+        }
+        if (track.collisionBoxes.isNotEmpty()) {
+          FilterChip(
+            selected = uiState.showCollisionBoxes,
+            onClick = onToggleCollisionBoxes,
+            label = { Text("Boxes (${track.collisionBoxes.size})") },
+            modifier = Modifier.testTag("track_toggle_collision_boxes"),
           )
         }
         if (track.waypoints.isNotEmpty()) {

@@ -22,6 +22,7 @@ import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
 import com.example.model.SpringType
 import com.example.model.SuspensionType
+import com.example.model.TrackPropAssets
 import com.example.model.TruckDetailLevel
 import com.example.model.Vec3
 import com.example.parser.BinModelParser
@@ -612,6 +613,62 @@ class EvoContentRepository(private val context: Context) {
           findMatchingAsset(texRef, item, catalog)?.let { decodeTextureAuto(it, catalog) }
         }
       finalTrack to groundTex
+    }
+
+  suspend fun loadTrackPropAssets(
+    track: EvoTrackData,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): TrackPropAssets =
+    withContext(Dispatchers.IO) {
+      val uniqueNames =
+        track.placedObjects
+          .map { it.modelName.trim() }
+          .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("none", ignoreCase = true) }
+          .distinctBy { it.lowercase() }
+      if (uniqueNames.isEmpty()) return@withContext TrackPropAssets()
+
+      val modelsByName = LinkedHashMap<String, EvoModel3D>()
+      val texturesByName = LinkedHashMap<String, DecodedTexture>()
+      val texDecodedByAssetId = HashMap<String, DecodedTexture>()
+
+      for (refName in uniqueNames) {
+        val lowerRef = refName.lowercase()
+        val modelItem =
+          findTrackCompanion(refName, listOf("models", "model"), originItem, catalog)
+            ?.takeIf { it.type == EvoAssetType.MODEL_3D }
+            ?: findModelAssetByBaseOrRef(refName, originItem, catalog)
+            ?: continue
+
+        val parsed = runCatching { parseModelAsset(modelItem) }.getOrNull() ?: continue
+        if (parsed.subMeshes.isEmpty()) continue
+        modelsByName[lowerRef] = parsed
+
+        val texRefs =
+          (parsed.textureRefs + parsed.subMeshes.mapNotNull { it.textureName })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("null.raw", ignoreCase = true) }
+            .distinctBy { it.lowercase() }
+
+        for (texRef in texRefs) {
+          val lowerTex = texRef.lowercase()
+          if (texturesByName.containsKey(lowerTex)) continue
+          val texItem = findTrackCompanion(texRef, listOf("art", "textures"), modelItem, catalog) ?: continue
+          val decoded =
+            texDecodedByAssetId[texItem.id]
+              ?: runCatching { decodeTextureAuto(texItem, catalog, applyOpa = true) }.getOrNull()?.also {
+                texDecodedByAssetId[texItem.id] = it
+              }
+              ?: continue
+          texturesByName[lowerTex] = decoded
+          texturesByName[texItem.name.lowercase()] = decoded
+        }
+      }
+
+      TrackPropAssets(
+        modelsByName = modelsByName,
+        texturesByName = texturesByName,
+      )
     }
 
   private data class TrackAtlasResult(

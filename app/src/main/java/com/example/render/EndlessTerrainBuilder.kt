@@ -190,7 +190,8 @@ object EndlessTerrainBuilder {
       val u1 = (col + 1) * cellU - insetU
       val v0 = row * cellV + insetV
       val v1 = (row + 1) * cellV - insetV
-      when (rot and 3) {
+      // 4x4 Evolution tile orientation is rotated 180 degrees relative to our GL X/Z grid.
+      when ((rot + 2) and 3) {
         1 -> { // 90 deg CW
           uvCorners[0] = u0; uvCorners[1] = v1
           uvCorners[2] = u0; uvCorners[3] = v0
