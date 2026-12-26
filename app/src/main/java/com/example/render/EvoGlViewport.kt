@@ -1,10 +1,13 @@
 package com.example.render
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -12,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +52,11 @@ fun Evo3DViewport(
   terrainCenterX: Float = 0f,
   terrainCenterZ: Float = 0f,
   terrainRadius: Int = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS,
+  terrainDistantRadius: Int = EndlessTerrainBuilder.DEFAULT_DISTANT_RADIUS,
+  distantTerrainBitmap: Bitmap? = null,
+  distantTerrainVersion: Long = 0L,
+  cameraCullingEnabled: Boolean = true,
+  onTerrainCullStats: ((TerrainCullStats) -> Unit)? = null,
   showTerrainShadows: Boolean = true,
   showTrackProps: Boolean = true,
   showTrackWaypoints: Boolean = true,
@@ -55,10 +64,6 @@ fun Evo3DViewport(
   propAssets: TrackPropAssets = TrackPropAssets(),
   terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
   terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
-  terrainTexRotationOffset: Int = 0,
-  terrainTexIndexOffset: Int = 0,
-  terrainTexFlipX: Boolean = false,
-  terrainTexFlipY: Boolean = false,
   freeCameraEnabled: Boolean = false,
   freeCameraYawDeg: Float = 0f,
   freeCameraPitchDeg: Float = -14f,
@@ -67,10 +72,11 @@ fun Evo3DViewport(
 ) {
   var yawDeg by remember { mutableFloatStateOf(35f) }
   var pitchDeg by remember { mutableFloatStateOf(if (track?.terrainData != null) 34f else 24f) }
-  var distance by remember { mutableFloatStateOf(if (track?.terrainData != null) 6.5f else 3.8f) }
+  var distance by remember { mutableFloatStateOf(if (track?.terrainData != null) 7.5f else 3.8f) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   val renderer = remember { EvoGlRenderer() }
+  val latestCullCallback by rememberUpdatedState(onTerrainCullStats)
 
   // Sync latest scene & options into the GL renderer
   renderer.updateScene(
@@ -88,6 +94,11 @@ fun Evo3DViewport(
     terrainCenterX = terrainCenterX,
     terrainCenterZ = terrainCenterZ,
     terrainRadius = terrainRadius,
+    terrainDistantRadius = terrainDistantRadius,
+    distantTerrainBitmap = distantTerrainBitmap,
+    distantTerrainVersion = distantTerrainVersion,
+    cameraCullingEnabled = cameraCullingEnabled,
+    onTerrainCullStats = latestCullCallback,
     showTerrainShadows = showTerrainShadows,
     showTrackProps = showTrackProps,
     showTrackWaypoints = showTrackWaypoints,
@@ -95,10 +106,6 @@ fun Evo3DViewport(
     propAssets = propAssets,
     terrainSurfaceMode = terrainSurfaceMode,
     terrainSubdivision = terrainSubdivision,
-    terrainTexRotationOffset = terrainTexRotationOffset,
-    terrainTexIndexOffset = terrainTexIndexOffset,
-    terrainTexFlipX = terrainTexFlipX,
-    terrainTexFlipY = terrainTexFlipY,
     freeCameraEnabled = freeCameraEnabled,
     freeCameraYawDeg = freeCameraYawDeg,
     freeCameraPitchDeg = freeCameraPitchDeg,
@@ -144,7 +151,7 @@ fun Evo3DViewport(
               yawDeg = (yawDeg + pan.x * 0.45f) % 360f
               pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(-80f, 85f)
               if (zoom != 1f) {
-                distance = (distance / zoom).coerceIn(1.2f, 24f)
+                distance = (distance / zoom).coerceIn(1.2f, 32f)
               }
             }
           }
@@ -175,6 +182,19 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var pendingTerrainCenterX = 0f
   private var pendingTerrainCenterZ = 0f
   private var pendingTerrainRadius = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS
+  private var pendingTerrainDistantRadius = EndlessTerrainBuilder.DEFAULT_DISTANT_RADIUS
+  private var pendingDistantBitmap: Bitmap? = null
+  private var pendingDistantVersion = 0L
+  private var distantTexDirty = false
+  private var pendingCameraCulling = true
+  private var cullStatsCallback: ((TerrainCullStats) -> Unit)? = null
+  private var lastReportedCullStats: TerrainCullStats? = null
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var lastBuildFwdX = 0f
+  private var lastBuildFwdZ = -1f
+  private var lastBuildCamX = 0f
+  private var lastBuildCamZ = 0f
+  private var lastBuildHorizActive = false
   private var pendingShowShadows = true
   private var pendingShowProps = true
   private var pendingShowWaypoints = true
@@ -183,11 +203,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var propTexturesDirty = false
   private var pendingSurfaceMode = TerrainSurfaceMode.AUTO
   private var pendingSubdivision = TerrainSubdivision.MEDIUM
-  private var pendingTexRotationOffset = 0
-  private var pendingTexIndexOffset = 0
-  private var pendingTexFlipX = false
-  private var pendingTexFlipY = false
   private var isEndlessTerrain = false
+  private var distantMeshVertexBuffer: FloatBuffer? = null
+  private var distantMeshVertexCount = 0
+  private var distantWireVertexBuffer: FloatBuffer? = null
+  private var distantWireVertexCount = 0
   private var propMarkerVertexBuffer: FloatBuffer? = null
   private var propMarkerVertexCount = 0
   private var propMeshVertexBuffer: FloatBuffer? = null
@@ -219,8 +239,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var texSamplerHandle = 0
 
   private var glTextureId = 0
+  private var distantGlTextureId = 0
   private var rainbowGlTextureId = 0
   private var hasActiveTexture = false
+  private var hasDistantTexture = false
   private val subMeshGlTextures = LinkedHashMap<String, Int>()
   private val propGlTextures = LinkedHashMap<String, Int>()
 
@@ -267,6 +289,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     terrainCenterX: Float,
     terrainCenterZ: Float,
     terrainRadius: Int,
+    terrainDistantRadius: Int,
+    distantTerrainBitmap: Bitmap?,
+    distantTerrainVersion: Long,
+    cameraCullingEnabled: Boolean,
+    onTerrainCullStats: ((TerrainCullStats) -> Unit)?,
     showTerrainShadows: Boolean,
     showTrackProps: Boolean,
     showTrackWaypoints: Boolean,
@@ -274,10 +301,6 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     propAssets: TrackPropAssets,
     terrainSurfaceMode: TerrainSurfaceMode,
     terrainSubdivision: TerrainSubdivision,
-    terrainTexRotationOffset: Int,
-    terrainTexIndexOffset: Int,
-    terrainTexFlipX: Boolean,
-    terrainTexFlipY: Boolean,
     freeCameraEnabled: Boolean,
     freeCameraYawDeg: Float,
     freeCameraPitchDeg: Float,
@@ -294,6 +317,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     freeCamYawDeg = freeCameraYawDeg
     freeCamPitchDeg = freeCameraPitchDeg
     freeCamHeightOffset = freeCameraHeightOffset
+    cullStatsCallback = onTerrainCullStats
 
     synchronized(lock) {
       if (model !== pendingModel || track !== pendingTrack) {
@@ -306,50 +330,49 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         sceneDirty = true
         propTexturesDirty = true
       }
+      if (distantTerrainVersion != pendingDistantVersion || distantTerrainBitmap !== pendingDistantBitmap) {
+        pendingDistantBitmap = distantTerrainBitmap
+        pendingDistantVersion = distantTerrainVersion
+        distantTexDirty = true
+      }
       if (track?.terrainData != null && (
           terrainCenterX != pendingTerrainCenterX ||
             terrainCenterZ != pendingTerrainCenterZ ||
             terrainRadius != pendingTerrainRadius ||
+            terrainDistantRadius != pendingTerrainDistantRadius ||
+            cameraCullingEnabled != pendingCameraCulling ||
             showTerrainShadows != pendingShowShadows ||
             showTrackProps != pendingShowProps ||
             showTrackWaypoints != pendingShowWaypoints ||
             showCollisionBoxes != pendingShowCollisionBoxes ||
             terrainSurfaceMode != pendingSurfaceMode ||
-            terrainSubdivision != pendingSubdivision ||
-            terrainTexRotationOffset != pendingTexRotationOffset ||
-            terrainTexIndexOffset != pendingTexIndexOffset ||
-            terrainTexFlipX != pendingTexFlipX ||
-            terrainTexFlipY != pendingTexFlipY
+            terrainSubdivision != pendingSubdivision
           )
       ) {
         pendingTerrainCenterX = terrainCenterX
         pendingTerrainCenterZ = terrainCenterZ
         pendingTerrainRadius = terrainRadius
+        pendingTerrainDistantRadius = terrainDistantRadius
+        pendingCameraCulling = cameraCullingEnabled
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
         pendingShowWaypoints = showTrackWaypoints
         pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
-        pendingTexRotationOffset = terrainTexRotationOffset
-        pendingTexIndexOffset = terrainTexIndexOffset
-        pendingTexFlipX = terrainTexFlipX
-        pendingTexFlipY = terrainTexFlipY
         sceneDirty = true
       } else {
         pendingTerrainCenterX = terrainCenterX
         pendingTerrainCenterZ = terrainCenterZ
         pendingTerrainRadius = terrainRadius
+        pendingTerrainDistantRadius = terrainDistantRadius
+        pendingCameraCulling = cameraCullingEnabled
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
         pendingShowWaypoints = showTrackWaypoints
         pendingShowCollisionBoxes = showCollisionBoxes
         pendingSurfaceMode = terrainSurfaceMode
         pendingSubdivision = terrainSubdivision
-        pendingTexRotationOffset = terrainTexRotationOffset
-        pendingTexIndexOffset = terrainTexIndexOffset
-        pendingTexFlipX = terrainTexFlipX
-        pendingTexFlipY = terrainTexFlipY
       }
       if (texture !== pendingTexture || subMeshTextures !== pendingSubMeshTextures) {
         pendingTexture = texture
@@ -384,6 +407,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     synchronized(lock) {
       sceneDirty = true
       textureDirty = true
+      distantTexDirty = true
       propTexturesDirty = true
     }
   }
@@ -399,12 +423,16 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val trackToUpload: EvoTrackData?
     val texToUpload: DecodedTexture?
     val texMapToUpload: Map<String, DecodedTexture>
-    val rebuildScene: Boolean
+    val distantBmpToUpload: Bitmap?
+    var rebuildScene: Boolean
     val rebuildTex: Boolean
+    val rebuildDistantTex: Boolean
 
     val centerX: Float
     val centerZ: Float
     val radius: Int
+    val distantRadius: Int
+    val useCulling: Boolean
     val useShadows: Boolean
     val showProps: Boolean
     val showWps: Boolean
@@ -413,22 +441,22 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rebuildPropTex: Boolean
     val surfaceMode: TerrainSurfaceMode
     val subdivision: TerrainSubdivision
-    val texRotOffset: Int
-    val texIdxOffset: Int
-    val texFlipX: Boolean
-    val texFlipY: Boolean
 
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
+      rebuildDistantTex = distantTexDirty
       rebuildPropTex = propTexturesDirty
       modelToUpload = pendingModel
       trackToUpload = pendingTrack
       texToUpload = pendingTexture
       texMapToUpload = pendingSubMeshTextures
+      distantBmpToUpload = pendingDistantBitmap
       centerX = pendingTerrainCenterX
       centerZ = pendingTerrainCenterZ
       radius = pendingTerrainRadius
+      distantRadius = pendingTerrainDistantRadius
+      useCulling = pendingCameraCulling
       useShadows = pendingShowShadows
       showProps = pendingShowProps
       showWps = pendingShowWaypoints
@@ -436,13 +464,70 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       propAssetsToBuild = pendingPropAssets
       surfaceMode = pendingSurfaceMode
       subdivision = pendingSubdivision
-      texRotOffset = pendingTexRotationOffset
-      texIdxOffset = pendingTexIndexOffset
-      texFlipX = pendingTexFlipX
-      texFlipY = pendingTexFlipY
       sceneDirty = false
       textureDirty = false
+      distantTexDirty = false
       propTexturesDirty = false
+    }
+
+    if (autoRotateEnabled && !freeCamEnabled) {
+      autoSpinDeg = (autoSpinDeg + 0.35f) % 360f
+    }
+
+    val endlessActive = trackToUpload?.terrainData != null
+    val camX: Float
+    val camY: Float
+    val camZ: Float
+    val lookDirX: Float
+    val lookDirY: Float
+    val lookDirZ: Float
+    if (freeCamEnabled && endlessActive) {
+      val yawRad = Math.toRadians(freeCamYawDeg.toDouble())
+      val pitchRad = Math.toRadians(freeCamPitchDeg.toDouble())
+      camX = 0f
+      camY = centerGroundWorldY + freeCamHeightOffset
+      camZ = 0f
+      lookDirX = (cos(pitchRad) * sin(yawRad)).toFloat()
+      lookDirY = sin(pitchRad).toFloat()
+      lookDirZ = (-cos(pitchRad) * cos(yawRad)).toFloat()
+    } else {
+      val yawRad = Math.toRadians((userYawDeg + autoSpinDeg).toDouble())
+      val pitchRad = Math.toRadians(userPitchDeg.toDouble())
+      camX = (userDistance * cos(pitchRad) * sin(yawRad)).toFloat()
+      camY = (userDistance * sin(pitchRad)).toFloat()
+      camZ = (userDistance * cos(pitchRad) * cos(yawRad)).toFloat()
+      lookDirX = -camX
+      lookDirY = -camY
+      lookDirZ = -camZ
+    }
+
+    val cameraCull =
+      TerrainCameraCull(
+        enabled = useCulling,
+        camX = camX,
+        camZ = camZ,
+        fwdX = lookDirX,
+        fwdY = lookDirY,
+        fwdZ = lookDirZ,
+      )
+
+    if (endlessActive && useCulling && !rebuildScene) {
+      val hLen = kotlin.math.sqrt(lookDirX * lookDirX + lookDirZ * lookDirZ)
+      val curActive = hLen >= 0.25f
+      if (curActive != lastBuildHorizActive) {
+        rebuildScene = true
+      } else if (curActive) {
+        val nfx = lookDirX / hLen
+        val nfz = lookDirZ / hLen
+        val dirDot = nfx * lastBuildFwdX + nfz * lastBuildFwdZ
+        val dcX = camX - lastBuildCamX
+        val dcZ = camZ - lastBuildCamZ
+        val movedSq = dcX * dcX + dcZ * dcZ
+        // Rebuild when camera rotates > ~5° or orbits > ~0.25 world units
+        if (dirDot < 0.996f || movedSq > 0.0625f) {
+          rebuildScene = true
+        }
+      }
     }
 
     if (rebuildScene) {
@@ -450,22 +535,28 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         isTrackScene = true
         if (trackToUpload.terrainData != null) {
           isEndlessTerrain = true
+          val hLen = kotlin.math.sqrt(lookDirX * lookDirX + lookDirZ * lookDirZ)
+          lastBuildHorizActive = hLen >= 0.25f
+          if (lastBuildHorizActive) {
+            lastBuildFwdX = lookDirX / hLen
+            lastBuildFwdZ = lookDirZ / hLen
+          }
+          lastBuildCamX = camX
+          lastBuildCamZ = camZ
           buildEndlessTrackGeometry(
             trackToUpload,
             propAssetsToBuild,
             centerX,
             centerZ,
             radius,
+            distantRadius,
+            cameraCull,
             useShadows,
             showProps,
             showWps,
             showBoxes,
             surfaceMode,
             subdivision,
-            texRotOffset,
-            texIdxOffset,
-            texFlipX,
-            texFlipY,
           )
         } else {
           isEndlessTerrain = false
@@ -493,6 +584,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     if (rebuildTex) {
       uploadTextures(texToUpload, texMapToUpload)
     }
+    if (rebuildDistantTex) {
+      uploadDistantTexture(distantBmpToUpload)
+    }
     if (rebuildPropTex) {
       uploadPropTextures(propAssetsToBuild.texturesByName)
     }
@@ -500,24 +594,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     GLES20.glUseProgram(programId)
 
-    if (autoRotateEnabled && !freeCamEnabled) {
-      autoSpinDeg = (autoSpinDeg + 0.35f) % 360f
-    }
-
     if (freeCamEnabled && isEndlessTerrain) {
-      val yawRad = Math.toRadians(freeCamYawDeg.toDouble())
-      val pitchRad = Math.toRadians(freeCamPitchDeg.toDouble())
-      val camY = centerGroundWorldY + freeCamHeightOffset
-      val lookX = (cos(pitchRad) * sin(yawRad)).toFloat()
-      val lookY = sin(pitchRad).toFloat()
-      val lookZ = (-cos(pitchRad) * cos(yawRad)).toFloat()
-      Matrix.setLookAtM(viewMatrix, 0, 0f, camY, 0f, lookX, camY + lookY, lookZ, 0f, 1f, 0f)
+      val freeY = centerGroundWorldY + freeCamHeightOffset
+      Matrix.setLookAtM(viewMatrix, 0, 0f, freeY, 0f, lookDirX, freeY + lookDirY, lookDirZ, 0f, 1f, 0f)
     } else {
-      val yawRad = Math.toRadians((userYawDeg + autoSpinDeg).toDouble())
-      val pitchRad = Math.toRadians(userPitchDeg.toDouble())
-      val camX = (userDistance * cos(pitchRad) * sin(yawRad)).toFloat()
-      val camY = (userDistance * sin(pitchRad)).toFloat()
-      val camZ = (userDistance * cos(pitchRad) * cos(yawRad)).toFloat()
       Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, 0f, 0f, 0f, 1f, 0f)
     }
     Matrix.setIdentityM(modelMatrix, 0)
@@ -535,7 +615,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     val hiddenParts = hiddenSubMeshIndices
 
-    // 2. Main 3D Mesh or Terrain
+    // 2. Main 3D Mesh or Detail Terrain Ring
     val vBuf = meshVertexBuffer
     if (vBuf != null && meshVertexCount > 0) {
       bindInterleavedBuffer(vBuf)
@@ -577,13 +657,34 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     }
 
-    // 3. Optional Wireframe Overlay
+    // 2b. Distant Unsubdivided Terrain Ring (single merged whole-terrain texture)
+    val dBuf = distantMeshVertexBuffer
+    if (isTrackScene && isEndlessTerrain && dBuf != null && distantMeshVertexCount > 0) {
+      bindInterleavedBuffer(dBuf)
+      if (hasDistantTexture && distantGlTextureId != 0) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, distantGlTextureId)
+        GLES20.glUniform1i(texSamplerHandle, 0)
+        GLES20.glUniform1i(useTextureHandle, 1)
+        GLES20.glUniform1i(useVertexColorHandle, 0)
+      } else {
+        GLES20.glUniform1i(useTextureHandle, 0)
+        GLES20.glUniform1i(useVertexColorHandle, 0)
+        GLES20.glUniform4f(flatColorHandle, 0.62f, 0.48f, 0.34f, 1.0f)
+      }
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, distantMeshVertexCount)
+    }
+
+    // 3. Optional Wireframe Overlay (detail + distant rings)
     if (wireframeEnabled && wireVertexBuffer != null && wireVertexCount > 0) {
       if (!isTrackScene && drawBatches.isNotEmpty() && hiddenParts.isNotEmpty()) {
         drawLineBufferBatches(wireVertexBuffer!!, drawBatches, hiddenParts, 0.98f, 0.72f, 0.18f, 0.85f)
       } else {
         drawLineBuffer(wireVertexBuffer!!, wireVertexCount, 0.98f, 0.72f, 0.18f, 0.85f)
       }
+    }
+    if (wireframeEnabled && isTrackScene && isEndlessTerrain && distantWireVertexBuffer != null && distantWireVertexCount > 0) {
+      drawLineBuffer(distantWireVertexBuffer!!, distantWireVertexCount, 0.34f, 0.74f, 0.96f, 0.70f)
     }
 
     // 4. Mounted Track .SMF/.BIN Prop Models
@@ -793,6 +894,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   }
 
   private fun clearTrackOverlayBuffers() {
+    distantMeshVertexBuffer = null
+    distantMeshVertexCount = 0
+    distantWireVertexBuffer = null
+    distantWireVertexCount = 0
     propMarkerVertexBuffer = null
     propMarkerVertexCount = 0
     propMeshVertexBuffer = null
@@ -809,16 +914,14 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     centerX: Float,
     centerZ: Float,
     radius: Int,
+    distantRadius: Int,
+    cameraCull: TerrainCameraCull,
     applyShadows: Boolean,
     showProps: Boolean,
     showWaypoints: Boolean,
     showCollisionBoxes: Boolean,
     surfaceMode: TerrainSurfaceMode,
     subdivision: TerrainSubdivision,
-    texRotOffset: Int,
-    texIdxOffset: Int,
-    texFlipX: Boolean,
-    texFlipY: Boolean,
   ) {
     val terrain = track.terrainData ?: return
     val refHeightFt = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
@@ -841,24 +944,37 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         centerX = centerX,
         centerZ = centerZ,
         renderRadius = radius,
+        distantDistance = distantRadius,
+        cameraCull = cameraCull,
         applyShadows = applyShadows,
         includeProps = false,
         includeWaypoints = showWaypoints,
         surfaceMode = surfaceMode,
         subdivision = subdivision,
-        textureRotationOffset = texRotOffset,
-        textureIndexOffset = texIdxOffset,
-        flipTextureX = texFlipX,
-        flipTextureY = texFlipY,
       ) ?: return
 
-    meshVertexBuffer = allocateFloatBuffer(built.triFloats)
+    meshVertexBuffer = if (built.triVertexCount > 0) allocateFloatBuffer(built.triFloats) else null
     meshVertexCount = built.triVertexCount
-    wireVertexBuffer = allocateFloatBuffer(built.wireFloats)
+    wireVertexBuffer = if (built.wireVertexCount > 0) allocateFloatBuffer(built.wireFloats) else null
     wireVertexCount = built.wireVertexCount
+    distantMeshVertexBuffer =
+      if (built.distantTriVertexCount > 0) allocateFloatBuffer(built.distantTriFloats) else null
+    distantMeshVertexCount = built.distantTriVertexCount
+    distantWireVertexBuffer =
+      if (built.distantWireVertexCount > 0) allocateFloatBuffer(built.distantWireFloats) else null
+    distantWireVertexCount = built.distantWireVertexCount
     markerVertexBuffer =
       if (built.markerVertexCount > 0) allocateFloatBuffer(built.markerFloats) else null
     markerVertexCount = built.markerVertexCount
+
+    val stats = built.cullStats
+    if (stats != lastReportedCullStats) {
+      lastReportedCullStats = stats
+      val cb = cullStatsCallback
+      if (cb != null) {
+        mainHandler.post { cb(stats) }
+      }
+    }
 
     if (showProps) {
       val propGeom =
@@ -1097,6 +1213,32 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         subMeshGlTextures[tex.name.lowercase()] = texId
       }
     }
+  }
+
+  private fun uploadDistantTexture(bmp: Bitmap?) {
+    if (distantGlTextureId != 0) {
+      GLES20.glDeleteTextures(1, intArrayOf(distantGlTextureId), 0)
+      distantGlTextureId = 0
+    }
+    if (bmp == null || bmp.isRecycled) {
+      hasDistantTexture = false
+      return
+    }
+    val ids = IntArray(1)
+    GLES20.glGenTextures(1, ids, 0)
+    val id = ids[0]
+    if (id == 0) {
+      hasDistantTexture = false
+      return
+    }
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+    distantGlTextureId = id
+    hasDistantTexture = true
   }
 
   private fun uploadPropTextures(propTexMap: Map<String, DecodedTexture>) {

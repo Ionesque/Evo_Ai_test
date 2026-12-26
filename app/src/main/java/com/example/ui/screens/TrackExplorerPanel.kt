@@ -20,8 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoTrackData
+import com.example.model.TerrainGraphicsSettings
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
 import com.example.render.EndlessTerrainBuilder
@@ -61,13 +61,9 @@ fun TrackExplorerPanel(
   onToggleProps: () -> Unit,
   onToggleWaypoints: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
-  onRotateTextures: (Int) -> Unit,
-  onShiftTextureIndex: (Int) -> Unit,
-  onToggleFlipX: () -> Unit,
-  onToggleFlipY: () -> Unit,
-  onResetTextureDebug: () -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
+  onOpenGraphicsSettings: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -78,8 +74,7 @@ fun TrackExplorerPanel(
   val tileX = terrain.wrapCoord(floor(uiState.terrainCenterX.toDouble()).toInt())
   val tileZ = terrain.wrapCoord(floor(uiState.terrainCenterZ.toDouble()).toInt())
   val heightFt = terrain.heightAt(tileX, tileZ)
-  val rawClrIdx = terrain.clrIndexAt(tileX, tileZ)
-  val clrIdx = if (rawClrIdx >= 0) rawClrIdx + uiState.terrainTexIndexOffset else rawClrIdx
+  val clrIdx = terrain.clrIndexAt(tileX, tileZ)
   val activeTexName =
     if (clrIdx in terrain.texEntries.indices) terrain.texEntries[clrIdx].fileName else "—"
 
@@ -179,28 +174,33 @@ fun TrackExplorerPanel(
         }
       }
 
-      // Dynamic render distance slider (default ~40 tiles)
+      // Detail render distance slider (10–40 altitude points; distant ring configured in Graphics)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Text(
-          text = "Radius: ${uiState.terrainRenderRadius}",
+          text = "Detail: ${uiState.terrainRenderRadius}",
           style = MaterialTheme.typography.labelSmall,
           color = TrailAmber,
         )
         Slider(
           value = uiState.terrainRenderRadius.toFloat(),
           onValueChange = { onChangeRadius(it.roundToInt()) },
-          valueRange = 16f..64f,
+          valueRange =
+            TerrainGraphicsSettings.DETAIL_DISTANCE_MIN.toFloat()..
+              TerrainGraphicsSettings.DETAIL_DISTANCE_MAX.toFloat(),
           modifier = Modifier.weight(1f).testTag("track_radius_slider"),
         )
-        Text(
-          text = "${uiState.terrainRenderRadius * 2}² tiles",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        OutlinedButton(
+          onClick = onOpenGraphicsSettings,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          modifier = Modifier.testTag("track_explorer_graphics_button"),
+        ) {
+          Icon(Icons.Default.Tune, contentDescription = "Open terrain graphics settings", modifier = Modifier.size(16.dp))
+          Text("Far ${uiState.terrainDistantRadius}")
+        }
       }
 
       // Surface Smoothing (Evo 1/2 splineRange vs MTM 1/2 & EvoR flattenRange)
@@ -299,81 +299,6 @@ fun TrackExplorerPanel(
               color = TelemetryBlue,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             )
-          }
-        }
-      }
-
-      HorizontalDivider()
-
-      // Live Texture Alignment Debug Controls
-      val rotDeg = uiState.terrainTexRotationOffset * 90
-      val idxOff = uiState.terrainTexIndexOffset
-      val idxOffLabel = if (idxOff > 0) "+$idxOff" else "$idxOff"
-      val flipLabel =
-        buildString {
-          if (uiState.terrainTexFlipX) append("X")
-          if (uiState.terrainTexFlipY) append("Y")
-        }.ifEmpty { "None" }
-      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-          text = "Texture Debug: Rot +${rotDeg}° • Idx $idxOffLabel • Flip: $flipLabel",
-          style = MaterialTheme.typography.labelSmall,
-          color = TrailAmber,
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          OutlinedButton(
-            onClick = { onRotateTextures(-1) },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("track_panel_rot_minus_90"),
-          ) {
-            Text("-90°")
-          }
-          OutlinedButton(
-            onClick = { onRotateTextures(1) },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("track_panel_rot_plus_90"),
-          ) {
-            Icon(Icons.Default.RotateRight, contentDescription = "Rotate textures 90 degrees", modifier = Modifier.size(16.dp))
-            Text("+90°")
-          }
-          OutlinedButton(
-            onClick = { onShiftTextureIndex(-1) },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("track_panel_idx_minus_1"),
-          ) {
-            Text("Idx -1")
-          }
-          OutlinedButton(
-            onClick = { onShiftTextureIndex(1) },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("track_panel_idx_plus_1"),
-          ) {
-            Text("Idx +1")
-          }
-          FilterChip(
-            selected = uiState.terrainTexFlipX,
-            onClick = onToggleFlipX,
-            label = { Text("Flip X") },
-            modifier = Modifier.testTag("track_panel_flip_x"),
-          )
-          FilterChip(
-            selected = uiState.terrainTexFlipY,
-            onClick = onToggleFlipY,
-            label = { Text("Flip Y") },
-            modifier = Modifier.testTag("track_panel_flip_y"),
-          )
-          if (rotDeg != 0 || idxOff != 0 || uiState.terrainTexFlipX || uiState.terrainTexFlipY) {
-            OutlinedButton(
-              onClick = onResetTextureDebug,
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-              modifier = Modifier.testTag("track_debug_reset"),
-            ) {
-              Icon(Icons.Default.Refresh, contentDescription = "Reset texture debug offsets", modifier = Modifier.size(16.dp))
-              Text("Reset")
-            }
           }
         }
       }

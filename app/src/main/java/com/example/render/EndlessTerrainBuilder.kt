@@ -15,6 +15,10 @@ data class EndlessTerrainMesh(
   val triVertexCount: Int,
   val wireFloats: FloatArray,
   val wireVertexCount: Int,
+  val distantTriFloats: FloatArray = FloatArray(0),
+  val distantTriVertexCount: Int = 0,
+  val distantWireFloats: FloatArray = FloatArray(0),
+  val distantWireVertexCount: Int = 0,
   val markerFloats: FloatArray,
   val markerVertexCount: Int,
   val propMarkerFloats: FloatArray,
@@ -28,39 +32,36 @@ data class EndlessTerrainMesh(
   val effectiveSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.SPLINE_EVO,
   val effectiveSubdivisionSteps: Int = 1,
   val subQuadCount: Int = 0,
+  val cullStats: TerrainCullStats = TerrainCullStats(),
 )
 
 /**
- * Dynamically generates a local, seamlessly looping terrain patch around `(centerTileX, centerTileZ)`
- * from a 256×256 4x4 Evolution heightmap + `.CLR` tile texture map + `.SDW` shadow map + `.TEX` table.
+ * Dynamically generates a local, seamlessly looping two-ring terrain patch around
+ * `(centerTileX, centerTileZ)` from a 256×256 4x4 Evolution heightmap + `.CLR` + `.SDW` + `.TEX`:
+ * - **Detail ring** (`<= detailDistance`, 10–40 altitude points): full user-selected subdivision
+ *   (`1×1`, `2×2`, or `4×4`) via [TerrainSplineProcessor] and per-tile texture atlas UVs.
+ * - **Distant ring** (`detailDistance..distantDistance`, up to 80 altitude points): **no subdivisions**
+ *   (1 quad / 2 tris per tile) sampling a single merged whole-terrain texture (512–4096 px).
  *
- * Uses [TerrainSplineProcessor] to faithfully run Evo 1/2 `CGround::splineRange` (bicubic Catmull-Rom)
- * or MTM 1/2 / EvoR `CGround::flattenRange` (`flattenTile1` / `flattenTile2`) across each tile's 4×4
- * sub-grid, matching the original engine's alternating-parity diagonal triangulation.
+ * Rendering distance is measured strictly in altitude points (tiles), independent of subdivision.
  */
 object EndlessTerrainBuilder {
 
-  const val DEFAULT_RENDER_RADIUS = 40
+  const val DEFAULT_RENDER_RADIUS = com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_DISTANCE
+  const val DEFAULT_DISTANT_RADIUS = com.example.model.TerrainGraphicsSettings.DEFAULT_DISTANT_DISTANCE
   const val FLOATS_PER_VERTEX = 11
 
-  /** Safe max radius for full native 4×4 sub-grid (~153k verts at radius 20). */
-  const val MAX_FULL_4X4_RADIUS = 22
-
-  /** World-unit scaling so an 80-tile window fits comfortably in the GL camera frustum. */
+  /** World-unit scaling so an 80-tile radius window fits comfortably in the GL camera frustum. */
   const val TILE_WORLD_SIZE = 0.09f
   const val HEIGHT_WORLD_SCALE = 0.0065f
 
   fun effectiveSubdivisionSteps(
     surfaceMode: TerrainSurfaceMode,
     subdivision: TerrainSubdivision,
-    radius: Int,
+    @Suppress("UNUSED_PARAMETER") radius: Int = DEFAULT_RENDER_RADIUS,
   ): Int {
     if (surfaceMode == TerrainSurfaceMode.RAW) return 1
-    return when (subdivision) {
-      TerrainSubdivision.LOW -> 1
-      TerrainSubdivision.MEDIUM -> if (radius > 44) 1 else 2
-      TerrainSubdivision.FULL -> if (radius > MAX_FULL_4X4_RADIUS) 2 else 4
-    }
+    return subdivision.steps
   }
 
   fun buildWindow(
@@ -73,16 +74,23 @@ object EndlessTerrainBuilder {
     includeWaypoints: Boolean = true,
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
     subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
-    textureRotationOffset: Int = 0,
-    textureIndexOffset: Int = 0,
-    flipTextureX: Boolean = false,
-    flipTextureY: Boolean = false,
+    distantDistance: Int = renderRadius,
+    cameraCull: TerrainCameraCull = TerrainCameraCull(),
   ): EndlessTerrainMesh? {
     val terrain = track.terrainData ?: return null
     val grid = terrain.gridSize
     if (grid < 4) return null
 
-    val radius = renderRadius.coerceIn(10, 64)
+    val detailDist =
+      renderRadius.coerceIn(
+        com.example.model.TerrainGraphicsSettings.DETAIL_DISTANCE_MIN,
+        com.example.model.TerrainGraphicsSettings.DETAIL_DISTANCE_MAX,
+      )
+    val distantDist =
+      distantDistance.coerceIn(
+        detailDist,
+        com.example.model.TerrainGraphicsSettings.DISTANT_DISTANCE_MAX,
+      )
     val baseTileX = floor(centerX.toDouble()).toInt()
     val baseTileZ = floor(centerZ.toDouble()).toInt()
     val fracX = centerX - baseTileX
@@ -92,18 +100,18 @@ object EndlessTerrainBuilder {
     val heightRange = (terrain.maxHeightFt - terrain.minHeightFt).coerceAtLeast(1f)
 
     val resolvedMode = TerrainSplineProcessor.resolveEffectiveMode(surfaceMode, track.sitVersion)
-    val subSteps = effectiveSubdivisionSteps(resolvedMode, subdivision, radius)
+    val subSteps = effectiveSubdivisionSteps(resolvedMode, subdivision, detailDist)
     val subStride = TerrainSplineProcessor.SUB_GRID / subSteps // 4, 2, or 1
 
-    val side = radius * 2
+    val detailSide = detailDist * 2
     val subGridPatch =
       if (subSteps > 1) {
         TerrainSplineProcessor.buildSubGrid(
           terrain = terrain,
-          minTileX = baseTileX - radius,
-          minTileZ = baseTileZ - radius,
-          tilesX = side,
-          tilesZ = side,
+          minTileX = baseTileX - detailDist,
+          minTileZ = baseTileZ - detailDist,
+          tilesX = detailSide,
+          tilesZ = detailSide,
           requestedMode = resolvedMode,
           sitVersion = track.sitVersion,
         )
@@ -111,12 +119,44 @@ object EndlessTerrainBuilder {
         null
       }
 
-    val totalTiles = side * side
-    val totalSubQuads = totalTiles * subSteps * subSteps
-    val triFloats = FloatArray(totalSubQuads * 6 * FLOATS_PER_VERTEX)
-    val wireFloats = FloatArray(totalSubQuads * 6 * 3) // top, left, diagonal edges per sub-quad
+    val distantSide = distantDist * 2
+    val tileBoundRadius = TILE_WORLD_SIZE * 0.78f
+    val visibilityMask = BooleanArray(distantSide * distantSide)
+    var visibleDetailTiles = 0
+    var totalDetailTiles = 0
+    var visibleDistantTiles = 0
+    var totalDistantTiles = 0
+
+    for (rz in -distantDist until distantDist) {
+      val vz = rz + distantDist
+      val tileCenterWz = (rz + 0.5f - fracZ) * TILE_WORLD_SIZE
+      val inDetailZ = rz >= -detailDist && rz < detailDist
+      val rowOff = vz * distantSide
+      for (rx in -distantDist until distantDist) {
+        val vx = rx + distantDist
+        val tileCenterWx = (rx + 0.5f - fracX) * TILE_WORLD_SIZE
+        val isDetail = inDetailZ && rx >= -detailDist && rx < detailDist
+        val vis = cameraCull.isPointVisible(tileCenterWx, tileCenterWz, tileBoundRadius)
+        visibilityMask[rowOff + vx] = vis
+        if (isDetail) {
+          totalDetailTiles++
+          if (vis) visibleDetailTiles++
+        } else {
+          totalDistantTiles++
+          if (vis) visibleDistantTiles++
+        }
+      }
+    }
+
+    val detailSubQuads = visibleDetailTiles * subSteps * subSteps
+    val triFloats = FloatArray(detailSubQuads * 6 * FLOATS_PER_VERTEX)
+    val wireFloats = FloatArray(detailSubQuads * 6 * 3) // top, left, diagonal edges per sub-quad
+    val distantTriFloats = FloatArray(visibleDistantTiles * 6 * FLOATS_PER_VERTEX)
+    val distantWireFloats = FloatArray(visibleDistantTiles * 6 * 3)
     var tIdx = 0
     var wIdx = 0
+    var dtIdx = 0
+    var dwIdx = 0
     var texturedTiles = 0
     var shadowedTiles = 0
 
@@ -149,36 +189,7 @@ object EndlessTerrainBuilder {
       return Triple(wx, wy, wz)
     }
 
-    fun fallbackTileColor(hFt: Float, clrIdx: Int, shadowed: Boolean): Triple<Float, Float, Float> {
-      val norm = ((hFt - terrain.minHeightFt) / heightRange).coerceIn(0f, 1f)
-      val baseR: Float
-      val baseG: Float
-      val baseB: Float
-      when {
-        norm < 0.22f -> {
-          baseR = 0.42f; baseG = 0.34f; baseB = 0.25f // dry wash / canyon floor
-        }
-        norm < 0.50f -> {
-          baseR = 0.69f; baseG = 0.46f; baseB = 0.26f // desert dirt
-        }
-        norm < 0.78f -> {
-          baseR = 0.80f; baseG = 0.53f; baseB = 0.28f // sandstone slope
-        }
-        else -> {
-          baseR = 0.90f; baseG = 0.73f; baseB = 0.47f // mesa ridge
-        }
-      }
-      // Subtle deterministic variation per tile index so individual tiles are visually distinct
-      val jitter = if (clrIdx >= 0) (((clrIdx * 37) % 19) - 9) * 0.011f else 0f
-      val shade = if (shadowed) 0.52f else 1.0f
-      return Triple(
-        ((baseR + jitter) * shade).coerceIn(0.08f, 1f),
-        ((baseG + jitter * 0.8f) * shade).coerceIn(0.08f, 1f),
-        ((baseB + jitter * 0.5f) * shade).coerceIn(0.08f, 1f),
-      )
-    }
-
-    // 4 rotated UV corners for a tile (0=0°, 1=90°, 2=180°, 3=270°)
+    // 4 rotated UV corners for a detail tile (0=0°, 1=90°, 2=180°, 3=270°)
     val uvCorners = FloatArray(8)
     fun fillTileUvs(slot: Int?, rot: Int) {
       if (slot == null || !hasAtlas) {
@@ -190,23 +201,13 @@ object EndlessTerrainBuilder {
       }
       val col = slot % atlasCols
       val row = slot / atlasCols
-      var u0 = col * cellU + insetU
-      var u1 = (col + 1) * cellU - insetU
-      var v0 = row * cellV + insetV
-      var v1 = (row + 1) * cellV - insetV
-      if (flipTextureX) {
-        val tmp = u0
-        u0 = u1
-        u1 = tmp
-      }
-      if (flipTextureY) {
-        val tmp = v0
-        v0 = v1
-        v1 = tmp
-      }
-      // 4x4 Evolution tile orientation is rotated 180 degrees relative to our GL X/Z grid,
-      // plus any live debug rotation offset (steps of 90 degrees CW).
-      when ((rot + 2 + textureRotationOffset) and 3) {
+      val u0 = col * cellU + insetU
+      val u1 = (col + 1) * cellU - insetU
+      // Flip V inside the atlas cell and use native .TEX rotation (rotated 180° from prior offset)
+      // to match 4x4 Evolution's ground tile orientation in OpenGL coordinates.
+      val v0 = (row + 1) * cellV - insetV
+      val v1 = row * cellV + insetV
+      when (rot and 3) {
         1 -> { // 90 deg CW
           uvCorners[0] = u0; uvCorners[1] = v1
           uvCorners[2] = u0; uvCorners[3] = v0
@@ -240,24 +241,23 @@ object EndlessTerrainBuilder {
       return top + (bot - top) * fz
     }
 
-    for (rz in -radius until radius) {
-      val tileRelZ = rz + radius
-      for (rx in -radius until radius) {
-        val tileRelX = rx + radius
+    val invGrid = 1f / grid.toFloat()
+    val whiteCol = Triple(1f, 1f, 1f)
+
+    // Pass 2a: Detail Ring (rx, rz in [-detailDist, detailDist)) with full selected subdivision
+    for (rz in -detailDist until detailDist) {
+      val tileRelZ = rz + detailDist
+      val visRowOff = (rz + distantDist) * distantSide
+      for (rx in -detailDist until detailDist) {
+        if (!visibilityMask[visRowOff + (rx + distantDist)]) continue
+        val tileRelX = rx + detailDist
         val worldTx = baseTileX + rx
         val worldTz = baseTileZ + rz
         val tx = terrain.wrapCoord(worldTx)
         val tz = terrain.wrapCoord(worldTz)
 
-        val rawClrIdx = terrain.clrIndexAt(tx, tz)
-        val clrIdx = if (rawClrIdx >= 0) rawClrIdx + textureIndexOffset else rawClrIdx
-        val rawSdwIdx = if (applyShadows) terrain.sdwIndexAt(tx, tz) else TrackTerrainData.UNSHADOWED_MARKER
-        val sdwIdx =
-          if (applyShadows && rawSdwIdx != TrackTerrainData.UNSHADOWED_MARKER) {
-            rawSdwIdx + textureIndexOffset
-          } else {
-            TrackTerrainData.UNSHADOWED_MARKER
-          }
+        val clrIdx = terrain.clrIndexAt(tx, tz)
+        val sdwIdx = if (applyShadows) terrain.sdwIndexAt(tx, tz) else TrackTerrainData.UNSHADOWED_MARKER
         val hasShadow = applyShadows && sdwIdx != TrackTerrainData.UNSHADOWED_MARKER && sdwIdx in terrain.texEntries.indices
         if (hasShadow) shadowedTiles++
 
@@ -279,12 +279,9 @@ object EndlessTerrainBuilder {
             val tint = if (hasShadow && chosenEntryIdx != sdwIdx) 0.58f else 1.0f
             Triple(tint, tint, tint)
           } else {
-            fallbackTileColor(hAvg, clrIdx, hasShadow)
+            DistantTerrainTextureBuilder.fallbackTileColorRgb(terrain, heightRange, hAvg, clrIdx, hasShadow)
           }
 
-        // Match `CGround::flattenTile` diagonal parity:
-        // (wx & 1) == (wz & 1) -> flattenTile1 (shared diagonal p00 -> p11)
-        // else                 -> flattenTile2 (shared diagonal p01 -> p10)
         val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
 
         for (sz in 0 until subSteps) {
@@ -313,13 +310,11 @@ object EndlessTerrainBuilder {
             val v11 = bilerp(uvCorners[1], uvCorners[3], uvCorners[5], uvCorners[7], fx1, fz1)
 
             if (useDiag00To11) {
-              // Tri 1: (p00, p01, p11)
               val n1 = triNormal(p00, p01, p11)
               tIdx = writeVert(triFloats, tIdx, p00, n1.first, n1.second, n1.third, u00, v00, tileCol)
               tIdx = writeVert(triFloats, tIdx, p01, n1.first, n1.second, n1.third, u01, v01, tileCol)
               tIdx = writeVert(triFloats, tIdx, p11, n1.first, n1.second, n1.third, u11, v11, tileCol)
 
-              // Tri 2: (p00, p11, p10)
               val n2 = triNormal(p00, p11, p10)
               tIdx = writeVert(triFloats, tIdx, p00, n2.first, n2.second, n2.third, u00, v00, tileCol)
               tIdx = writeVert(triFloats, tIdx, p11, n2.first, n2.second, n2.third, u11, v11, tileCol)
@@ -329,13 +324,11 @@ object EndlessTerrainBuilder {
               wIdx = writeEdge(wireFloats, wIdx, p00, p01)
               wIdx = writeEdge(wireFloats, wIdx, p00, p11)
             } else {
-              // Tri 1: (p00, p01, p10)
               val n1 = triNormal(p00, p01, p10)
               tIdx = writeVert(triFloats, tIdx, p00, n1.first, n1.second, n1.third, u00, v00, tileCol)
               tIdx = writeVert(triFloats, tIdx, p01, n1.first, n1.second, n1.third, u01, v01, tileCol)
               tIdx = writeVert(triFloats, tIdx, p10, n1.first, n1.second, n1.third, u10, v10, tileCol)
 
-              // Tri 2: (p10, p01, p11)
               val n2 = triNormal(p10, p01, p11)
               tIdx = writeVert(triFloats, tIdx, p10, n2.first, n2.second, n2.third, u10, v10, tileCol)
               tIdx = writeVert(triFloats, tIdx, p01, n2.first, n2.second, n2.third, u01, v01, tileCol)
@@ -350,7 +343,73 @@ object EndlessTerrainBuilder {
       }
     }
 
-    // Wrap world coordinates into the local [-radius, +radius) tile window
+    // Pass 2b: Distant Ring (outside detailDist, up to distantDist) — NO subdivisions, merged whole-terrain UVs
+    if (visibleDistantTiles > 0) {
+      for (rz in -distantDist until distantDist) {
+        val inDetailZ = rz >= -detailDist && rz < detailDist
+        val visRowOff = (rz + distantDist) * distantSide
+        for (rx in -distantDist until distantDist) {
+          if (inDetailZ && rx >= -detailDist && rx < detailDist) continue
+          if (!visibilityMask[visRowOff + (rx + distantDist)]) continue
+
+          val worldTx = baseTileX + rx
+          val worldTz = baseTileZ + rz
+          val wx0 = (rx - fracX) * TILE_WORLD_SIZE
+          val wx1 = (rx + 1f - fracX) * TILE_WORLD_SIZE
+          val wz0 = (rz - fracZ) * TILE_WORLD_SIZE
+          val wz1 = (rz + 1f - fracZ) * TILE_WORLD_SIZE
+
+          val y00 = (terrain.heightAt(worldTx, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE
+          val y10 = (terrain.heightAt(worldTx + 1, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE
+          val y01 = (terrain.heightAt(worldTx, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE
+          val y11 = (terrain.heightAt(worldTx + 1, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE
+
+          val p00 = Triple(wx0, y00, wz0)
+          val p10 = Triple(wx1, y10, wz0)
+          val p01 = Triple(wx0, y01, wz1)
+          val p11 = Triple(wx1, y11, wz1)
+
+          // Seamless global UV across endless 256×256 wrap using GL_REPEAT
+          val u0 = worldTx * invGrid
+          val u1 = (worldTx + 1) * invGrid
+          val v0 = worldTz * invGrid
+          val v1 = (worldTz + 1) * invGrid
+
+          val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
+          if (useDiag00To11) {
+            val n1 = triNormal(p00, p01, p11)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n1.first, n1.second, n1.third, u0, v0, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n1.first, n1.second, n1.third, u0, v1, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n1.first, n1.second, n1.third, u1, v1, whiteCol)
+
+            val n2 = triNormal(p00, p11, p10)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n2.first, n2.second, n2.third, u0, v0, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n2.first, n2.second, n2.third, u1, v1, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n2.first, n2.second, n2.third, u1, v0, whiteCol)
+
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p10)
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p01)
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p11)
+          } else {
+            val n1 = triNormal(p00, p01, p10)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n1.first, n1.second, n1.third, u0, v0, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n1.first, n1.second, n1.third, u0, v1, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n1.first, n1.second, n1.third, u1, v0, whiteCol)
+
+            val n2 = triNormal(p10, p01, p11)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n2.first, n2.second, n2.third, u1, v0, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n2.first, n2.second, n2.third, u0, v1, whiteCol)
+            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n2.first, n2.second, n2.third, u1, v1, whiteCol)
+
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p10)
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p01)
+            dwIdx = writeEdge(distantWireFloats, dwIdx, p01, p10)
+          }
+        }
+      }
+    }
+
+    // Wrap world coordinates into the local [-distantDist, +distantDist) tile window
     fun wrappedDeltaTile(targetTile: Float, centerTile: Float): Float {
       var d = targetTile - centerTile
       val half = grid * 0.5f
@@ -365,7 +424,7 @@ object EndlessTerrainBuilder {
         val wp = track.waypoints[i]
         val dx = wrappedDeltaTile(wp.x / terrain.tileSizeFt, centerX)
         val dz = wrappedDeltaTile(wp.z / terrain.tileSizeFt, centerZ)
-        if (abs(dx) <= radius + 4f && abs(dz) <= radius + 4f) {
+        if (abs(dx) <= distantDist + 4f && abs(dz) <= distantDist + 4f) {
           val wx = dx * TILE_WORLD_SIZE
           val wz = dz * TILE_WORLD_SIZE
           val wy = (wp.y - refHeightFt) * HEIGHT_WORLD_SCALE
@@ -373,7 +432,7 @@ object EndlessTerrainBuilder {
           val nextWp = track.waypoints[(i + 1) % track.waypoints.size]
           val ndx = wrappedDeltaTile(nextWp.x / terrain.tileSizeFt, centerX)
           val ndz = wrappedDeltaTile(nextWp.z / terrain.tileSizeFt, centerZ)
-          if (abs(ndx - dx) <= radius && abs(ndz - dz) <= radius) {
+          if (abs(ndx - dx) <= distantDist && abs(ndz - dz) <= distantDist) {
             val nwx = ndx * TILE_WORLD_SIZE
             val nwz = ndz * TILE_WORLD_SIZE
             val nwy = (nextWp.y - refHeightFt) * HEIGHT_WORLD_SCALE
@@ -388,7 +447,7 @@ object EndlessTerrainBuilder {
       for (obj in track.placedObjects) {
         val dx = wrappedDeltaTile(obj.x / terrain.tileSizeFt, centerX)
         val dz = wrappedDeltaTile(obj.z / terrain.tileSizeFt, centerZ)
-        if (abs(dx) <= radius && abs(dz) <= radius) {
+        if (abs(dx) <= detailDist && abs(dz) <= detailDist) {
           val wx = dx * TILE_WORLD_SIZE
           val wz = dz * TILE_WORLD_SIZE
           val wy = (obj.y - refHeightFt) * HEIGHT_WORLD_SCALE
@@ -407,6 +466,10 @@ object EndlessTerrainBuilder {
       triVertexCount = tIdx / FLOATS_PER_VERTEX,
       wireFloats = wireFloats.copyOf(wIdx),
       wireVertexCount = wIdx / 3,
+      distantTriFloats = distantTriFloats,
+      distantTriVertexCount = dtIdx / FLOATS_PER_VERTEX,
+      distantWireFloats = distantWireFloats.copyOf(dwIdx),
+      distantWireVertexCount = dwIdx / 3,
       markerFloats = markerList.toFloatArray(),
       markerVertexCount = markerList.size / 3,
       propMarkerFloats = propList.toFloatArray(),
@@ -419,7 +482,14 @@ object EndlessTerrainBuilder {
       usesPerTileAtlas = hasAtlas,
       effectiveSurfaceMode = resolvedMode,
       effectiveSubdivisionSteps = subSteps,
-      subQuadCount = totalSubQuads,
+      subQuadCount = detailSubQuads,
+      cullStats =
+        TerrainCullStats(
+          visibleDetailTiles = visibleDetailTiles,
+          totalDetailTiles = totalDetailTiles,
+          visibleDistantTiles = visibleDistantTiles,
+          totalDistantTiles = totalDistantTiles,
+        ),
     )
   }
 

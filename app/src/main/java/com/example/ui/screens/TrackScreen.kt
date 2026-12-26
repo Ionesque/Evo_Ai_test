@@ -16,13 +16,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Polyline
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
@@ -48,6 +47,7 @@ import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
 import com.example.render.EndlessTerrainBuilder
 import com.example.render.Evo3DViewport
+import com.example.render.TerrainCullStats
 import com.example.render.TerrainSplineProcessor
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.SageTeal
@@ -64,15 +64,16 @@ fun TrackScreen(
   onMoveTerrain: (Float, Float) -> Unit,
   onJumpTerrainToStart: () -> Unit,
   onChangeTerrainRadius: (Int) -> Unit,
+  onChangeDistantRadius: (Int) -> Unit,
+  onChangeDetailTexSize: (Int) -> Unit,
+  onChangeDistantTexSize: (Int) -> Unit,
+  onToggleCameraCulling: () -> Unit,
+  onTerrainCullStats: (TerrainCullStats) -> Unit,
+  onResetGraphicsDefaults: () -> Unit,
   onToggleTerrainShadows: () -> Unit,
   onToggleTrackProps: () -> Unit,
   onToggleTrackWaypoints: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
-  onRotateTextures: (Int) -> Unit,
-  onShiftTextureIndex: (Int) -> Unit,
-  onToggleFlipX: () -> Unit,
-  onToggleFlipY: () -> Unit,
-  onResetTextureDebug: () -> Unit,
   onToggleFreeCamera: () -> Unit,
   onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
@@ -89,6 +90,7 @@ fun TrackScreen(
 
   val activeTrack = uiState.activeTrack
   var showTrackPanel by remember(activeTrack?.name) { mutableStateOf(activeTrack?.terrainData != null) }
+  var showGraphicsSheet by remember(activeTrack?.name) { mutableStateOf(false) }
 
   Box(modifier = modifier.fillMaxSize()) {
     if (activeTrack != null) {
@@ -104,6 +106,11 @@ fun TrackScreen(
         terrainCenterX = uiState.terrainCenterX,
         terrainCenterZ = uiState.terrainCenterZ,
         terrainRadius = uiState.terrainRenderRadius,
+        terrainDistantRadius = uiState.terrainDistantRadius,
+        distantTerrainBitmap = uiState.activeTrackDistantBitmap,
+        distantTerrainVersion = uiState.activeTrackDistantVersion,
+        cameraCullingEnabled = uiState.terrainCameraCullingEnabled,
+        onTerrainCullStats = onTerrainCullStats,
         showTerrainShadows = uiState.showTerrainShadows,
         showTrackProps = uiState.showTrackProps,
         showTrackWaypoints = uiState.showTrackWaypoints,
@@ -111,10 +118,6 @@ fun TrackScreen(
         propAssets = uiState.activeTrackPropAssets,
         terrainSurfaceMode = uiState.terrainSurfaceMode,
         terrainSubdivision = uiState.terrainSubdivision,
-        terrainTexRotationOffset = uiState.terrainTexRotationOffset,
-        terrainTexIndexOffset = uiState.terrainTexIndexOffset,
-        terrainTexFlipX = uiState.terrainTexFlipX,
-        terrainTexFlipY = uiState.terrainTexFlipY,
         freeCameraEnabled = uiState.freeCameraEnabled,
         freeCameraYawDeg = uiState.freeCameraYawDeg,
         freeCameraPitchDeg = uiState.freeCameraPitchDeg,
@@ -225,82 +228,14 @@ fun TrackScreen(
                   )
                 }
                 item {
-                  val rotDeg = uiState.terrainTexRotationOffset * 90
-                  FilterChip(
-                    selected = rotDeg != 0,
-                    onClick = { onRotateTextures(1) },
-                    leadingIcon = { Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Rot +90° (${rotDeg}°)") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_debug_rot_90"),
-                  )
-                }
-                item {
-                  val idxOff = uiState.terrainTexIndexOffset
-                  FilterChip(
-                    selected = idxOff < 0,
-                    onClick = { onShiftTextureIndex(-1) },
-                    label = { Text(if (idxOff != 0) "Idx -1 (${if (idxOff > 0) "+$idxOff" else idxOff})" else "Idx -1") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_debug_idx_minus_1"),
-                  )
-                }
-                item {
-                  val idxOff = uiState.terrainTexIndexOffset
-                  FilterChip(
-                    selected = idxOff > 0,
-                    onClick = { onShiftTextureIndex(1) },
-                    label = { Text(if (idxOff != 0) "Idx +1 (${if (idxOff > 0) "+$idxOff" else idxOff})" else "Idx +1") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_debug_idx_plus_1"),
-                  )
-                }
-                item {
-                  FilterChip(
-                    selected = uiState.terrainTexFlipX,
-                    onClick = onToggleFlipX,
-                    leadingIcon = { Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Flip X") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_debug_flip_x"),
-                  )
-                }
-                item {
-                  FilterChip(
-                    selected = uiState.terrainTexFlipY,
-                    onClick = onToggleFlipY,
-                    leadingIcon = { Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Flip Y") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_debug_flip_y"),
-                  )
-                }
-                item {
                   FilterChip(
                     selected = uiState.freeCameraEnabled,
                     onClick = {
                       onToggleFreeCamera()
-                      if (!uiState.freeCameraEnabled) showTrackPanel = false
+                      if (!uiState.freeCameraEnabled) {
+                        showTrackPanel = false
+                        showGraphicsSheet = false
+                      }
                     },
                     leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Free Cam") },
@@ -330,8 +265,30 @@ fun TrackScreen(
                 }
                 item {
                   FilterChip(
+                    selected = showGraphicsSheet,
+                    onClick = {
+                      val next = !showGraphicsSheet
+                      showGraphicsSheet = next
+                      if (next) showTrackPanel = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Graphics") },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    modifier = Modifier.testTag("track_graphics_settings_chip"),
+                  )
+                }
+                item {
+                  FilterChip(
                     selected = showTrackPanel,
-                    onClick = { showTrackPanel = !showTrackPanel },
+                    onClick = {
+                      val next = !showTrackPanel
+                      showTrackPanel = next
+                      if (next) showGraphicsSheet = false
+                    },
                     leadingIcon = { Icon(Icons.Default.Terrain, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Explore") },
                     colors =
@@ -432,7 +389,23 @@ fun TrackScreen(
           )
         }
 
-        AnimatedVisibility(visible = showTrackPanel && !uiState.freeCameraEnabled && activeTrack.terrainData != null) {
+        AnimatedVisibility(visible = showGraphicsSheet && !uiState.freeCameraEnabled && activeTrack.terrainData != null) {
+          TerrainGraphicsSettingsSheet(
+            track = activeTrack,
+            uiState = uiState,
+            onChangeDetailDistance = onChangeTerrainRadius,
+            onChangeDistantDistance = onChangeDistantRadius,
+            onChangeDetailTexSize = onChangeDetailTexSize,
+            onChangeDistantTexSize = onChangeDistantTexSize,
+            onChangeSubdivision = onChangeSubdivision,
+            onChangeSurfaceMode = onChangeSurfaceMode,
+            onToggleCameraCulling = onToggleCameraCulling,
+            onResetDefaults = onResetGraphicsDefaults,
+            onClose = { showGraphicsSheet = false },
+          )
+        }
+
+        AnimatedVisibility(visible = showTrackPanel && !showGraphicsSheet && !uiState.freeCameraEnabled && activeTrack.terrainData != null) {
           TrackExplorerPanel(
             track = activeTrack,
             uiState = uiState,
@@ -443,13 +416,12 @@ fun TrackScreen(
             onToggleProps = onToggleTrackProps,
             onToggleWaypoints = onToggleTrackWaypoints,
             onToggleCollisionBoxes = onToggleCollisionBoxes,
-            onRotateTextures = onRotateTextures,
-            onShiftTextureIndex = onShiftTextureIndex,
-            onToggleFlipX = onToggleFlipX,
-            onToggleFlipY = onToggleFlipY,
-            onResetTextureDebug = onResetTextureDebug,
             onChangeSurfaceMode = onChangeSurfaceMode,
             onChangeSubdivision = onChangeSubdivision,
+            onOpenGraphicsSettings = {
+              showTrackPanel = false
+              showGraphicsSheet = true
+            },
             onClose = { showTrackPanel = false },
           )
         }
@@ -467,18 +439,14 @@ fun TrackScreen(
             if (activeTrack.terrainData != null) {
               val effMode = TerrainSplineProcessor.resolveEffectiveMode(uiState.terrainSurfaceMode, activeTrack.sitVersion)
               val effSteps =
-                EndlessTerrainBuilder.effectiveSubdivisionSteps(effMode, uiState.terrainSubdivision, uiState.terrainRenderRadius)
-              TrackTelemetryStat("GRID", "${activeTrack.terrainGridSize}² (${effSteps}×)", SageTeal)
-              TrackTelemetryStat("SURFACE", effMode.shortLabel.uppercase(), TrailAmber)
+                EndlessTerrainBuilder.effectiveSubdivisionSteps(effMode, uiState.terrainSubdivision)
+              TrackTelemetryStat("RANGE", "${uiState.terrainRenderRadius}/${uiState.terrainDistantRadius}", SageTeal)
+              TrackTelemetryStat("RES", "${effSteps}× ${uiState.terrainDetailTexSize}p", TelemetryBlue)
+              TrackTelemetryStat("FAR TEX", "${uiState.terrainDistantTexSize}", TrailAmber)
               TrackTelemetryStat(
-                "TEX",
-                "${activeTrack.loadedTileTextureCount}/${activeTrack.totalTileTextureCount}",
-                TelemetryBlue,
-              )
-              TrackTelemetryStat(
-                "BOXES",
-                "${activeTrack.collisionBoxes.size}",
-                TrailAmber,
+                "CULLED",
+                if (uiState.terrainCameraCullingEnabled) "${uiState.terrainCullStats.culledPercent}%" else "OFF",
+                SageTeal,
               )
               TrackTelemetryStat(
                 "SMF",

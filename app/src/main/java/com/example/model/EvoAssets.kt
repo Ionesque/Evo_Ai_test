@@ -235,6 +235,43 @@ enum class TerrainSubdivision(val steps: Int, val label: String) {
   FULL(4, "4×4"),
 }
 
+data class TerrainGraphicsSettings(
+  val detailDistance: Int = DEFAULT_DETAIL_DISTANCE,
+  val distantDistance: Int = DEFAULT_DISTANT_DISTANCE,
+  val detailTileTextureSize: Int = DEFAULT_DETAIL_TEX_SIZE,
+  val distantTextureSize: Int = DEFAULT_DISTANT_TEX_SIZE,
+  val surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+  val subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  val cameraCullingEnabled: Boolean = true,
+) {
+  fun normalized(): TerrainGraphicsSettings {
+    val safeDetail = detailDistance.coerceIn(DETAIL_DISTANCE_MIN, DETAIL_DISTANCE_MAX)
+    val safeDistant = distantDistance.coerceIn(safeDetail, DISTANT_DISTANCE_MAX)
+    val safeTileTex =
+      DETAIL_TEX_SIZES.minByOrNull { kotlin.math.abs(it - detailTileTextureSize) } ?: DEFAULT_DETAIL_TEX_SIZE
+    val safeDistantTex =
+      DISTANT_TEX_SIZES.minByOrNull { kotlin.math.abs(it - distantTextureSize) } ?: DEFAULT_DISTANT_TEX_SIZE
+    return copy(
+      detailDistance = safeDetail,
+      distantDistance = safeDistant,
+      detailTileTextureSize = safeTileTex,
+      distantTextureSize = safeDistantTex,
+    )
+  }
+
+  companion object {
+    const val DETAIL_DISTANCE_MIN = 10
+    const val DETAIL_DISTANCE_MAX = 40
+    const val DEFAULT_DETAIL_DISTANCE = 40
+    const val DISTANT_DISTANCE_MAX = 80
+    const val DEFAULT_DISTANT_DISTANCE = 80
+    const val DEFAULT_DETAIL_TEX_SIZE = 64
+    const val DEFAULT_DISTANT_TEX_SIZE = 1024
+    val DETAIL_TEX_SIZES = listOf(16, 32, 64)
+    val DISTANT_TEX_SIZES = listOf(512, 1024, 2048, 4096)
+  }
+}
+
 data class TruckPaintColor(
   val hueShift: Float,
   val satShift: Float,

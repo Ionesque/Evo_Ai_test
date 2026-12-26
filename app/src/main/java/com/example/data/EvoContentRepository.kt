@@ -515,7 +515,11 @@ class EvoContentRepository(private val context: Context) {
       rawModel to texMap
     }
 
-  suspend fun loadTrackData(item: EvoAssetItem, catalog: List<EvoAssetItem>): Pair<EvoTrackData, DecodedTexture?> =
+  suspend fun loadTrackData(
+    item: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+    detailTileTexSize: Int = com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE,
+  ): Pair<EvoTrackData, DecodedTexture?> =
     withContext(Dispatchers.IO) {
       val text = readAssetText(item.source)
 
@@ -581,7 +585,7 @@ class EvoContentRepository(private val context: Context) {
             texTable = texTable,
           )
 
-        val atlasRes = buildTrackTileAtlas(baseTrack, sitItem, catalog)
+        val atlasRes = buildTrackTileAtlas(baseTrack, sitItem, catalog, detailTileTexSize)
         val finalTrack =
           if (atlasRes != null) {
             baseTrack.copy(
@@ -679,10 +683,31 @@ class EvoContentRepository(private val context: Context) {
     val loadedCount: Int,
   )
 
+  suspend fun rebuildTrackDetailAtlas(
+    track: EvoTrackData,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+    detailTileTexSize: Int,
+  ): Pair<EvoTrackData, DecodedTexture?> =
+    withContext(Dispatchers.IO) {
+      val atlasRes = buildTrackTileAtlas(track, originItem, catalog, detailTileTexSize)
+      if (atlasRes != null) {
+        track.copy(
+          atlasColumns = atlasRes.cols,
+          atlasRows = atlasRes.rows,
+          atlasTileToSlot = atlasRes.tileToSlot,
+          loadedTileTextureCount = atlasRes.loadedCount,
+        ) to atlasRes.atlasTexture
+      } else {
+        track to null
+      }
+    }
+
   private suspend fun buildTrackTileAtlas(
     track: EvoTrackData,
     originItem: EvoAssetItem,
     catalog: List<EvoAssetItem>,
+    requestedTilePx: Int = com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE,
   ): TrackAtlasResult? {
     val terrain = track.terrainData ?: return null
     if (terrain.texEntries.isEmpty()) return null
@@ -696,7 +721,10 @@ class EvoContentRepository(private val context: Context) {
     }
     if (resolvedEntries.isEmpty()) return null
 
-    val tilePx = if (resolvedEntries.size > 256) 32 else 64
+    val tilePx =
+      com.example.model.TerrainGraphicsSettings.DETAIL_TEX_SIZES.minByOrNull {
+        kotlin.math.abs(it - requestedTilePx)
+      } ?: com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE
     val cols = kotlin.math.ceil(kotlin.math.sqrt(resolvedEntries.size.toDouble())).toInt().coerceAtLeast(1)
     val rows = kotlin.math.ceil(resolvedEntries.size.toDouble() / cols).toInt().coerceAtLeast(1)
     val atlasW = cols * tilePx

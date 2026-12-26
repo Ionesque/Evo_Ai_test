@@ -1327,26 +1327,27 @@ class ExampleRobolectricTest {
         subdivision = com.example.model.TerrainSubdivision.LOW,
       )!!
 
-    // Tile (rx=-10, rz=-10) maps to tx=wrap(2-10)=0, tz=wrap(2-10)=0 -> clr index 0 (rot=0 -> +180° = case 2)
-    // Case 2 places (u1,v1) at p00, (u0,v1) at p10, (u1,v0) at p01 -> u00 > u10 and v00 > v01
+    // Tile (rx=-10, rz=-10) maps to tx=0, tz=0 -> clr index 0 (rot=0, Y-flipped V: v0=bottom > v1=top)
+    // Native rot=0 (else): p00=(u0,v0), p10=(u1,v0), p01=(u0,v1) -> u00 < u10 and v00 > v01
     // First tile has useDiag00To11 = true: tri1 = (p00, p01, p11), tri2 = (p00, p11, p10)
     val stride = com.example.render.EndlessTerrainBuilder.FLOATS_PER_VERTEX
     val u00 = mesh.triFloats[0 * stride + 6]
     val v00 = mesh.triFloats[0 * stride + 7]
     val v01 = mesh.triFloats[1 * stride + 7]
     val u10 = mesh.triFloats[5 * stride + 6]
-    assertTrue("Expected rot=0 tile shifted +180 deg so u00 ($u00) > u10 ($u10)", u00 > u10)
-    assertTrue("Expected rot=0 tile shifted +180 deg so v00 ($v00) > v01 ($v01)", v00 > v01)
+    assertTrue("Expected rot=0 tile with Y-flip to have u00 ($u00) < u10 ($u10)", u00 < u10)
+    assertTrue("Expected rot=0 tile with Y-flip to have v00 ($v00) > v01 ($v01)", v00 > v01)
 
-    // Verify second tile (tx=1, tz=0 -> clr index 1, rot=2 -> +180° = case 0: u00 < u10 and v00 < v01)
+    // Verify second tile (tx=1, tz=0 -> clr index 1, rot=2, Y-flipped V)
+    // Native rot=2: p00=(u1,v1), p10=(u0,v1), p01=(u1,v0) -> u00 > u10 and v00 < v01
     // Second tile has useDiag00To11 = false: tri1 = (p00, p01, p10)
     val t2Base = 6 * stride
     val t2u00 = mesh.triFloats[t2Base + 0 * stride + 6]
     val t2v00 = mesh.triFloats[t2Base + 0 * stride + 7]
     val t2v01 = mesh.triFloats[t2Base + 1 * stride + 7]
     val t2u10 = mesh.triFloats[t2Base + 2 * stride + 6]
-    assertTrue("Expected rot=2 tile shifted +180 deg so u00 ($t2u00) < u10 ($t2u10)", t2u00 < t2u10)
-    assertTrue("Expected rot=2 tile shifted +180 deg so v00 ($t2v00) < v01 ($t2v01)", t2v00 < t2v01)
+    assertTrue("Expected rot=2 tile with Y-flip to have u00 ($t2u00) > u10 ($t2u10)", t2u00 > t2u10)
+    assertTrue("Expected rot=2 tile with Y-flip to have v00 ($t2v00) < v01 ($t2v01)", t2v00 < t2v01)
 
     // Verify one-tap smoothing mode cycle: AUTO (v3 -> SPLINE_EVO) -> FLATTEN_MTM -> RAW -> SPLINE_EVO
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
@@ -1494,16 +1495,13 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `debug offsets rotate ground tile UVs by 90 degrees and shift texture indices by plus or minus 1`() = runTest {
-    val grid = 8
+  fun `Evo 2 dual-ring terrain honors altitude-point distance, distant unsubdivided ring, culling, and merged texture`() = runTest {
+    val grid = 16
     val heights = FloatArray(grid * grid) { 100f }
-    // All tiles reference index 1 by default (leaving slot 0 and slot 2 adjacent for +/-1 shift checks)
-    val clr = IntArray(grid * grid) { 1 }
+    val clr = IntArray(grid * grid) { 0 }
     val texEntries =
       listOf(
-        com.example.model.TrackTileTexEntry(index = 0, flags = 0, rotation = 0, fileName = "T0.RAW", isShadowVariant = false),
-        com.example.model.TrackTileTexEntry(index = 1, flags = 0, rotation = 0, fileName = "T1.RAW", isShadowVariant = false),
-        com.example.model.TrackTileTexEntry(index = 2, flags = 0, rotation = 0, fileName = "T2.RAW", isShadowVariant = false),
+        com.example.model.TrackTileTexEntry(index = 0, flags = 0, rotation = 0, fileName = "QUAD.RAW", isShadowVariant = false),
       )
     val terrain =
       com.example.model.TrackTerrainData(
@@ -1511,16 +1509,32 @@ class ExampleRobolectricTest {
         tileSizeFt = 32f,
         heightMapFt = heights,
         minHeightFt = 100f,
-        maxHeightFt = 100f,
+        maxHeightFt = 200f,
         clrIndices = clr,
         sdwIndices = null,
         texEntries = texEntries,
-        baseTextureCount = 3,
+        baseTextureCount = 1,
         shadowTextureCount = 0,
+      )
+    // 2×2 test atlas texture: top-left = RED, top-right = GREEN, bottom-left = BLUE, bottom-right = YELLOW
+    val red = 0xFFFF0000.toInt()
+    val green = 0xFF00FF00.toInt()
+    val blue = 0xFF0000FF.toInt()
+    val yellow = 0xFFFFFF00.toInt()
+    val atlas =
+      com.example.model.DecodedTexture(
+        name = "test_atlas",
+        formatLabel = "Test",
+        width = 2,
+        height = 2,
+        argbPixels = intArrayOf(red, green, blue, yellow),
+        hasPalette = false,
+        paletteName = null,
+        paletteColors = null,
       )
     val track =
       com.example.model.EvoTrackData(
-        name = "Debug Offset Test",
+        name = "Dual Ring Test",
         formatLabel = "Test",
         heightmapName = null,
         groundTextureName = null,
@@ -1537,99 +1551,122 @@ class ExampleRobolectricTest {
         waypoints = emptyList(),
         metadataPairs = emptyList(),
         terrainData = terrain,
-        atlasColumns = 3,
+        atlasColumns = 1,
         atlasRows = 1,
-        atlasTileToSlot = mapOf(0 to 0, 1 to 1, 2 to 2),
-        loadedTileTextureCount = 3,
-        totalTileTextureCount = 3,
+        atlasTileToSlot = mapOf(0 to 0),
+        loadedTileTextureCount = 1,
+        totalTileTextureCount = 1,
       )
 
-    val stride = com.example.render.EndlessTerrainBuilder.FLOATS_PER_VERTEX
-    fun sampleMesh(rotOff: Int, idxOff: Int) =
+    // 1. Subdivision is NEVER downgraded by distance
+    assertEquals(
+      4,
+      com.example.render.EndlessTerrainBuilder.effectiveSubdivisionSteps(
+        com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        com.example.model.TerrainSubdivision.FULL,
+        radius = 40,
+      ),
+    )
+
+    // 2. Dual ring without culling: detail=10 (20×20 tiles @ 2×2 sub), distant=20 (40×40 - 20×20 = 1200 tiles @ 1×1)
+    val unculled =
       com.example.render.EndlessTerrainBuilder.buildWindow(
         track = track,
-        centerX = 2f,
-        centerZ = 2f,
+        centerX = 8f,
+        centerZ = 8f,
         renderRadius = 10,
-        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
-        subdivision = com.example.model.TerrainSubdivision.LOW,
-        textureRotationOffset = rotOff,
-        textureIndexOffset = idxOff,
+        distantDistance = 20,
+        surfaceMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        subdivision = com.example.model.TerrainSubdivision.MEDIUM,
       )!!
+    assertEquals(400, unculled.cullStats.totalDetailTiles)
+    assertEquals(400, unculled.cullStats.visibleDetailTiles)
+    assertEquals(1200, unculled.cullStats.totalDistantTiles)
+    assertEquals(1200, unculled.cullStats.visibleDistantTiles)
+    assertEquals(400 * 4 * 6, unculled.triVertexCount)
+    assertEquals(1200 * 6, unculled.distantTriVertexCount) // Strictly NO subdivisions on distant ring
 
-    // Baseline: index 1 -> middle third of atlas (u in [0.33, 0.67])
-    val base = sampleMesh(rotOff = 0, idxOff = 0)
-    val baseU00 = base.triFloats[0 * stride + 6]
-    assertTrue("Expected index 1 U in middle atlas slot (got $baseU00)", baseU00 in 0.33f..0.67f)
-
-    // Shift -1: index 0 -> left third of atlas (u in [0.0, 0.33])
-    val minus1 = sampleMesh(rotOff = 0, idxOff = -1)
-    val minusU00 = minus1.triFloats[0 * stride + 6]
-    assertTrue("Expected shifted -1 U in slot 0 (got $minusU00)", minusU00 in 0.0f..0.33f)
-
-    // Shift +1: index 2 -> right third of atlas (u in [0.67, 1.0])
-    val plus1 = sampleMesh(rotOff = 0, idxOff = 1)
-    val plusU00 = plus1.triFloats[0 * stride + 6]
-    assertTrue("Expected shifted +1 U in slot 2 (got $plusU00)", plusU00 in 0.67f..1.0f)
-
-    // Rotate +90° changes UV corner assignment (p00 switches from case 2 [u1,v1] to case 3 [u1,v0])
-    val baseV00 = base.triFloats[0 * stride + 7]
-    val rot90 = sampleMesh(rotOff = 1, idxOff = 0)
-    val rot90V00 = rot90.triFloats[0 * stride + 7]
-    assertTrue("Expected +90 deg rotation to change p00 V coord ($baseV00 -> $rot90V00)", baseV00 > 0.5f && rot90V00 < 0.5f)
-
-    // Flip X mirrors U inside the same atlas cell (slot 1: ~0.33..0.67)
-    val flipX =
+    // 3. Behind-camera culling drops >50% of tiles when looking straight North (-Z)
+    val cullNorth =
+      com.example.render.TerrainCameraCull(
+        enabled = true,
+        camX = 0f,
+        camZ = 0f,
+        fwdX = 0f,
+        fwdY = -0.2f,
+        fwdZ = -1f,
+      )
+    val culled =
       com.example.render.EndlessTerrainBuilder.buildWindow(
         track = track,
-        centerX = 2f,
-        centerZ = 2f,
+        centerX = 8f,
+        centerZ = 8f,
         renderRadius = 10,
-        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
-        subdivision = com.example.model.TerrainSubdivision.LOW,
-        flipTextureX = true,
+        distantDistance = 20,
+        cameraCull = cullNorth,
+        surfaceMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        subdivision = com.example.model.TerrainSubdivision.MEDIUM,
       )!!
-    val baseU10 = base.triFloats[5 * stride + 6]
-    val flipXU00 = flipX.triFloats[0 * stride + 6]
-    val flipXU10 = flipX.triFloats[5 * stride + 6]
-    assertTrue("Expected Flip X to swap U edges ($baseU00/$baseU10 -> $flipXU00/$flipXU10)", baseU00 > baseU10 && flipXU00 < flipXU10)
-    assertTrue("Expected Flip X to stay within slot 1", flipXU00 in 0.33f..0.67f && flipXU10 in 0.33f..0.67f)
+    assertTrue("Expected >50% culled behind camera (got ${culled.cullStats.culledPercent}%)", culled.cullStats.culledPercent > 50)
+    assertTrue(culled.triVertexCount < unculled.triVertexCount)
+    assertTrue(culled.distantTriVertexCount < unculled.distantTriVertexCount)
 
-    // Flip Y mirrors V inside the same atlas cell
-    val flipY =
-      com.example.render.EndlessTerrainBuilder.buildWindow(
+    // Looking straight down disables behind-plane rejection so ground never vanishes
+    val lookDown =
+      com.example.render.TerrainCameraCull(
+        enabled = true,
+        camX = 0f,
+        camZ = 0f,
+        fwdX = 0f,
+        fwdY = -1f,
+        fwdZ = 0.05f,
+      )
+    assertTrue(lookDown.isPointVisible(0f, 10f, 0.05f))
+
+    // 4. Merged distant texture resolution sanitization (powers of 2: 512..4096)
+    assertEquals(512, com.example.render.DistantTerrainTextureBuilder.sanitizeResolution(400))
+    assertEquals(1024, com.example.render.DistantTerrainTextureBuilder.sanitizeResolution(1000))
+    assertEquals(2048, com.example.render.DistantTerrainTextureBuilder.sanitizeResolution(1800))
+    assertEquals(4096, com.example.render.DistantTerrainTextureBuilder.sanitizeResolution(5000))
+
+    // Verify baked merged texture applies the confirmed Y-flip (rot=0: top row of tile samples bottom of atlas = BLUE/YELLOW)
+    val baked =
+      com.example.render.DistantTerrainTextureBuilder.bakeMergedPixels(
         track = track,
-        centerX = 2f,
-        centerZ = 2f,
-        renderRadius = 10,
-        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
-        subdivision = com.example.model.TerrainSubdivision.LOW,
-        flipTextureY = true,
+        atlasTexture = atlas,
+        requestedSize = 512,
+        applyShadows = false,
       )!!
-    val baseV01 = base.triFloats[1 * stride + 7]
-    val flipYV00 = flipY.triFloats[0 * stride + 7]
-    val flipYV01 = flipY.triFloats[1 * stride + 7]
-    assertTrue("Expected Flip Y to swap V edges ($baseV00/$baseV01 -> $flipYV00/$flipYV01)", baseV00 > baseV01 && flipYV00 < flipYV01)
+    assertEquals(512 * 512, baked.size)
+    // Tile (0,0) occupies top-left 32×32 px: top-left pixel (0,0) should match atlas bottom-left (BLUE)
+    assertEquals(blue, baked[0])
+    // Top-right pixel of tile (0,0) -> (31,0) should match atlas bottom-right (YELLOW)
+    assertEquals(yellow, baked[31])
+    // Bottom-left pixel of tile (0,0) -> (0,31) should match atlas top-left (RED)
+    assertEquals(red, baked[31 * 512])
+    // Bottom-right pixel of tile (0,0) -> (31,31) should match atlas top-right (GREEN)
+    assertEquals(green, baked[31 * 512 + 31])
 
-    // ViewModel actions cycle cleanly and reset
+    // 5. ViewModel graphics settings enforce bounds and keep distance independent of subdivision
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.EvoStudioViewModel(app)
-    vm.rotateTerrainTexturesBy90(1)
-    assertEquals(1, vm.uiState.value.terrainTexRotationOffset)
-    vm.rotateTerrainTexturesBy90(3)
-    assertEquals(0, vm.uiState.value.terrainTexRotationOffset)
-    vm.shiftTerrainTextureIndex(1)
-    assertEquals(1, vm.uiState.value.terrainTexIndexOffset)
-    vm.shiftTerrainTextureIndex(-2)
-    assertEquals(-1, vm.uiState.value.terrainTexIndexOffset)
-    vm.toggleTerrainTextureFlipX()
-    assertTrue(vm.uiState.value.terrainTexFlipX)
-    vm.toggleTerrainTextureFlipY()
-    assertTrue(vm.uiState.value.terrainTexFlipY)
-    vm.resetTerrainTextureDebug()
-    assertEquals(0, vm.uiState.value.terrainTexRotationOffset)
-    assertEquals(0, vm.uiState.value.terrainTexIndexOffset)
-    assertTrue(!vm.uiState.value.terrainTexFlipX)
-    assertTrue(!vm.uiState.value.terrainTexFlipY)
+    vm.setTerrainRenderRadius(40)
+    vm.setTerrainDistantRadius(80)
+    vm.setTerrainSubdivision(com.example.model.TerrainSubdivision.FULL)
+    assertEquals("FULL subdivision must NOT cap detail distance", 40, vm.uiState.value.terrainRenderRadius)
+    assertEquals(80, vm.uiState.value.terrainDistantRadius)
+
+    vm.setTerrainDistantRadius(12) // Below detail=40 -> clamped up to detail
+    assertEquals(40, vm.uiState.value.terrainDistantRadius)
+
+    vm.setTerrainRenderRadius(5) // Below min=10 -> clamped to 10
+    assertEquals(10, vm.uiState.value.terrainRenderRadius)
+    vm.setTerrainDistantRadius(120) // Above max=80 -> clamped to 80
+    assertEquals(80, vm.uiState.value.terrainDistantRadius)
+
+    vm.setTerrainDetailTexSize(32)
+    assertEquals(32, vm.uiState.value.terrainDetailTexSize)
+    vm.setTerrainDistantTexSize(2048)
+    assertEquals(2048, vm.uiState.value.terrainDistantTexSize)
   }
 }
