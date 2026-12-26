@@ -166,7 +166,7 @@ fun TruckPreviewScreen(
                 track = null,
                 texture = assembly.primaryTexture,
                 subMeshTextures = assembly.texturesByName,
-                hiddenPartIndices = uiState.hiddenModelPartIndices,
+                hiddenPartIndices = emptySet(),
                 wireframe = uiState.wireframeEnabled,
                 autoRotate = uiState.autoRotateEnabled,
                 showGrid = uiState.showGridEnabled,

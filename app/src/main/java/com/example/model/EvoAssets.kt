@@ -105,6 +105,61 @@ data class TrackWaypoint(
   val z: Float,
 )
 
+data class TrackTileTexEntry(
+  val index: Int,
+  val flags: Int,
+  val rotation: Int,
+  val fileName: String,
+  val isShadowVariant: Boolean,
+)
+
+data class TrackTerrainData(
+  val gridSize: Int,
+  val tileSizeFt: Float = 32.0f,
+  val heightMapFt: FloatArray,
+  val minHeightFt: Float,
+  val maxHeightFt: Float,
+  val clrIndices: IntArray?,
+  val sdwIndices: IntArray?,
+  val texEntries: List<TrackTileTexEntry>,
+  val baseTextureCount: Int,
+  val shadowTextureCount: Int,
+) {
+  fun wrapCoord(c: Int): Int {
+    val m = c % gridSize
+    return if (m < 0) m + gridSize else m
+  }
+
+  fun heightAt(tx: Int, tz: Int): Float {
+    val wx = wrapCoord(tx)
+    val wz = wrapCoord(tz)
+    return heightMapFt[wz * gridSize + wx]
+  }
+
+  fun clrIndexAt(tx: Int, tz: Int): Int {
+    val clr = clrIndices ?: return -1
+    val wx = wrapCoord(tx)
+    val wz = wrapCoord(tz)
+    return clr[wz * gridSize + wx]
+  }
+
+  fun sdwIndexAt(tx: Int, tz: Int): Int {
+    val sdw = sdwIndices ?: return UNSHADOWED_MARKER
+    val wx = wrapCoord(tx)
+    val wz = wrapCoord(tz)
+    return sdw[wz * gridSize + wx]
+  }
+
+  fun isShadowed(tx: Int, tz: Int): Boolean {
+    val idx = sdwIndexAt(tx, tz)
+    return idx != UNSHADOWED_MARKER && idx in texEntries.indices
+  }
+
+  companion object {
+    const val UNSHADOWED_MARKER = 32768
+  }
+}
+
 data class EvoTrackData(
   val name: String,
   val formatLabel: String,
@@ -122,7 +177,40 @@ data class EvoTrackData(
   val placedObjects: List<TrackPlacedObject>,
   val waypoints: List<TrackWaypoint>,
   val metadataPairs: List<Pair<String, String>>,
+  // Extended Build 5 / Retail .SIT + .LVL + 256x256 endless looping terrain fields
+  val trackStem: String = name,
+  val locale: String? = null,
+  val description: String? = null,
+  val levelFileName: String? = null,
+  val clrFileName: String? = null,
+  val texFileName: String? = null,
+  val sdwFileName: String? = null,
+  val paletteFileName: String? = null,
+  val backdropModelName: String? = null,
+  val startWorldPos: Vec3? = null,
+  val terrainData: TrackTerrainData? = null,
+  val atlasColumns: Int = 0,
+  val atlasRows: Int = 0,
+  val atlasTileToSlot: Map<Int, Int> = emptyMap(),
+  val loadedTileTextureCount: Int = 0,
+  val totalTileTextureCount: Int = 0,
+  val hasShadowMap: Boolean = false,
+  val hasClrMap: Boolean = false,
+  val sitVersion: Int = 3,
 )
+
+enum class TerrainSurfaceMode(val label: String, val shortLabel: String) {
+  AUTO("Auto (.SIT version)", "Auto"),
+  SPLINE_EVO("Spline (Evo 1/2)", "Spline"),
+  FLATTEN_MTM("Flatten (MTM / EvoR)", "Flatten"),
+  RAW("Raw Corners", "Raw"),
+}
+
+enum class TerrainSubdivision(val steps: Int, val label: String) {
+  LOW(1, "1×1"),
+  MEDIUM(2, "2×2"),
+  FULL(4, "4×4"),
+}
 
 data class TruckPaintColor(
   val hueShift: Float,

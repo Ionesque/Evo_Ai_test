@@ -70,11 +70,12 @@ fun TextureScreen(
   modifier: Modifier = Modifier,
 ) {
   val textureAssets =
-    uiState.catalog.filter {
-      it.type == EvoAssetType.TEXTURE_RAW ||
-        it.type == EvoAssetType.TEXTURE_OPA ||
-        it.type == EvoAssetType.TEXTURE_IMAGE ||
-        it.type == EvoAssetType.PALETTE_ACT
+    uiState.catalog.filter { item ->
+      (item.type == EvoAssetType.TEXTURE_RAW ||
+        item.type == EvoAssetType.TEXTURE_OPA ||
+        item.type == EvoAssetType.TEXTURE_IMAGE ||
+        item.type == EvoAssetType.PALETTE_ACT) &&
+        !com.example.ui.isTrackTerrainRawAsset(item, uiState.catalog)
     }
   val paletteAssets = uiState.catalog.filter { it.type == EvoAssetType.PALETTE_ACT }
   val decoded = uiState.decodedTexture

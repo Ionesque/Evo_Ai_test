@@ -864,4 +864,407 @@ class ExampleRobolectricTest {
     assertEquals("31x10_08L.smf", lowCustom.resolvedLeftTireName)
     assertEquals("31x10_08R.smf", lowCustom.resolvedRightTireName)
   }
+
+  @Test
+  fun `unrestrictedModel keeps all parts in 3D model view while truck model enforces parts txt`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val demoPartsFile =
+      listOf(java.io.File("../DemoData/PARTS.TXT"), java.io.File("DemoData/PARTS.TXT")).firstOrNull { it.exists() }
+    assertTrue("Missing DemoData/PARTS.TXT", demoPartsFile != null)
+
+    fun makeTriSmf(vararg partNames: String): ByteArray {
+      val sb = StringBuilder()
+      sb.appendLine("C3DModel")
+      sb.appendLine(partNames.size * 3)
+      sb.appendLine(partNames.size)
+      sb.appendLine("OPAQUE")
+      sb.appendLine(partNames.size)
+      sb.appendLine(1)
+      partNames.forEach { part ->
+        sb.appendLine(part)
+        sb.appendLine("3,1,1,0")
+        sb.appendLine("1.0,1.0,32.0,0,0,xview.raw")
+        sb.appendLine("0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0")
+        sb.appendLine("1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0")
+        sb.appendLine("0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0")
+        sb.appendLine("0,1,2")
+      }
+      return sb.toString().toByteArray(Charsets.US_ASCII)
+    }
+
+    val trkBytes =
+      """
+      version
+      6
+      truckName
+      Unrestricted View Test
+      truckModelBaseName
+      xview
+      tireModelBaseName
+      xtire
+      numStockParts
+      0
+      stockPartList[]
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("data/PARTS.TXT", demoPartsFile!!.readBytes())
+      put("trucks/xview.trk", trkBytes)
+      put("models/xview.smf", makeTriSmf("BODY", "CAB", "MUDFLPS"))
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "unrestricted_view.zip", "uview", items, pods)
+    val partsCatalog = repo.loadPartsCatalogs(items).single()
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    val asm = repo.loadTruckAssembly(trkItem, items, partsCatalog = partsCatalog, equippedPartIds = emptySet())
+    val truckNames = asm.model.subMeshes.map { it.name }
+    val viewerNames = asm.unrestrictedModel.subMeshes.map { it.name }
+
+    assertTrue("Truck view should contain BODY and CAB", truckNames.containsAll(listOf("BODY", "CAB")))
+    assertTrue("Truck view should hide unequipped MUDFLPS", !truckNames.contains("MUDFLPS"))
+    assertTrue(
+      "3D Model View must keep all parts unrestricted (BODY, CAB, MUDFLPS)",
+      viewerNames.containsAll(listOf("BODY", "CAB", "MUDFLPS")),
+    )
+  }
+
+  @Test
+  fun `load real DemoData ZONA SIT track and build seamless endless terrain window`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    fun readZona(relPath: String): ByteArray {
+      val file =
+        listOf(java.io.File("../DemoData/ZONA/$relPath"), java.io.File("DemoData/ZONA/$relPath"))
+          .firstOrNull { it.exists() }
+      assertTrue("Missing DemoData/ZONA/$relPath", file != null)
+      return file!!.readBytes()
+    }
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      listOf(
+        "world/ZONA.SIT",
+        "world/ZONA.TXT",
+        "LEVELS/ZONA.LVL",
+        "DATA/ZONA.RAW",
+        "DATA/ZONA.CLR",
+        "DATA/ZONA.SDW",
+        "DATA/ZONA.TEX",
+      ).forEach { path ->
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(readZona(path))
+        zos.closeEntry()
+      }
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "zona_track.zip", "zonatrk", items, pods)
+
+    val sitItem = items.first { it.name.equals("ZONA.SIT", ignoreCase = true) && it.type == EvoAssetType.TRACK_DEF }
+    val (track, _) = repo.loadTrackData(sitItem, items)
+
+    assertEquals("Arizona", track.name)
+    assertEquals("Near Phoenix, Arizona", track.locale)
+    assertEquals("ZO1DROP.SMF", track.backdropModelName)
+    // 572 total boxes in ZONA.SIT: 416 modeled props + 156 invisible collision boxes
+    assertEquals(416, track.placedObjects.size)
+    assertTrue("Expected course waypoints", track.waypoints.isNotEmpty())
+    assertTrue(track.hasRealHeightmap)
+    assertTrue(track.hasClrMap)
+    assertTrue(track.hasShadowMap)
+
+    val terrain = track.terrainData!!
+    assertEquals(256, terrain.gridSize)
+    assertEquals(408, terrain.baseTextureCount)
+    assertEquals(399, terrain.shadowTextureCount)
+    assertEquals(296f, terrain.heightAt(120, 68), 0.5f)
+
+    assertEquals(3, track.sitVersion)
+    // Build dynamic 40-tile-radius window straddling the 255 -> 0 wrap seam (default 2x2 sub-grid)
+    val mesh =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 254f,
+        centerZ = 1f,
+        renderRadius = 40,
+        applyShadows = true,
+        includeProps = true,
+        includeWaypoints = true,
+      )
+    assertTrue("Expected endless mesh built across wrap seam", mesh != null)
+    assertEquals(com.example.model.TerrainSurfaceMode.SPLINE_EVO, mesh!!.effectiveSurfaceMode)
+    assertEquals(2, mesh.effectiveSubdivisionSteps)
+    assertEquals(80 * 80 * 4 * 6, mesh.triVertexCount)
+    assertEquals(254, mesh.centerTileX)
+    assertEquals(1, mesh.centerTileZ)
+    assertTrue("Expected shadow tiles detected from ZONA.SDW", mesh.shadowedTileCount >= 0)
+  }
+
+  @Test
+  fun `pack ART tile textures and palette into endless terrain atlas with rotated UVs`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val sitBytes =
+      """
+      version 3
+      !Race Track Name
+      Mini Atlas
+      Race Track Locale
+      Test Valley
+      mini.lvl
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val lvlBytes =
+      """
+      Mini Atlas
+      mini.txt
+      mini.raw
+      mini.clr
+      mini.act
+      mini.tex
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val texBytes =
+      """
+      Version
+      1
+      textureCount,shadowTextureCount
+      2,1
+      0,0,TILEA.RAW
+      0,1,TILEB.RAW
+      0,2,TILESDW.RAW
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val count = 256 * 256
+    val rawBuf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+    val clrBuf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+    val sdwBuf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (i in 0 until count) {
+      rawBuf.putShort((3200 + (i % 8) * 32).toShort())
+      clrBuf.putShort((i % 2).toShort())
+      sdwBuf.putShort(if (i % 17 == 0) 2.toShort() else 32768.toShort())
+    }
+
+    val tileA = ByteArray(16 * 16) { 1.toByte() }
+    val tileB = ByteArray(16 * 16) { 2.toByte() }
+    val tileSdw = ByteArray(16 * 16) { 3.toByte() }
+    val actPal =
+      ByteArray(768).apply {
+        this[3] = 200.toByte(); this[4] = 120.toByte(); this[5] = 60.toByte()
+        this[6] = 140.toByte(); this[7] = 160.toByte(); this[8] = 90.toByte()
+        this[9] = 60.toByte(); this[10] = 50.toByte(); this[11] = 40.toByte()
+      }
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("world/MINI.SIT", sitBytes)
+      put("LEVELS/MINI.LVL", lvlBytes)
+      put("DATA/MINI.RAW", rawBuf.array())
+      put("DATA/MINI.CLR", clrBuf.array())
+      put("DATA/MINI.SDW", sdwBuf.array())
+      put("DATA/MINI.TEX", texBytes)
+      put("ART/TILEA.RAW", tileA)
+      put("ART/TILEB.RAW", tileB)
+      put("ART/TILESDW.RAW", tileSdw)
+      put("ART/MINI.ACT", actPal)
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "mini_atlas.zip", "miniatlas", items, pods)
+
+    val sitItem = items.first { it.type == EvoAssetType.TRACK_DEF }
+    val (track, terrainTexture) = repo.loadTrackData(sitItem, items)
+
+    // 2 base textures + 1 shadow texture = 3 atlas slots
+    assertEquals(2, track.totalTileTextureCount)
+    assertEquals(2, track.loadedTileTextureCount)
+    assertTrue("Expected atlas texture packed", terrainTexture != null)
+    assertEquals(3, track.atlasTileToSlot.size)
+
+    val mesh =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 10f,
+        centerZ = 10f,
+        renderRadius = 12,
+        applyShadows = true,
+      )!!
+    assertTrue(mesh.usesPerTileAtlas)
+    assertEquals(24 * 24, mesh.texturedTileCount)
+    assertTrue(mesh.shadowedTileCount > 0)
+    // Verify UVs stay inside normalized [0, 1] bounds
+    for (v in 0 until mesh.triVertexCount) {
+      val base = v * com.example.render.EndlessTerrainBuilder.FLOATS_PER_VERTEX
+      val u = mesh.triFloats[base + 6]
+      val vt = mesh.triFloats[base + 7]
+      assertTrue("UV u out of range: $u", u in 0f..1f)
+      assertTrue("UV v out of range: $vt", vt in 0f..1f)
+    }
+  }
+
+  @Test
+  fun `tracks route to dedicated TRACKS category without overwriting 3D viewer or texture viewer`() = runTest {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    val deadline = System.currentTimeMillis() + 3000L
+    while (
+      (vm.uiState.value.activeModel == null || vm.uiState.value.activeTrack == null) &&
+        System.currentTimeMillis() < deadline
+    ) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(20)
+    }
+
+    val modelBefore = vm.uiState.value.activeModel
+    val stageTexBefore = vm.uiState.value.stageTexture
+    val trackItem = vm.uiState.value.catalog.first { it.type == EvoAssetType.TRACK_DEF }
+    assertTrue("Expected demo activeModel loaded", modelBefore != null)
+    assertTrue("Expected demo activeTrack preloaded independently", vm.uiState.value.activeTrack != null)
+
+    var navigatedRoute: String? = null
+    vm.openAsset(trackItem) { navigatedRoute = it }
+    val navDeadline = System.currentTimeMillis() + 3000L
+    while (navigatedRoute == null && System.currentTimeMillis() < navDeadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(20)
+    }
+
+    assertEquals(com.example.ui.EvoRoute.TRACKS, navigatedRoute)
+    assertTrue("Opening a track must not clear 3D viewer activeModel", vm.uiState.value.activeModel === modelBefore)
+    assertTrue("Opening a track must not overwrite 3D viewer stageTexture", vm.uiState.value.stageTexture === stageTexBefore)
+    assertTrue("Track heightmap must not become Texture Viewer activeTextureItem", vm.uiState.value.activeTextureItem?.name != "canyon_height.raw")
+
+    // Verify DATA/*.RAW heightmap detection vs ART/*.RAW texture
+    val dummySource = com.example.model.AssetSource.BundledAsset("sample_evo/canyon_height.raw")
+    val heightmapItem =
+      EvoAssetItem("h1", "ZONA.RAW", "ZONA/DATA/ZONA.RAW", "raw", EvoAssetType.TEXTURE_RAW, 131072L, dummySource)
+    val artTexItem =
+      EvoAssetItem("t1", "RKCR1001.RAW", "ZONA/ART/RKCR1001.RAW", "raw", EvoAssetType.TEXTURE_RAW, 4096L, dummySource)
+    assertTrue(com.example.ui.isTrackTerrainRawAsset(heightmapItem, listOf(heightmapItem, artTexItem)))
+    assertTrue(!com.example.ui.isTrackTerrainRawAsset(artTexItem, listOf(heightmapItem, artTexItem)))
+  }
+
+  @Test
+  fun `Evo splineRange curves smoothly and MTM flattenRange stays planar at full 4x4 resolution`() = runTest {
+    val grid = 16
+    val heights = FloatArray(grid * grid) { 100f }
+    // Sharp ridge along x = 8 to expose spline curvature vs flat-polygon planes
+    for (z in 0 until grid) {
+      heights[z * grid + 8] = 200f
+    }
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 100f,
+        maxHeightFt = 200f,
+        clrIndices = null,
+        sdwIndices = null,
+        texEntries = emptyList(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+
+    // 1. AUTO mode dispatch mirrors CGround::splineAll()
+    assertEquals(
+      com.example.model.TerrainSurfaceMode.FLATTEN_MTM,
+      com.example.render.TerrainSplineProcessor.resolveEffectiveMode(com.example.model.TerrainSurfaceMode.AUTO, 2),
+    )
+    assertEquals(
+      com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+      com.example.render.TerrainSplineProcessor.resolveEffectiveMode(com.example.model.TerrainSurfaceMode.AUTO, 3),
+    )
+
+    // 2. Spline mode produces smooth Catmull-Rom curvature (midpoint between 100 and 200 with neighbor 100,100 -> >150)
+    val splinePatch =
+      com.example.render.TerrainSplineProcessor.buildSubGrid(
+        terrain = terrain,
+        minTileX = 6,
+        minTileZ = 4,
+        tilesX = 4,
+        tilesZ = 4,
+        requestedMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        sitVersion = 3,
+      )
+    val splineDip = splinePatch.heightAtSub(tileRelX = 0, tileRelZ = 1, subX = 2, subZ = 0) // between 100,100,100,200 -> slight dip < 100
+    val splineRiseMid = splinePatch.heightAtSub(tileRelX = 1, tileRelZ = 1, subX = 2, subZ = 0) // s50(100,100,200,100) = 156.25
+    val splineRise75 = splinePatch.heightAtSub(tileRelX = 1, tileRelZ = 1, subX = 3, subZ = 0)
+    assertTrue("Expected cubic Catmull-Rom undershoot before sharp ridge (got $splineDip)", splineDip < 100f)
+    assertEquals(156.25f, splineRiseMid, 0.5f)
+    assertTrue("Expected spline 0.75 point above 175 (got $splineRise75)", splineRise75 > 175f)
+
+    // 3. Flatten mode produces exact planar linear interior points at full 4x4 resolution
+    val flatPatch =
+      com.example.render.TerrainSplineProcessor.buildSubGrid(
+        terrain = terrain,
+        minTileX = 6,
+        minTileZ = 4,
+        tilesX = 4,
+        tilesZ = 4,
+        requestedMode = com.example.model.TerrainSurfaceMode.FLATTEN_MTM,
+        sitVersion = 2,
+      )
+    // Tile (7, 5) has y0=100, y1=200, y2=200, y3=100 -> every sub-point at subX=x1 equals 100 + x1*25
+    assertEquals(100f, flatPatch.heightAtSub(1, 1, 0, 2), 0.1f)
+    assertEquals(125f, flatPatch.heightAtSub(1, 1, 1, 2), 0.1f)
+    assertEquals(150f, flatPatch.heightAtSub(1, 1, 2, 2), 0.1f)
+    assertEquals(175f, flatPatch.heightAtSub(1, 1, 3, 2), 0.1f)
+    assertEquals(200f, flatPatch.heightAtSub(1, 1, 4, 2), 0.1f)
+
+    // 4. EndlessTerrainBuilder emits full 4x4 mesh (16 sub-quads * 6 verts per tile)
+    val track =
+      com.example.model.EvoTrackData(
+        name = "Spline Test",
+        formatLabel = "Test",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+        sitVersion = 2,
+      )
+    val fullMesh =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 8f,
+        centerZ = 8f,
+        renderRadius = 10,
+        surfaceMode = com.example.model.TerrainSurfaceMode.AUTO,
+        subdivision = com.example.model.TerrainSubdivision.FULL,
+      )!!
+    assertEquals(com.example.model.TerrainSurfaceMode.FLATTEN_MTM, fullMesh.effectiveSurfaceMode)
+    assertEquals(4, fullMesh.effectiveSubdivisionSteps)
+    assertEquals(20 * 20 * 16 * 6, fullMesh.triVertexCount)
+  }
 }

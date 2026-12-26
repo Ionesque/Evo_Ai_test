@@ -2,6 +2,7 @@
     <string name="app_name">Evo4x4 Loader</string>
     <string name="nav_library">Archive</string>
     <string name="nav_trucks">Trucks</string>
+    <string name="nav_tracks">Tracks</string>
     <string name="nav_viewport">3D</string>
     <string name="nav_parts">Parts</string>
     <string name="nav_textures">Textures</string>

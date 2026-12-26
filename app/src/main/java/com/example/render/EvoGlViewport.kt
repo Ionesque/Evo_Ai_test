@@ -22,6 +22,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.DecodedTexture
 import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
+import com.example.model.TerrainSubdivision
+import com.example.model.TerrainSurfaceMode
 import com.example.parser.UncompressedImageDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -42,11 +44,19 @@ fun Evo3DViewport(
   wireframe: Boolean,
   autoRotate: Boolean,
   showGrid: Boolean,
+  terrainCenterX: Float = 0f,
+  terrainCenterZ: Float = 0f,
+  terrainRadius: Int = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS,
+  showTerrainShadows: Boolean = true,
+  showTrackProps: Boolean = true,
+  showTrackWaypoints: Boolean = true,
+  terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+  terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember { mutableFloatStateOf(35f) }
-  var pitchDeg by remember { mutableFloatStateOf(24f) }
-  var distance by remember { mutableFloatStateOf(3.8f) }
+  var pitchDeg by remember { mutableFloatStateOf(if (track?.terrainData != null) 34f else 24f) }
+  var distance by remember { mutableFloatStateOf(if (track?.terrainData != null) 6.5f else 3.8f) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   val renderer = remember { EvoGlRenderer() }
@@ -64,6 +74,14 @@ fun Evo3DViewport(
     yawDeg = yawDeg,
     pitchDeg = pitchDeg,
     distance = distance,
+    terrainCenterX = terrainCenterX,
+    terrainCenterZ = terrainCenterZ,
+    terrainRadius = terrainRadius,
+    showTerrainShadows = showTerrainShadows,
+    showTrackProps = showTrackProps,
+    showTrackWaypoints = showTrackWaypoints,
+    terrainSurfaceMode = terrainSurfaceMode,
+    terrainSubdivision = terrainSubdivision,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -101,7 +119,7 @@ fun Evo3DViewport(
           yawDeg = (yawDeg + pan.x * 0.45f) % 360f
           pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(-80f, 85f)
           if (zoom != 1f) {
-            distance = (distance / zoom).coerceIn(1.5f, 11f)
+            distance = (distance / zoom).coerceIn(1.2f, 24f)
           }
         }
       },
@@ -126,6 +144,18 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var userYawDeg = 35f
   @Volatile private var userPitchDeg = 24f
   @Volatile private var userDistance = 3.8f
+
+  private var pendingTerrainCenterX = 0f
+  private var pendingTerrainCenterZ = 0f
+  private var pendingTerrainRadius = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS
+  private var pendingShowShadows = true
+  private var pendingShowProps = true
+  private var pendingShowWaypoints = true
+  private var pendingSurfaceMode = TerrainSurfaceMode.AUTO
+  private var pendingSubdivision = TerrainSubdivision.MEDIUM
+  private var isEndlessTerrain = false
+  private var propMarkerVertexBuffer: FloatBuffer? = null
+  private var propMarkerVertexCount = 0
 
   private var autoSpinDeg = 0f
 
@@ -186,6 +216,14 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     yawDeg: Float,
     pitchDeg: Float,
     distance: Float,
+    terrainCenterX: Float,
+    terrainCenterZ: Float,
+    terrainRadius: Int,
+    showTerrainShadows: Boolean,
+    showTrackProps: Boolean,
+    showTrackWaypoints: Boolean,
+    terrainSurfaceMode: TerrainSurfaceMode,
+    terrainSubdivision: TerrainSubdivision,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -200,6 +238,36 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingModel = model
         pendingTrack = track
         sceneDirty = true
+      }
+      if (track?.terrainData != null && (
+          terrainCenterX != pendingTerrainCenterX ||
+            terrainCenterZ != pendingTerrainCenterZ ||
+            terrainRadius != pendingTerrainRadius ||
+            showTerrainShadows != pendingShowShadows ||
+            showTrackProps != pendingShowProps ||
+            showTrackWaypoints != pendingShowWaypoints ||
+            terrainSurfaceMode != pendingSurfaceMode ||
+            terrainSubdivision != pendingSubdivision
+          )
+      ) {
+        pendingTerrainCenterX = terrainCenterX
+        pendingTerrainCenterZ = terrainCenterZ
+        pendingTerrainRadius = terrainRadius
+        pendingShowShadows = showTerrainShadows
+        pendingShowProps = showTrackProps
+        pendingShowWaypoints = showTrackWaypoints
+        pendingSurfaceMode = terrainSurfaceMode
+        pendingSubdivision = terrainSubdivision
+        sceneDirty = true
+      } else {
+        pendingTerrainCenterX = terrainCenterX
+        pendingTerrainCenterZ = terrainCenterZ
+        pendingTerrainRadius = terrainRadius
+        pendingShowShadows = showTerrainShadows
+        pendingShowProps = showTrackProps
+        pendingShowWaypoints = showTrackWaypoints
+        pendingSurfaceMode = terrainSurfaceMode
+        pendingSubdivision = terrainSubdivision
       }
       if (texture !== pendingTexture || subMeshTextures !== pendingSubMeshTextures) {
         pendingTexture = texture
@@ -239,7 +307,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
     GLES20.glViewport(0, 0, width, height)
     val aspect = width.toFloat() / max(1, height).toFloat()
-    Matrix.perspectiveM(projMatrix, 0, 45f, aspect, 0.1f, 100f)
+    Matrix.perspectiveM(projMatrix, 0, 48f, aspect, 0.1f, 220f)
   }
 
   override fun onDrawFrame(gl: GL10?) {
@@ -250,6 +318,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rebuildScene: Boolean
     val rebuildTex: Boolean
 
+    val centerX: Float
+    val centerZ: Float
+    val radius: Int
+    val useShadows: Boolean
+    val showProps: Boolean
+    val showWps: Boolean
+    val surfaceMode: TerrainSurfaceMode
+    val subdivision: TerrainSubdivision
+
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
@@ -257,6 +334,14 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       trackToUpload = pendingTrack
       texToUpload = pendingTexture
       texMapToUpload = pendingSubMeshTextures
+      centerX = pendingTerrainCenterX
+      centerZ = pendingTerrainCenterZ
+      radius = pendingTerrainRadius
+      useShadows = pendingShowShadows
+      showProps = pendingShowProps
+      showWps = pendingShowWaypoints
+      surfaceMode = pendingSurfaceMode
+      subdivision = pendingSubdivision
       sceneDirty = false
       textureDirty = false
     }
@@ -264,11 +349,33 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     if (rebuildScene) {
       if (trackToUpload != null) {
         isTrackScene = true
-        buildTrackGeometry(trackToUpload)
+        if (trackToUpload.terrainData != null) {
+          isEndlessTerrain = true
+          buildEndlessTrackGeometry(
+            trackToUpload,
+            centerX,
+            centerZ,
+            radius,
+            useShadows,
+            showProps,
+            showWps,
+            surfaceMode,
+            subdivision,
+          )
+        } else {
+          isEndlessTerrain = false
+          propMarkerVertexBuffer = null
+          propMarkerVertexCount = 0
+          buildTrackGeometry(trackToUpload)
+        }
       } else if (modelToUpload != null) {
         isTrackScene = false
+        isEndlessTerrain = false
+        propMarkerVertexBuffer = null
+        propMarkerVertexCount = 0
         buildModelGeometry(modelToUpload)
       } else {
+        isEndlessTerrain = false
         meshVertexBuffer = null
         meshVertexCount = 0
         drawBatches = emptyList()
@@ -276,6 +383,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         wireVertexCount = 0
         markerVertexBuffer = null
         markerVertexCount = 0
+        propMarkerVertexBuffer = null
+        propMarkerVertexCount = 0
       }
     }
 
@@ -316,7 +425,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val vBuf = meshVertexBuffer
     if (vBuf != null && meshVertexCount > 0) {
       bindInterleavedBuffer(vBuf)
-      GLES20.glUniform1i(useVertexColorHandle, if (isTrackScene && !hasActiveTexture) 1 else 0)
+      GLES20.glUniform1i(useVertexColorHandle, if (isTrackScene && (!hasActiveTexture || isEndlessTerrain)) 1 else 0)
       GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
 
       if (!isTrackScene && drawBatches.isNotEmpty()) {
@@ -366,6 +475,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     // 4. Track Waypoints & Placed Object Markers
     if (isTrackScene && markerVertexBuffer != null && markerVertexCount > 0) {
       drawLineBuffer(markerVertexBuffer!!, markerVertexCount, 0.18f, 0.86f, 0.75f, 0.95f)
+    }
+    if (isTrackScene && propMarkerVertexBuffer != null && propMarkerVertexCount > 0) {
+      drawLineBuffer(propMarkerVertexBuffer!!, propMarkerVertexCount, 0.96f, 0.48f, 0.22f, 0.92f)
     }
   }
 
@@ -518,6 +630,42 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     wireVertexCount = totalFaces * 6
     markerVertexBuffer = null
     markerVertexCount = 0
+  }
+
+  private fun buildEndlessTrackGeometry(
+    track: EvoTrackData,
+    centerX: Float,
+    centerZ: Float,
+    radius: Int,
+    applyShadows: Boolean,
+    showProps: Boolean,
+    showWaypoints: Boolean,
+    surfaceMode: TerrainSurfaceMode,
+    subdivision: TerrainSubdivision,
+  ) {
+    val built =
+      EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = centerX,
+        centerZ = centerZ,
+        renderRadius = radius,
+        applyShadows = applyShadows,
+        includeProps = showProps,
+        includeWaypoints = showWaypoints,
+        surfaceMode = surfaceMode,
+        subdivision = subdivision,
+      ) ?: return
+
+    meshVertexBuffer = allocateFloatBuffer(built.triFloats)
+    meshVertexCount = built.triVertexCount
+    wireVertexBuffer = allocateFloatBuffer(built.wireFloats)
+    wireVertexCount = built.wireVertexCount
+    markerVertexBuffer =
+      if (built.markerVertexCount > 0) allocateFloatBuffer(built.markerFloats) else null
+    markerVertexCount = built.markerVertexCount
+    propMarkerVertexBuffer =
+      if (built.propMarkerVertexCount > 0) allocateFloatBuffer(built.propMarkerFloats) else null
+    propMarkerVertexCount = built.propMarkerVertexCount
   }
 
   private fun buildTrackGeometry(track: EvoTrackData) {
@@ -777,8 +925,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         float lighting = 0.34 + diff * 0.66 + rim;
         vec4 baseColor = uFlatColor;
         if (uUseTexture == 1) {
-          baseColor = texture2D(uTexture, vTexCoord);
-          if (baseColor.a < 0.08) discard;
+          vec4 texCol = texture2D(uTexture, vTexCoord);
+          if (texCol.a < 0.08) discard;
+          baseColor = (uUseVertexColor == 1) ? vec4(texCol.rgb * vColor, texCol.a) : texCol;
         } else if (uUseVertexColor == 1) {
           baseColor = vec4(vColor, 1.0);
         }

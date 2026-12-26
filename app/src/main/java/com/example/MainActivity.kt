@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +78,7 @@ import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PartsScreen
 import com.example.ui.screens.TextureScreen
+import com.example.ui.screens.TrackScreen
 import com.example.ui.screens.TruckPreviewScreen
 import com.example.ui.screens.ViewportScreen
 import com.example.ui.theme.Evo4x4Theme
@@ -143,6 +145,7 @@ private val Destinations =
   listOf(
     NavDestinationItem(EvoRoute.LIBRARY, R.string.nav_library, Icons.Default.FolderOpen),
     NavDestinationItem(EvoRoute.TRUCKS, R.string.nav_trucks, Icons.Default.DirectionsCar),
+    NavDestinationItem(EvoRoute.TRACKS, R.string.nav_tracks, Icons.Default.Terrain),
     NavDestinationItem(EvoRoute.VIEWPORT, R.string.nav_viewport, Icons.Default.ViewInAr),
     NavDestinationItem(EvoRoute.PARTS, R.string.nav_parts, Icons.Default.Extension),
     NavDestinationItem(EvoRoute.TEXTURES, R.string.nav_textures, Icons.Default.Image),
@@ -304,6 +307,25 @@ fun Evo4x4StudioApp(
                 onResetEquippedParts = { viewModel.resetTruckEquippedParts() },
                 onToggleWireframe = { viewModel.toggleWireframe() },
                 onOpenFullStage = { navigateToTab(EvoRoute.VIEWPORT) },
+                onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
+              )
+            }
+
+            composable(EvoRoute.TRACKS) {
+              TrackScreen(
+                uiState = uiState,
+                onImportFiles = { filesLauncher.launch(arrayOf("*/*")) },
+                onSelectTrack = { item -> viewModel.openAsset(item) },
+                onToggleWireframe = { viewModel.toggleTrackWireframe() },
+                onToggleGrid = { viewModel.toggleTrackGrid() },
+                onMoveTerrain = { dx, dz -> viewModel.moveTerrainCenter(dx, dz) },
+                onJumpTerrainToStart = { viewModel.jumpTerrainToStart() },
+                onChangeTerrainRadius = { radius -> viewModel.setTerrainRenderRadius(radius) },
+                onToggleTerrainShadows = { viewModel.toggleTerrainShadows() },
+                onToggleTrackProps = { viewModel.toggleTrackProps() },
+                onToggleTrackWaypoints = { viewModel.toggleTrackWaypoints() },
+                onChangeSurfaceMode = { mode -> viewModel.setTerrainSurfaceMode(mode) },
+                onChangeSubdivision = { sub -> viewModel.setTerrainSubdivision(sub) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
               )
             }

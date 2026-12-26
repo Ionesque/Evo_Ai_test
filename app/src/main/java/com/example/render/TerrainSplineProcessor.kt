@@ -1,0 +1,355 @@
+package com.example.render
+
+import com.example.model.TerrainSurfaceMode
+import com.example.model.TrackTerrainData
+import kotlin.math.roundToInt
+
+/**
+ * Port of 4x4 Evolution / Monster Truck Madness `CGround` terrain surface subdivision:
+ * - `splineRange` (Evo 1/2, `SIT version >= 3`): separable bicubic Catmull-Rom spline at `0.25, 0.50, 0.75`.
+ * - `flattenRange` / `flattenTile1` / `flattenTile2` (MTM 1/2 & EvoR, `SIT version < 3`):
+ *   full 4×4 sub-grid interior altitudes interpolated planarly from tile corners with alternating parity diagonals.
+ * - `splineAll`: dispatches based on `.SIT` file version when mode is `AUTO`.
+ */
+object TerrainSplineProcessor {
+
+  const val SUB_GRID = 4
+  private const val MIN_Y = 0
+  private const val MAX_Y = 65535
+  private const val RAW_UNITS_PER_FT = 32f
+
+  /** Resolves `AUTO` using the original `CGround::splineAll()` version check (`fileVersion < 3`). */
+  fun resolveEffectiveMode(mode: TerrainSurfaceMode, sitVersion: Int): TerrainSurfaceMode {
+    return if (mode == TerrainSurfaceMode.AUTO) {
+      if (sitVersion < 3) TerrainSurfaceMode.FLATTEN_MTM else TerrainSurfaceMode.SPLINE_EVO
+    } else {
+      mode
+    }
+  }
+
+  /**
+   * Computes a `(tilesX * 4 + 1) × (tilesZ * 4 + 1)` sub-grid altitude patch in feet for tiles
+   * `[minTileX .. minTileX + tilesX - 1] × [minTileZ .. minTileZ + tilesZ - 1]`, seamlessly wrapping
+   * across the 256×256 terrain seam.
+   */
+  data class SubGridPatch(
+    val minTileX: Int,
+    val minTileZ: Int,
+    val tilesX: Int,
+    val tilesZ: Int,
+    val strideX: Int,
+    val strideZ: Int,
+    /** Altitude values in feet, indexed `[vz * strideX + vx]` for `vx ∈ 0..tilesX*4`, `vz ∈ 0..tilesZ*4`. */
+    val heightsFt: FloatArray,
+    val effectiveMode: TerrainSurfaceMode,
+  ) {
+    fun heightAtSub(tileRelX: Int, tileRelZ: Int, subX: Int, subZ: Int): Float {
+      val vx = tileRelX * SUB_GRID + subX
+      val vz = tileRelZ * SUB_GRID + subZ
+      return heightsFt[vz * strideX + vx]
+    }
+  }
+
+  fun clampY(y: Int): Int = y.coerceIn(MIN_Y, MAX_Y)
+
+  /**
+   * Exact integer-scaled cubic Catmull-Rom spline basis matching `s25`, `s50`, `s75` scalars:
+   * - `t = 0.25`: `(-9*p0 + 111*p1 + 29*p2 - 3*p3) / 128`
+   * - `t = 0.50`: `(-p0 + 9*p1 + 9*p2 - p3) / 16`
+   * - `t = 0.75`: `(-3*p0 + 29*p1 + 111*p2 - 9*p3) / 128`
+   */
+  fun s25(p0: Int, p1: Int, p2: Int, p3: Int): Int =
+    clampY((-9 * p0 + 111 * p1 + 29 * p2 - 3 * p3 + 64) shr 7)
+
+  fun s50(p0: Int, p1: Int, p2: Int, p3: Int): Int =
+    clampY((-p0 + 9 * p1 + 9 * p2 - p3 + 8) shr 4)
+
+  fun s75(p0: Int, p1: Int, p2: Int, p3: Int): Int =
+    clampY((-3 * p0 + 29 * p1 + 111 * p2 - 9 * p3 + 64) shr 7)
+
+  fun buildSubGrid(
+    terrain: TrackTerrainData,
+    minTileX: Int,
+    minTileZ: Int,
+    tilesX: Int,
+    tilesZ: Int,
+    requestedMode: TerrainSurfaceMode,
+    sitVersion: Int,
+  ): SubGridPatch {
+    val effectiveMode = resolveEffectiveMode(requestedMode, sitVersion)
+    val strideX = tilesX * SUB_GRID + 1
+    val strideZ = tilesZ * SUB_GRID + 1
+    val yFixed = IntArray(strideX * strideZ)
+
+    fun cornerFixed(tx: Int, tz: Int): Int =
+      clampY((terrain.heightAt(tx, tz) * RAW_UNITS_PER_FT).roundToInt())
+
+    when (effectiveMode) {
+      TerrainSurfaceMode.SPLINE_EVO -> {
+        splineRange(
+          cornerFixed = ::cornerFixed,
+          minTileX = minTileX,
+          minTileZ = minTileZ,
+          tilesX = tilesX,
+          tilesZ = tilesZ,
+          strideX = strideX,
+          outY = yFixed,
+        )
+      }
+      TerrainSurfaceMode.FLATTEN_MTM -> {
+        flattenRange(
+          cornerFixed = ::cornerFixed,
+          minTileX = minTileX,
+          minTileZ = minTileZ,
+          tilesX = tilesX,
+          tilesZ = tilesZ,
+          strideX = strideX,
+          outY = yFixed,
+        )
+      }
+      TerrainSurfaceMode.RAW,
+      TerrainSurfaceMode.AUTO -> {
+        // Bilinear fill from corners so any sub-step matches flat raw unsmoothed corner heights
+        for (tz in 0 until tilesZ) {
+          for (tx in 0 until tilesX) {
+            val y0 = cornerFixed(minTileX + tx, minTileZ + tz)
+            val y1 = cornerFixed(minTileX + tx + 1, minTileZ + tz)
+            val y2 = cornerFixed(minTileX + tx + 1, minTileZ + tz + 1)
+            val y3 = cornerFixed(minTileX + tx, minTileZ + tz + 1)
+            val baseX = tx * SUB_GRID
+            val baseZ = tz * SUB_GRID
+            for (z1 in 0..SUB_GRID) {
+              val tzFrac = z1 / SUB_GRID.toFloat()
+              val left = y0 + (y3 - y0) * tzFrac
+              val right = y1 + (y2 - y1) * tzFrac
+              val rowOff = (baseZ + z1) * strideX + baseX
+              for (x1 in 0..SUB_GRID) {
+                val txFrac = x1 / SUB_GRID.toFloat()
+                yFixed[rowOff + x1] = clampY((left + (right - left) * txFrac).roundToInt())
+              }
+            }
+          }
+        }
+      }
+    }
+
+    val heightsFt = FloatArray(yFixed.size) { i -> yFixed[i] / RAW_UNITS_PER_FT }
+    return SubGridPatch(
+      minTileX = minTileX,
+      minTileZ = minTileZ,
+      tilesX = tilesX,
+      tilesZ = tilesZ,
+      strideX = strideX,
+      strideZ = strideZ,
+      heightsFt = heightsFt,
+      effectiveMode = effectiveMode,
+    )
+  }
+
+  /**
+   * Direct port of `CGround::splineRange(x1, z1, x2, z2)`:
+   * Pass 1 blends horizontal (`y[0][1..3]`) and vertical (`y[1..3][0]`) tile edges from `y[0][0]` corners.
+   * Pass 2 blends interior points (`y[1..3][1..3]`) horizontally from the vertical edge samples.
+   */
+  private fun splineRange(
+    cornerFixed: (Int, Int) -> Int,
+    minTileX: Int,
+    minTileZ: Int,
+    tilesX: Int,
+    tilesZ: Int,
+    strideX: Int,
+    outY: IntArray,
+  ) {
+    // We need 1 tile left and 2 tiles right for Pass 2 horizontal splines along vertical edges.
+    val padLeft = 1
+    val padRight = 2
+    val extTilesX = tilesX + padLeft + padRight
+    val extTilesZ = tilesZ + 1 // +1 bottom row for z = tilesZ boundary edge
+
+    // verticalEdges[(tz * extTilesX + tx) * 4 + z1] holds y[z1][0] for z1 = 0..3
+    val verticalEdges = IntArray(extTilesX * extTilesZ * 4)
+
+    // Pass 1a: Vertical edge samples for every extended column (needed by Pass 2)
+    for (ez in 0 until extTilesZ) {
+      val wz = minTileZ + ez
+      for (ex in 0 until extTilesX) {
+        val wx = minTileX - padLeft + ex
+        val p0 = cornerFixed(wx, wz - 1)
+        val p1 = cornerFixed(wx, wz)
+        val p2 = cornerFixed(wx, wz + 1)
+        val p3 = cornerFixed(wx, wz + 2)
+        val base = (ez * extTilesX + ex) * 4
+        verticalEdges[base] = p1
+        verticalEdges[base + 1] = s25(p0, p1, p2, p3)
+        verticalEdges[base + 2] = s50(p0, p1, p2, p3)
+        verticalEdges[base + 3] = s75(p0, p1, p2, p3)
+      }
+    }
+
+    // Pass 1b: Horizontal edge samples `y[0][0..3]` for all rows including bottom boundary row (z = tilesZ)
+    for (tz in 0..tilesZ) {
+      val vz = tz * SUB_GRID
+      val rowOff = vz * strideX
+      for (tx in 0 until tilesX) {
+        val wx = minTileX + tx
+        val wz = minTileZ + tz
+        val p0 = cornerFixed(wx - 1, wz)
+        val p1 = cornerFixed(wx, wz)
+        val p2 = cornerFixed(wx + 1, wz)
+        val p3 = cornerFixed(wx + 2, wz)
+        val baseX = tx * SUB_GRID
+        outY[rowOff + baseX] = p1
+        outY[rowOff + baseX + 1] = s25(p0, p1, p2, p3)
+        outY[rowOff + baseX + 2] = s50(p0, p1, p2, p3)
+        outY[rowOff + baseX + 3] = s75(p0, p1, p2, p3)
+      }
+      // Right boundary corner vertex (tx = tilesX, subX = 0)
+      outY[rowOff + tilesX * SUB_GRID] = cornerFixed(minTileX + tilesX, minTileZ + tz)
+    }
+
+    // Pass 2: Blend interior rows z1 = 1..3 horizontally from vertical edges `y[z1][0]`
+    for (tz in 0 until tilesZ) {
+      val baseZ = tz * SUB_GRID
+      for (tx in 0 until tilesX) {
+        val ex = tx + padLeft
+        val baseX = tx * SUB_GRID
+        for (z1 in 1 until SUB_GRID) {
+          val e0 = verticalEdges[(tz * extTilesX + (ex - 1)) * 4 + z1]
+          val e1 = verticalEdges[(tz * extTilesX + ex) * 4 + z1]
+          val e2 = verticalEdges[(tz * extTilesX + (ex + 1)) * 4 + z1]
+          val e3 = verticalEdges[(tz * extTilesX + (ex + 2)) * 4 + z1]
+          val rowOff = (baseZ + z1) * strideX + baseX
+          outY[rowOff] = e1
+          outY[rowOff + 1] = s25(e0, e1, e2, e3)
+          outY[rowOff + 2] = s50(e0, e1, e2, e3)
+          outY[rowOff + 3] = s75(e0, e1, e2, e3)
+        }
+      }
+      // Right boundary vertical edge samples (tx = tilesX, subX = 0)
+      val rightEx = tilesX + padLeft
+      val rightX = tilesX * SUB_GRID
+      for (z1 in 1 until SUB_GRID) {
+        outY[(baseZ + z1) * strideX + rightX] = verticalEdges[(tz * extTilesX + rightEx) * 4 + z1]
+      }
+    }
+  }
+
+  /**
+   * Direct port of `CGround::flattenRange` -> `flattenTile` -> `flattenTile1` / `flattenTile2`:
+   * Preserves full 4×4 vertex resolution while placing every interior vertex flat on the
+   * alternating-diagonal triangle planes defined by the four tile corners.
+   */
+  private fun flattenRange(
+    cornerFixed: (Int, Int) -> Int,
+    minTileX: Int,
+    minTileZ: Int,
+    tilesX: Int,
+    tilesZ: Int,
+    strideX: Int,
+    outY: IntArray,
+  ) {
+    for (tz in 0 until tilesZ) {
+      val wz = minTileZ + tz
+      for (tx in 0 until tilesX) {
+        val wx = minTileX + tx
+        val y0 = cornerFixed(wx, wz)
+        val y1 = cornerFixed(wx + 1, wz)
+        val y2 = cornerFixed(wx + 1, wz + 1)
+        val y3 = cornerFixed(wx, wz + 1)
+        val baseX = tx * SUB_GRID
+        val baseZ = tz * SUB_GRID
+        if ((wx and 1) == (wz and 1)) {
+          flattenTile1(y0, y1, y2, y3, baseX, baseZ, strideX, outY)
+        } else {
+          flattenTile2(y0, y1, y2, y3, baseX, baseZ, strideX, outY)
+        }
+      }
+    }
+    // Fill right boundary column (vx = tilesX * 4) and bottom boundary row (vz = tilesZ * 4)
+    val rightX = tilesX * SUB_GRID
+    for (tz in 0 until tilesZ) {
+      val wz = minTileZ + tz
+      val y0 = cornerFixed(minTileX + tilesX, wz)
+      val y3 = cornerFixed(minTileX + tilesX, wz + 1)
+      val dzu = (y3 - y0) / 4
+      val baseZ = tz * SUB_GRID
+      for (z1 in 0 until SUB_GRID) {
+        outY[(baseZ + z1) * strideX + rightX] = clampY(y0 + z1 * dzu)
+      }
+    }
+    val bottomRowOff = tilesZ * SUB_GRID * strideX
+    for (tx in 0 until tilesX) {
+      val wx = minTileX + tx
+      val y0 = cornerFixed(wx, minTileZ + tilesZ)
+      val y1 = cornerFixed(wx + 1, minTileZ + tilesZ)
+      val dxl = (y1 - y0) / 4
+      val baseX = tx * SUB_GRID
+      for (x1 in 0 until SUB_GRID) {
+        outY[bottomRowOff + baseX + x1] = clampY(y0 + x1 * dxl)
+      }
+    }
+    outY[bottomRowOff + rightX] = cornerFixed(minTileX + tilesX, minTileZ + tilesZ)
+  }
+
+  /** `CGround::flattenTile1` — shared diagonal along `(0,0) -> (4,4)` (LL and UR corners). */
+  private fun flattenTile1(
+    y0: Int,
+    y1: Int,
+    y2: Int,
+    y3: Int,
+    baseX: Int,
+    baseZ: Int,
+    strideX: Int,
+    outY: IntArray,
+  ) {
+    val dxu = (y2 - y3) / 4
+    val dzu = (y0 - y3) / 4
+    val dxl = (y0 - y1) / 4
+    val dzl = (y2 - y1) / 4
+    for (z1 in 0 until SUB_GRID) {
+      val rowOff = (baseZ + z1) * strideX + baseX
+      for (x1 in 0 until SUB_GRID) {
+        val y =
+          if (z1 > x1) {
+            // upper triangle
+            y3 + x1 * dxu + (4 - z1) * dzu
+          } else {
+            // lower triangle
+            y1 + (4 - x1) * dxl + z1 * dzl
+          }
+        outY[rowOff + x1] = clampY(y)
+      }
+    }
+  }
+
+  /** `CGround::flattenTile2` — shared diagonal along `(0,4) -> (4,0)` (UL and LR corners). */
+  private fun flattenTile2(
+    y0: Int,
+    y1: Int,
+    y2: Int,
+    y3: Int,
+    baseX: Int,
+    baseZ: Int,
+    strideX: Int,
+    outY: IntArray,
+  ) {
+    val dxu = (y3 - y2) / 4
+    val dzu = (y1 - y2) / 4
+    val dxl = (y1 - y0) / 4
+    val dzl = (y3 - y0) / 4
+    for (z1 in 0 until SUB_GRID) {
+      val rowOff = (baseZ + z1) * strideX + baseX
+      for (x1 in 0 until SUB_GRID) {
+        val y =
+          if (z1 > 4 - x1) {
+            // upper triangle
+            y2 + (4 - x1) * dxu + (4 - z1) * dzu
+          } else {
+            // lower triangle
+            y0 + x1 * dxl + z1 * dzl
+          }
+        outY[rowOff + x1] = clampY(y)
+      }
+    }
+  }
+}

@@ -54,6 +54,7 @@ data class ExtractionResult(
 data class TruckAssemblyResult(
   val spec: EvoTruckSpec,
   val model: EvoModel3D,
+  val unrestrictedModel: EvoModel3D = model,
   val texturesByName: Map<String, DecodedTexture>,
   val primaryTexture: DecodedTexture?,
   val detailLevel: TruckDetailLevel,
@@ -516,6 +517,85 @@ class EvoContentRepository(private val context: Context) {
   suspend fun loadTrackData(item: EvoAssetItem, catalog: List<EvoAssetItem>): Pair<EvoTrackData, DecodedTexture?> =
     withContext(Dispatchers.IO) {
       val text = readAssetText(item.source)
+
+      // Check if this is a .SIT track or a .LVL track that has a companion .SIT in the workspace
+      val sitItem =
+        if (item.extension.equals("sit", ignoreCase = true) ||
+          com.example.parser.EvoSitTrackParser.isSitFormat(item.name, text)
+        ) {
+          item
+        } else {
+          val stem = item.name.substringBeforeLast('.')
+          catalog.firstOrNull {
+            it.extension.equals("sit", ignoreCase = true) &&
+              it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+          }
+        }
+
+      if (sitItem != null) {
+        val sitText = if (sitItem.id == item.id) text else readAssetText(sitItem.source)
+        val sitInfo = com.example.parser.EvoSitTrackParser.parseSit(sitItem.name, sitText)
+
+        // Resolve companion .LVL from levels/ subfolder (or matching name)
+        val lvlRefName = sitInfo.levelFileName ?: "${sitInfo.trackStem}.lvl"
+        val lvlItem =
+          findTrackCompanion(lvlRefName, listOf("levels", "level"), sitItem, catalog)
+        val lvlRefs =
+          lvlItem?.let {
+            com.example.parser.EvoSitTrackParser.parseLvl(readAssetText(it.source))
+          }
+
+        val descRef = sitInfo.descriptionFileName ?: lvlRefs?.descriptionFileName
+        val descText =
+          descRef?.let { ref ->
+            findTrackCompanion(ref, listOf("world", "levels", "data"), sitItem, catalog)
+              ?.let { readAssetText(it.source) }
+          }
+
+        val rawRef = lvlRefs?.heightmapRawName ?: "${sitInfo.trackStem}.raw"
+        val clrRef = lvlRefs?.clrFileName ?: "${sitInfo.trackStem}.clr"
+        val texRef = lvlRefs?.texListName ?: "${sitInfo.trackStem}.tex"
+        val sdwRef = "${sitInfo.trackStem}.sdw"
+
+        val rawBytes =
+          findTrackCompanion(rawRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+        val clrBytes =
+          findTrackCompanion(clrRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+        val sdwBytes =
+          findTrackCompanion(sdwRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+        val texTable =
+          findTrackCompanion(texRef, listOf("data"), sitItem, catalog)?.let {
+            com.example.parser.EvoSitTrackParser.parseTexTable(readAssetText(it.source))
+          }
+
+        val baseTrack =
+          com.example.parser.EvoSitTrackParser.buildEvoTrackData(
+            sitFileName = sitItem.name,
+            sitInfo = sitInfo,
+            lvlRefs = lvlRefs,
+            descriptionText = descText,
+            rawBytes = rawBytes,
+            clrBytes = clrBytes,
+            sdwBytes = sdwBytes,
+            texTable = texTable,
+          )
+
+        val atlasRes = buildTrackTileAtlas(baseTrack, sitItem, catalog)
+        val finalTrack =
+          if (atlasRes != null) {
+            baseTrack.copy(
+              atlasColumns = atlasRes.cols,
+              atlasRows = atlasRes.rows,
+              atlasTileToSlot = atlasRes.tileToSlot,
+              loadedTileTextureCount = atlasRes.loadedCount,
+            )
+          } else {
+            baseTrack
+          }
+        return@withContext finalTrack to atlasRes?.atlasTexture
+      }
+
+      // Fallback for standalone legacy key=value .LVL files (e.g. bundled canyon_run.lvl demo)
       val initialTrack = TrackAndTruckParser.parseTrack(item.name, text, null)
       val hmBytes =
         initialTrack.heightmapName?.let { hmRef ->
@@ -533,6 +613,128 @@ class EvoContentRepository(private val context: Context) {
         }
       finalTrack to groundTex
     }
+
+  private data class TrackAtlasResult(
+    val atlasTexture: DecodedTexture,
+    val cols: Int,
+    val rows: Int,
+    val tileToSlot: Map<Int, Int>,
+    val loadedCount: Int,
+  )
+
+  private suspend fun buildTrackTileAtlas(
+    track: EvoTrackData,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): TrackAtlasResult? {
+    val terrain = track.terrainData ?: return null
+    if (terrain.texEntries.isEmpty()) return null
+
+    // Find available tile texture assets from ART/ (preferring exact subfolder matches)
+    val resolvedEntries = mutableListOf<Pair<Int, EvoAssetItem>>()
+    for (entry in terrain.texEntries) {
+      val asset = findTrackCompanion(entry.fileName, listOf("art"), originItem, catalog) ?: continue
+      resolvedEntries += entry.index to asset
+      if (resolvedEntries.size >= 1024) break
+    }
+    if (resolvedEntries.isEmpty()) return null
+
+    val tilePx = if (resolvedEntries.size > 256) 32 else 64
+    val cols = kotlin.math.ceil(kotlin.math.sqrt(resolvedEntries.size.toDouble())).toInt().coerceAtLeast(1)
+    val rows = kotlin.math.ceil(resolvedEntries.size.toDouble() / cols).toInt().coerceAtLeast(1)
+    val atlasW = cols * tilePx
+    val atlasH = rows * tilePx
+    val atlasPixels = IntArray(atlasW * atlasH) { 0xFF8A7A68.toInt() }
+
+    val decodedCache = HashMap<String, DecodedTexture?>()
+    val tileToSlot = LinkedHashMap<Int, Int>(resolvedEntries.size)
+    var slot = 0
+
+    val trackPaletteItem =
+      track.paletteFileName?.let { palName ->
+        findTrackCompanion(palName, listOf("art", "data", "levels"), originItem, catalog)
+      }
+
+    for ((texIndex, asset) in resolvedEntries) {
+      val tex =
+        decodedCache.getOrPut(asset.id) {
+          val direct = decodeTextureAuto(asset, catalog, applyOpa = false)
+          if (direct != null && !direct.hasPalette && trackPaletteItem != null) {
+            decodeTextureAuto(asset, catalog, overridePaletteItem = trackPaletteItem, applyOpa = false) ?: direct
+          } else {
+            direct
+          }
+        } ?: continue
+
+      val col = slot % cols
+      val row = slot / cols
+      val dstBaseX = col * tilePx
+      val dstBaseY = row * tilePx
+      val srcW = tex.width.coerceAtLeast(1)
+      val srcH = tex.height.coerceAtLeast(1)
+      for (dy in 0 until tilePx) {
+        val sy = (dy * srcH) / tilePx
+        val srcRowOff = sy * srcW
+        val dstRowOff = (dstBaseY + dy) * atlasW + dstBaseX
+        for (dx in 0 until tilePx) {
+          val sx = (dx * srcW) / tilePx
+          atlasPixels[dstRowOff + dx] = tex.argbPixels[srcRowOff + sx] or (0xFF shl 24)
+        }
+      }
+      tileToSlot[texIndex] = slot
+      slot++
+    }
+
+    if (slot == 0) return null
+    val atlasTex =
+      DecodedTexture(
+        name = "${track.trackStem}_atlas (${slot} tiles)",
+        formatLabel = "Per-Tile Terrain Atlas (${cols}×${rows} @ ${tilePx}px)",
+        width = atlasW,
+        height = atlasH,
+        argbPixels = atlasPixels,
+        hasPalette = false,
+        paletteName = null,
+        paletteColors = null,
+        hasAlphaChannel = false,
+      )
+    return TrackAtlasResult(
+      atlasTexture = atlasTex,
+      cols = cols,
+      rows = rows,
+      tileToSlot = tileToSlot,
+      loadedCount = tileToSlot.keys.count { it < terrain.baseTextureCount },
+    )
+  }
+
+  private fun findTrackCompanion(
+    refName: String,
+    preferredDirs: List<String>,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): EvoAssetItem? {
+    val cleanName = refName.replace('\\', '/').trim().substringAfterLast('/')
+    if (cleanName.isEmpty()) return null
+    val originPod = podContainerPrefix(originItem)
+
+    // 1. Prefer same POD/folder inside one of preferredDirs (e.g. DATA/ZONA.RAW, ART/RKCR1001.RAW)
+    for (dir in preferredDirs) {
+      val suffix = "/$dir/$cleanName"
+      if (originPod != null) {
+        catalog.firstOrNull {
+          podContainerPrefix(it) == originPod &&
+            it.relativePath.replace('\\', '/').endsWith(suffix, ignoreCase = true)
+        }?.let { return it }
+      }
+      catalog.firstOrNull {
+        it.relativePath.replace('\\', '/').endsWith(suffix, ignoreCase = true) ||
+          it.relativePath.replace('\\', '/').equals("$dir/$cleanName", ignoreCase = true)
+      }?.let { return it }
+    }
+
+    // 2. Fall back to generic matching (same POD first, then basename)
+    return findMatchingAsset(cleanName, originItem, catalog)
+  }
 
   suspend fun loadTruckSpec(item: EvoAssetItem): EvoTruckSpec =
     withContext(Dispatchers.IO) {
@@ -802,9 +1004,43 @@ class EvoContentRepository(private val context: Context) {
           )
         }
 
+      val unrestrictedModel =
+        if (rawBodySubMeshes.size == allBodySubMeshes.size && partsResolution.activeTireModelOverride == null) {
+          assembledModel
+        } else {
+          val fullSusp =
+            TruckSuspensionBuilder.buildSuspensionAndAxles(
+              spec = spec,
+              bodySubMeshes = allBodySubMeshes,
+              externalFrontAxleModel = externalFrontAxleModel,
+              externalRearAxleModel = externalRearAxleModel,
+              externalSharedAxleModel = externalSharedAxleModel,
+              mounts = mounts,
+              frontSuspType = activeFrontSusp,
+              rearSuspType = activeRearSusp,
+              frontSpringType = activeFrontSpring,
+              rearSpringType = activeRearSpring,
+              hasShockTextureLoaded = shockTextureLoaded,
+            )
+          val fullSubMeshes =
+            fullSusp.bodySubMeshesWithoutMovedAxles +
+              wheelSubMeshes +
+              fullSusp.generatedSubMeshes +
+              driverOutput.subMeshes
+          computeBoundsModel(
+            name = spec.name,
+            formatLabel = "Full Truck Model (All ${fullSubMeshes.size} parts • Unrestricted)",
+            subMeshes = fullSubMeshes,
+            textureRefs = textureRefs,
+            summary =
+              "${spec.make} ${spec.model} • All ${allBodySubMeshes.size} body submesh(es) shown without parts.txt restrictions",
+          )
+        }
+
       TruckAssemblyResult(
         spec = effectiveSpec,
         model = assembledModel,
+        unrestrictedModel = unrestrictedModel,
         texturesByName = texturesByName,
         primaryTexture = texturesByName.values.firstOrNull(),
         detailLevel = detailLevel,

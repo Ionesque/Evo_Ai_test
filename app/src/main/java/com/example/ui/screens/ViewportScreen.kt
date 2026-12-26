@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Polyline
-import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Checkbox
@@ -71,13 +70,12 @@ fun ViewportScreen(
   onOpenSource: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val sceneItems =
-    uiState.catalog.filter {
-      it.type == EvoAssetType.MODEL_3D || it.type == EvoAssetType.TRACK_DEF
+  val modelItems =
+    remember(uiState.catalog) {
+      uiState.catalog.filter { it.type == EvoAssetType.MODEL_3D }
     }
 
   val activeModel = uiState.activeModel
-  val activeTrack = uiState.activeTrack
   val hiddenParts = uiState.hiddenModelPartIndices
   var showPartsPanel by remember(activeModel?.name) { mutableStateOf(false) }
 
@@ -90,10 +88,10 @@ fun ViewportScreen(
     }
 
   Box(modifier = modifier.fillMaxSize()) {
-    // OpenGL ES 2.0 3D Viewport
+    // OpenGL ES 2.0 3D Model Viewport (tracks live in the dedicated Tracks tab)
     Evo3DViewport(
       model = activeModel,
-      track = activeTrack,
+      track = null,
       texture = uiState.stageTexture,
       subMeshTextures = uiState.stageSubMeshTextures,
       hiddenPartIndices = hiddenParts,
@@ -103,7 +101,7 @@ fun ViewportScreen(
       modifier = Modifier.fillMaxSize().testTag("gl_3d_viewport"),
     )
 
-    // Top Floating Controls & Scene Switcher
+    // Top Floating Controls & Model Switcher
     Column(
       modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -126,19 +124,19 @@ fun ViewportScreen(
               modifier = Modifier.weight(1f),
             ) {
               Icon(
-                imageVector = if (activeTrack != null) Icons.Default.Terrain else Icons.Default.ViewInAr,
+                imageVector = Icons.Default.ViewInAr,
                 contentDescription = null,
-                tint = if (activeTrack != null) SageTeal else TrailAmber,
+                tint = TrailAmber,
               )
               Column {
                 Text(
-                  text = activeTrack?.name ?: activeModel?.name ?: "No 3D Asset Selected",
+                  text = activeModel?.name ?: "No 3D Model Selected",
                   style = MaterialTheme.typography.titleMedium,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = activeTrack?.formatLabel ?: activeModel?.formatLabel ?: "Pick an .SMF model or .LVL track",
+                  text = activeModel?.formatLabel ?: "Pick an .SMF or .BIN model to inspect",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -151,11 +149,10 @@ fun ViewportScreen(
             )
           }
 
-          if (sceneItems.isNotEmpty()) {
+          if (modelItems.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              items(sceneItems, key = { it.id }) { item ->
-                val isSelected =
-                  item.id == uiState.activeModelItem?.id || item.id == uiState.activeTrackItem?.id
+              items(modelItems, key = { it.id }) { item ->
+                val isSelected = item.id == uiState.activeModelItem?.id
                 FilterChip(
                   selected = isSelected,
                   onClick = { onSelectAsset(item) },
@@ -225,7 +222,7 @@ fun ViewportScreen(
                 )
               }
             }
-            if (uiState.activeTextItem != null) {
+            if (uiState.activeTextItem != null && uiState.activeModelItem != null) {
               item {
                 FilterChip(
                   selected = false,
@@ -355,16 +352,6 @@ fun ViewportScreen(
             TelemetryStat("PARTS", "$visiblePartsCount/$totalPartsCount", TelemetryBlue)
             TelemetryStat("EXTENT", String.format("%.1f×%.1f×%.1f", dx, dy, dz), MaterialTheme.colorScheme.onSurface)
           }
-        } else if (activeTrack != null) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            TelemetryStat("GRID", "${activeTrack.terrainGridSize}²", SageTeal)
-            TelemetryStat("HEIGHTMAP", if (activeTrack.hasRealHeightmap) "RAW" else "CONTOUR", TrailAmber)
-            TelemetryStat("PROPS", "${activeTrack.placedObjects.size}", TelemetryBlue)
-            TelemetryStat("WAYPOINTS", "${activeTrack.waypoints.size}", MaterialTheme.colorScheme.onSurface)
-          }
         } else {
           Row(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -374,7 +361,7 @@ fun ViewportScreen(
             Icon(Icons.Default.Texture, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(
-              text = "Open an .SMF model or .LVL track from Archive to inspect in 3D.",
+              text = "Open an .SMF or .BIN model from Archive to inspect in 3D.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -392,4 +379,3 @@ private fun TelemetryStat(label: String, value: String, color: androidx.compose.
     Text(value, style = MaterialTheme.typography.titleMedium, color = color)
   }
 }
-

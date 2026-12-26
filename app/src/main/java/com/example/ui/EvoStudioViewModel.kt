@@ -20,9 +20,12 @@ import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
 import com.example.model.SpringType
 import com.example.model.SuspensionType
+import com.example.model.TerrainSubdivision
+import com.example.model.TerrainSurfaceMode
 import com.example.model.TruckDetailLevel
 import com.example.data.TruckAssemblyResult
 import com.example.data.TruckPartsResolver
+import com.example.render.EndlessTerrainBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,17 +58,30 @@ data class EvoStudioUiState(
   val statusBanner: String? = null,
   val errorMessage: String? = null,
 
-  // 3D Stage State
+  // 3D Model Viewer Stage State
   val activeModelItem: EvoAssetItem? = null,
   val activeModel: EvoModel3D? = null,
-  val activeTrackItem: EvoAssetItem? = null,
-  val activeTrack: EvoTrackData? = null,
   val stageTexture: DecodedTexture? = null,
   val stageSubMeshTextures: Map<String, DecodedTexture> = emptyMap(),
   val hiddenModelPartIndices: Set<Int> = emptySet(),
   val wireframeEnabled: Boolean = false,
   val autoRotateEnabled: Boolean = true,
   val showGridEnabled: Boolean = true,
+
+  // Dedicated Tracks State (.SIT / .LVL)
+  val activeTrackItem: EvoAssetItem? = null,
+  val activeTrack: EvoTrackData? = null,
+  val activeTrackTexture: DecodedTexture? = null,
+  val trackWireframeEnabled: Boolean = false,
+  val trackShowGridEnabled: Boolean = false,
+  val terrainCenterX: Float = 128f,
+  val terrainCenterZ: Float = 128f,
+  val terrainRenderRadius: Int = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS,
+  val showTerrainShadows: Boolean = true,
+  val showTrackProps: Boolean = true,
+  val showTrackWaypoints: Boolean = true,
+  val terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+  val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
 
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
@@ -260,8 +276,6 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
               activeModelItem = item,
               activeModel = model,
-              activeTrack = null,
-              activeTrackItem = null,
               stageTexture = texMap.values.firstOrNull(),
               stageSubMeshTextures = texMap,
               hiddenModelPartIndices = emptySet(),
@@ -275,26 +289,57 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         EvoAssetType.TRACK_DEF -> {
           val (track, tex) = repository.loadTrackData(item, _uiState.value.catalog)
           val text = repository.readAssetText(item.source)
+          val terrain = track.terrainData
+          val initX =
+            if (terrain != null) {
+              track.startWorldPos?.let { terrain.wrapCoord((it.x / terrain.tileSizeFt).toInt()).toFloat() }
+                ?: (terrain.gridSize * 0.5f)
+            } else {
+              0f
+            }
+          val initZ =
+            if (terrain != null) {
+              track.startWorldPos?.let { terrain.wrapCoord((it.z / terrain.tileSizeFt).toInt()).toFloat() }
+                ?: (terrain.gridSize * 0.5f)
+            } else {
+              0f
+            }
           _uiState.update {
             it.copy(
               activeTrackItem = item,
               activeTrack = track,
-              activeModel = null,
-              activeModelItem = null,
-              stageTexture = tex,
-              stageSubMeshTextures = emptyMap(),
-              hiddenModelPartIndices = emptySet(),
+              activeTrackTexture = tex,
+              terrainCenterX = initX,
+              terrainCenterZ = initZ,
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
             )
           }
-          onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
+          onNavigateRoute?.invoke(EvoRoute.TRACKS)
         }
         EvoAssetType.TEXTURE_RAW,
         EvoAssetType.TEXTURE_OPA,
         EvoAssetType.TEXTURE_IMAGE,
         EvoAssetType.PALETTE_ACT -> {
+          if (isTrackTerrainRawAsset(item, _uiState.value.catalog)) {
+            val stem = item.name.substringBeforeLast('.')
+            val matchingTrack =
+              _uiState.value.catalog.firstOrNull {
+                it.type == EvoAssetType.TRACK_DEF &&
+                  it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+              }
+            if (matchingTrack != null) {
+              openAsset(matchingTrack, onNavigateRoute)
+            } else {
+              _uiState.update {
+                it.copy(
+                  statusBanner = "${item.name} is track terrain heightmap data — open its .SIT/.LVL in Tracks",
+                )
+              }
+            }
+            return@launch
+          }
           val applyOpa = _uiState.value.applyOpaInWorkbench
           val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog, applyOpa = applyOpa)
           _uiState.update {
@@ -563,6 +608,77 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update { it.copy(showGridEnabled = !it.showGridEnabled) }
   }
 
+  fun toggleTrackWireframe() {
+    _uiState.update { it.copy(trackWireframeEnabled = !it.trackWireframeEnabled) }
+  }
+
+  fun toggleTrackGrid() {
+    _uiState.update { it.copy(trackShowGridEnabled = !it.trackShowGridEnabled) }
+  }
+
+  fun moveTerrainCenter(dx: Float, dz: Float) {
+    _uiState.update { st ->
+      val grid = st.activeTrack?.terrainData?.gridSize?.toFloat() ?: return@update st
+      fun wrap(v: Float): Float {
+        val m = v % grid
+        return if (m < 0f) m + grid else m
+      }
+      st.copy(
+        terrainCenterX = wrap(st.terrainCenterX + dx),
+        terrainCenterZ = wrap(st.terrainCenterZ + dz),
+      )
+    }
+  }
+
+  fun jumpTerrainToStart() {
+    _uiState.update { st ->
+      val track = st.activeTrack ?: return@update st
+      val terrain = track.terrainData ?: return@update st
+      val startX =
+        track.startWorldPos?.let { terrain.wrapCoord((it.x / terrain.tileSizeFt).toInt()).toFloat() }
+          ?: (terrain.gridSize * 0.5f)
+      val startZ =
+        track.startWorldPos?.let { terrain.wrapCoord((it.z / terrain.tileSizeFt).toInt()).toFloat() }
+          ?: (terrain.gridSize * 0.5f)
+      st.copy(terrainCenterX = startX, terrainCenterZ = startZ)
+    }
+  }
+
+  fun setTerrainRenderRadius(radius: Int) {
+    _uiState.update { it.copy(terrainRenderRadius = radius.coerceIn(10, 64)) }
+  }
+
+  fun toggleTerrainShadows() {
+    _uiState.update { it.copy(showTerrainShadows = !it.showTerrainShadows) }
+  }
+
+  fun toggleTrackProps() {
+    _uiState.update { it.copy(showTrackProps = !it.showTrackProps) }
+  }
+
+  fun toggleTrackWaypoints() {
+    _uiState.update { it.copy(showTrackWaypoints = !it.showTrackWaypoints) }
+  }
+
+  fun setTerrainSurfaceMode(mode: TerrainSurfaceMode) {
+    _uiState.update { it.copy(terrainSurfaceMode = mode) }
+  }
+
+  fun setTerrainSubdivision(subdivision: TerrainSubdivision) {
+    _uiState.update { st ->
+      val cappedRadius =
+        if (subdivision == TerrainSubdivision.FULL && st.terrainRenderRadius > EndlessTerrainBuilder.MAX_FULL_4X4_RADIUS) {
+          EndlessTerrainBuilder.MAX_FULL_4X4_RADIUS - 2
+        } else {
+          st.terrainRenderRadius
+        }
+      st.copy(
+        terrainSubdivision = subdivision,
+        terrainRenderRadius = cappedRadius,
+      )
+    }
+  }
+
   fun applyTextureToStage(texture: DecodedTexture?) {
     _uiState.update {
       it.copy(
@@ -723,9 +839,10 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     val text = repository.readAssetText(item.source)
     _uiState.update { cur ->
       val sameTruck = cur.activeTruckItem?.id == item.id
+      val stageModel = assembly.unrestrictedModel
       val preservedHidden =
         if (sameTruck) {
-          cur.hiddenModelPartIndices.filter { it in assembly.model.subMeshes.indices }.toSet()
+          cur.hiddenModelPartIndices.filter { it in stageModel.subMeshes.indices }.toSet()
         } else {
           emptySet()
         }
@@ -733,9 +850,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         activeTruckItem = item,
         truckAssembly = assembly,
         activeModelItem = item,
-        activeModel = assembly.model,
-        activeTrack = null,
-        activeTrackItem = null,
+        activeModel = stageModel,
         stageTexture = assembly.primaryTexture,
         stageSubMeshTextures = assembly.texturesByName,
         hiddenModelPartIndices = preservedHidden,
@@ -825,12 +940,40 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         it.copy(
           activeModelItem = modelItem,
           activeModel = model,
-          activeTrack = null,
-          activeTrackItem = null,
           stageTexture = texMap.values.firstOrNull(),
           stageSubMeshTextures = texMap,
           activeTextItem = modelItem,
           activeTextContent = text,
+        )
+      }
+    }
+    val initialTrackItem =
+      items.firstOrNull { it.type == EvoAssetType.TRACK_DEF && it.extension.equals("sit", ignoreCase = true) }
+        ?: items.firstOrNull { it.type == EvoAssetType.TRACK_DEF }
+    if (initialTrackItem != null) {
+      val (track, tex) = repository.loadTrackData(initialTrackItem, items)
+      val terrain = track.terrainData
+      val initX =
+        if (terrain != null) {
+          track.startWorldPos?.let { terrain.wrapCoord((it.x / terrain.tileSizeFt).toInt()).toFloat() }
+            ?: (terrain.gridSize * 0.5f)
+        } else {
+          0f
+        }
+      val initZ =
+        if (terrain != null) {
+          track.startWorldPos?.let { terrain.wrapCoord((it.z / terrain.tileSizeFt).toInt()).toFloat() }
+            ?: (terrain.gridSize * 0.5f)
+        } else {
+          0f
+        }
+      _uiState.update {
+        it.copy(
+          activeTrackItem = initialTrackItem,
+          activeTrack = track,
+          activeTrackTexture = tex,
+          terrainCenterX = initX,
+          terrainCenterZ = initZ,
         )
       }
     }
@@ -855,7 +998,10 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         )
       }
     }
-    items.firstOrNull { it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE }?.let { texItem ->
+    items.firstOrNull {
+      (it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE) &&
+        !isTrackTerrainRawAsset(it, items)
+    }?.let { texItem ->
       val decoded = repository.decodeTextureAuto(texItem, items)
       _uiState.update {
         it.copy(
@@ -985,9 +1131,26 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 object EvoRoute {
   const val LIBRARY = "library"
   const val TRUCKS = "trucks"
+  const val TRACKS = "tracks"
   const val VIEWPORT = "viewport"
   const val PARTS = "parts"
   const val TEXTURES = "textures"
   const val AUDIO = "audio"
   const val INSPECTOR = "inspector"
+}
+
+/**
+ * Identifies track heightmap `.RAW` files (e.g. `DATA/ZONA.RAW` or `canyon_height.raw`)
+ * so terrain altitude data is excluded from the Texture Viewer.
+ */
+fun isTrackTerrainRawAsset(item: EvoAssetItem, catalog: List<EvoAssetItem>): Boolean {
+  if (item.type != EvoAssetType.TEXTURE_RAW) return false
+  val normalized = item.relativePath.replace('\\', '/').lowercase()
+  if (normalized.contains("/data/") || normalized.startsWith("data/")) return true
+  val stem = item.name.substringBeforeLast('.').lowercase()
+  if (stem.endsWith("_height") || stem.endsWith("heightmap")) return true
+  return catalog.any {
+    it.type == EvoAssetType.TRACK_DEF &&
+      it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+  }
 }
