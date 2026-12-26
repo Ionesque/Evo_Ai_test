@@ -6,6 +6,7 @@ import com.example.data.EvoContentRepository
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
 import com.example.model.MountedPodInfo
+import com.example.model.TruckDetailLevel
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -252,5 +253,111 @@ class ExampleRobolectricTest {
     assertEquals(5, assembly.model.totalFaces)
     assertTrue(assembly.texturesByName.containsKey("xbody.raw"))
     assertTrue(assembly.texturesByName.containsKey("xtire.raw"))
+  }
+
+  @Test
+  fun `resolve truck body and left-right tire LOD suffixes for High Med and Low detail`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    fun makeSmf(tagVx: Float, twoFaces: Boolean = false): ByteArray {
+      val vStr =
+        if (twoFaces) {
+          """
+          ${tagVx},0.0,0.0,0.0,1.0,0.0,0.0,0.0
+          1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+          0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0
+          1.0,1.0,0.0,0.0,1.0,0.0,1.0,1.0
+          0,1,2
+          1,3,2
+          """.trimIndent()
+        } else {
+          """
+          ${tagVx},0.0,0.0,0.0,1.0,0.0,0.0,0.0
+          1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+          0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0
+          0,1,2
+          """.trimIndent()
+        }
+      val faceCount = if (twoFaces) 2 else 1
+      val vertCount = if (twoFaces) 4 else 3
+      return """
+        C3DModel
+        $vertCount
+        $faceCount
+        OPAQUE
+        1
+        1
+        $vertCount,1,$faceCount,0
+        1.0,1.0,32.0,0,0,xterra.raw
+        $vStr
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+    }
+
+    val trkBytes =
+      """
+      version
+      6
+      truckName
+      Xterra LOD Test
+      truckModelBaseName
+      xterra
+      tireModelBaseName
+      xtire
+      faxle.rtire.static_bpos
+      +2.5,-0.7,+4.5
+      faxle.ltire.static_bpos
+      -2.5,-0.7,+4.5
+      raxle.rtire.static_bpos
+      +2.5,-0.7,-4.0
+      raxle.ltire.static_bpos
+      -2.5,-0.7,-4.0
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("trucks/xtrkb1.trk", trkBytes)
+      put("models/xterra.smf", makeSmf(1.1f, twoFaces = true))
+      put("models/xterra0.smf", makeSmf(0.5f, twoFaces = false))
+      put("models/xtire16L.smf", makeSmf(-0.33f, twoFaces = true))
+      put("models/xtire16R.smf", makeSmf(0.33f, twoFaces = true))
+      put("models/xtire12L.smf", makeSmf(-0.22f, twoFaces = false))
+      put("models/xtire12R.smf", makeSmf(0.22f, twoFaces = false))
+      put("models/xtire08L.smf", makeSmf(-0.11f, twoFaces = false))
+      put("models/xtire08R.smf", makeSmf(0.11f, twoFaces = false))
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "lod_pack.zip", "lodpack", items, pods)
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    // High: xterra.smf + xtire16L.smf + xtire16R.smf
+    val high = repo.loadTruckAssembly(trkItem, items, detailLevel = TruckDetailLevel.HIGH)
+    assertEquals("xterra.smf", high.resolvedBodyName)
+    assertEquals("xtire16L.smf", high.resolvedLeftTireName)
+    assertEquals("xtire16R.smf", high.resolvedRightTireName)
+    assertEquals(10, high.model.totalFaces) // 2 body + 4 * 2 tires
+    val flMesh = high.model.subMeshes.first { it.name.contains("Front Left") }
+    assertEquals(-2.5f + -0.33f, flMesh.vertices[0].x, 0.001f) // Side-specific L tire is NOT X-mirrored
+
+    // Med: xterra0.smf + xtire12L.smf + xtire12R.smf
+    val med = repo.loadTruckAssembly(trkItem, items, detailLevel = TruckDetailLevel.MEDIUM)
+    assertEquals("xterra0.smf", med.resolvedBodyName)
+    assertEquals("xtire12L.smf", med.resolvedLeftTireName)
+    assertEquals("xtire12R.smf", med.resolvedRightTireName)
+    assertEquals(5, med.model.totalFaces) // 1 body0 + 4 * 1 med tires
+
+    // Low: xterra0.smf + xtire08L.smf + xtire08R.smf
+    val low = repo.loadTruckAssembly(trkItem, items, detailLevel = TruckDetailLevel.LOW)
+    assertEquals("xterra0.smf", low.resolvedBodyName)
+    assertEquals("xtire08L.smf", low.resolvedLeftTireName)
+    assertEquals("xtire08R.smf", low.resolvedRightTireName)
+    assertEquals(5, low.model.totalFaces) // 1 body0 + 4 * 1 low tires
   }
 }

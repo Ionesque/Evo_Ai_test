@@ -165,6 +165,16 @@ data class EvoTruckSpec(
   val specs: List<Pair<String, String>>,
 )
 
+enum class TruckDetailLevel(
+  val label: String,
+  val tireSuffixCode: String,
+  val usesLowDetailBody: Boolean,
+) {
+  HIGH("High", "16", false),
+  MEDIUM("Med", "12", true),
+  LOW("Low", "08", true),
+}
+
 enum class RawPixelFormat(val label: String) {
   INDEXED_8("8-bit Indexed (.RAW + .ACT)"),
   GRAYSCALE_8("8-bit Grayscale / Heightmap"),

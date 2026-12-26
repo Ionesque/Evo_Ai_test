@@ -17,6 +17,7 @@ import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.TruckDetailLevel
 import com.example.data.TruckAssemblyResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +65,7 @@ data class EvoStudioUiState(
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
   val truckAssembly: TruckAssemblyResult? = null,
+  val truckDetailLevel: TruckDetailLevel = TruckDetailLevel.HIGH,
   val selectedPaintIndex: Int = 0,
   val applyTruckPaintTint: Boolean = true,
   val opaAsPaintMask: Boolean = true,
@@ -533,6 +535,16 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  fun setTruckDetailLevel(detailLevel: TruckDetailLevel) {
+    val item = _uiState.value.activeTruckItem
+    _uiState.update { it.copy(truckDetailLevel = detailLevel) }
+    if (item != null) {
+      viewModelScope.launch {
+        previewTruckInternal(item, onNavigateRoute = null)
+      }
+    }
+  }
+
   fun setTruckPaintOptions(
     paintIndex: Int = _uiState.value.selectedPaintIndex,
     applyTint: Boolean = _uiState.value.applyTruckPaintTint,
@@ -560,6 +572,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         paintIndex = st.selectedPaintIndex,
         applyPaintTint = st.applyTruckPaintTint,
         opaAsPaintMask = st.opaAsPaintMask,
+        detailLevel = st.truckDetailLevel,
       )
     val text = repository.readAssetText(item.source)
     _uiState.update {
@@ -676,6 +689,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           paintIndex = st.selectedPaintIndex,
           applyPaintTint = st.applyTruckPaintTint,
           opaAsPaintMask = st.opaAsPaintMask,
+          detailLevel = st.truckDetailLevel,
         )
       _uiState.update {
         it.copy(

@@ -19,6 +19,7 @@ import com.example.model.EvoVertex
 import com.example.model.EvoFace
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.TruckDetailLevel
 import com.example.model.Vec3
 import com.example.parser.BinModelParser
 import com.example.parser.SmfModelParser
@@ -52,11 +53,24 @@ data class TruckAssemblyResult(
   val model: EvoModel3D,
   val texturesByName: Map<String, DecodedTexture>,
   val primaryTexture: DecodedTexture?,
+  val detailLevel: TruckDetailLevel,
   val bodyAssetFound: Boolean,
-  val tireAssetFound: Boolean,
+  val leftTireAssetFound: Boolean,
+  val rightTireAssetFound: Boolean,
   val resolvedBodyName: String?,
-  val resolvedTireName: String?,
-)
+  val resolvedLeftTireName: String?,
+  val resolvedRightTireName: String?,
+) {
+  val tireAssetFound: Boolean
+    get() = leftTireAssetFound || rightTireAssetFound
+
+  val resolvedTireName: String?
+    get() =
+      listOfNotNull(resolvedLeftTireName, resolvedRightTireName)
+        .distinct()
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(" / ")
+}
 
 class EvoContentRepository(private val context: Context) {
 
@@ -520,6 +534,7 @@ class EvoContentRepository(private val context: Context) {
     paintIndex: Int = 0,
     applyPaintTint: Boolean = true,
     opaAsPaintMask: Boolean = true,
+    detailLevel: TruckDetailLevel = TruckDetailLevel.HIGH,
   ): TruckAssemblyResult =
     withContext(Dispatchers.IO) {
       val spec = TrackAndTruckParser.parseTruckSpec(truckItem.name, readAssetText(truckItem.source))
@@ -530,8 +545,9 @@ class EvoContentRepository(private val context: Context) {
           null
         }
 
-      val bodyItem = spec.modelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
-      val tireItem = spec.tireModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
+      val bodyItem = spec.modelRef?.let { findTruckBodyAsset(it, detailLevel, truckItem, catalog) }
+      val leftTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'L', detailLevel, truckItem, catalog) }
+      val rightTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'R', detailLevel, truckItem, catalog) }
       val axleItem = spec.axleModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
 
       val texturesByName = LinkedHashMap<String, DecodedTexture>()
@@ -539,12 +555,7 @@ class EvoContentRepository(private val context: Context) {
       val textureRefs = mutableListOf<String>()
 
       if (bodyItem != null) {
-        val bodyModel =
-          if (bodyItem.extension == "bin") {
-            BinModelParser.parse(bodyItem.name, readAssetBytes(bodyItem.source))
-          } else {
-            SmfModelParser.parse(bodyItem.name, readAssetText(bodyItem.source))
-          }
+        val bodyModel = parseModelAsset(bodyItem)
         for (mesh in bodyModel.subMeshes) {
           combinedSubMeshes += mesh
         }
@@ -568,24 +579,36 @@ class EvoContentRepository(private val context: Context) {
         }
       }
 
-      if (tireItem != null) {
-        val tireModel =
-          if (tireItem.extension == "bin") {
-            BinModelParser.parse(tireItem.name, readAssetBytes(tireItem.source))
-          } else {
-            SmfModelParser.parse(tireItem.name, readAssetText(tireItem.source))
-          }
+      val leftTireModel = leftTireItem?.let { parseModelAsset(it) }
+      val rightTireModel =
+        when {
+          rightTireItem == null -> null
+          rightTireItem.id == leftTireItem?.id -> leftTireModel
+          else -> parseModelAsset(rightTireItem)
+        }
+
+      suspend fun loadTireTextures(tireAsset: EvoAssetItem, tireModel: EvoModel3D) {
         val tireTexRefs =
           (tireModel.textureRefs + tireModel.subMeshes.mapNotNull { it.textureName })
             .distinctBy { it.lowercase() }
         for (ref in tireTexRefs) {
-          val texItem = findMatchingAsset(ref, tireItem, catalog) ?: continue
+          if (texturesByName.containsKey(ref.lowercase())) continue
+          val texItem = findMatchingAsset(ref, tireAsset, catalog) ?: continue
           val decoded = decodeTextureAuto(texItem, catalog, applyOpa = true) ?: continue
           texturesByName[ref.lowercase()] = decoded
           texturesByName[texItem.name.lowercase()] = decoded
           if (texItem.name !in textureRefs) textureRefs += texItem.name
         }
+      }
 
+      if (leftTireItem != null && leftTireModel != null) {
+        loadTireTextures(leftTireItem, leftTireModel)
+      }
+      if (rightTireItem != null && rightTireModel != null && rightTireItem.id != leftTireItem?.id) {
+        loadTireTextures(rightTireItem, rightTireModel)
+      }
+
+      if (leftTireModel != null || rightTireModel != null) {
         val mounts =
           spec.wheelMounts.ifEmpty {
             val halfTrack = (spec.widthFt * 0.42f)
@@ -598,8 +621,20 @@ class EvoContentRepository(private val context: Context) {
             )
           }
         for (mount in mounts) {
-          val mirrorX = mount.x < 0f
-          for (tireMesh in tireModel.subMeshes) {
+          val isLeftMount =
+            mount.x < 0f || (mount.x == 0f && mount.label.contains("Left", ignoreCase = true))
+          val chosenAsset =
+            if (isLeftMount) (leftTireItem ?: rightTireItem) else (rightTireItem ?: leftTireItem)
+          val chosenModel =
+            if (isLeftMount) (leftTireModel ?: rightTireModel) else (rightTireModel ?: leftTireModel)
+          if (chosenAsset == null || chosenModel == null) continue
+
+          // Side-specific tire meshes (e.g. xtire16L.smf / xtire16R.smf) already match their side orientation;
+          // only mirror X when falling back to a single generic unsuffixed tire mesh.
+          val hasSideSuffix = hasTireSideSuffix(chosenAsset.name)
+          val mirrorX = isLeftMount && !hasSideSuffix
+
+          for (tireMesh in chosenModel.subMeshes) {
             val transformedVerts =
               tireMesh.vertices.map { v ->
                 val vx = if (mirrorX) -v.x else v.x
@@ -629,12 +664,7 @@ class EvoContentRepository(private val context: Context) {
       }
 
       if (axleItem != null) {
-        val axleModel =
-          if (axleItem.extension == "bin") {
-            BinModelParser.parse(axleItem.name, readAssetBytes(axleItem.source))
-          } else {
-            SmfModelParser.parse(axleItem.name, readAssetText(axleItem.source))
-          }
+        val axleModel = parseModelAsset(axleItem)
         combinedSubMeshes += axleModel.subMeshes
       }
 
@@ -643,10 +673,14 @@ class EvoContentRepository(private val context: Context) {
         if (combinedSubMeshes.isNotEmpty()) {
           computeBoundsModel(
             name = spec.name,
-            formatLabel = "Assembled 4x4 Truck (${combinedSubMeshes.size} parts)",
+            formatLabel = "Assembled 4x4 (${detailLevel.label} LOD • ${combinedSubMeshes.size} parts)",
             subMeshes = combinedSubMeshes,
             textureRefs = textureRefs,
-            summary = "${spec.make} ${spec.model} • Body: ${bodyItem?.name ?: "missing"} • Tires: ${tireItem?.name ?: "missing"}",
+            summary =
+              "${spec.make} ${spec.model} [${detailLevel.label}] • " +
+                "Body: ${bodyItem?.name ?: "missing"} • " +
+                "L Tire: ${leftTireItem?.name ?: "missing"} • " +
+                "R Tire: ${rightTireItem?.name ?: "missing"}",
           )
         } else {
           buildTrkWirePreviewModel(spec)
@@ -657,10 +691,13 @@ class EvoContentRepository(private val context: Context) {
         model = assembledModel,
         texturesByName = texturesByName,
         primaryTexture = texturesByName.values.firstOrNull(),
+        detailLevel = detailLevel,
         bodyAssetFound = bodyItem != null,
-        tireAssetFound = tireItem != null,
+        leftTireAssetFound = leftTireItem != null,
+        rightTireAssetFound = rightTireItem != null,
         resolvedBodyName = bodyItem?.name,
-        resolvedTireName = tireItem?.name,
+        resolvedLeftTireName = leftTireItem?.name,
+        resolvedRightTireName = rightTireItem?.name,
       )
     }
 
@@ -834,6 +871,83 @@ class EvoContentRepository(private val context: Context) {
     }
   }
 
+  private suspend fun parseModelAsset(item: EvoAssetItem): EvoModel3D {
+    return if (item.extension == "bin") {
+      BinModelParser.parse(item.name, readAssetBytes(item.source))
+    } else {
+      SmfModelParser.parse(item.name, readAssetText(item.source))
+    }
+  }
+
+  private fun cleanModelStem(baseOrFile: String): String {
+    val clean = baseOrFile.replace('\\', '/').substringAfterLast('/').trim()
+    return if (clean.contains('.')) clean.substringBeforeLast('.') else clean
+  }
+
+  private fun hasTireSideSuffix(fileName: String): Boolean {
+    val stem = fileName.substringBeforeLast('.')
+    return stem.matches(Regex(".*(?:16|12|08)[lr]$", RegexOption.IGNORE_CASE))
+  }
+
+  private fun findTruckBodyAsset(
+    baseOrFile: String,
+    detailLevel: TruckDetailLevel,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): EvoAssetItem? {
+    val clean = baseOrFile.replace('\\', '/').substringAfterLast('/').trim()
+    if (clean.isEmpty() || clean.equals("NULL", ignoreCase = true)) return null
+    val stem = cleanModelStem(clean)
+    val explicitExt = clean.substringAfterLast('.', "").lowercase().takeIf { clean.contains('.') && it.isNotEmpty() }
+
+    val highCandidates =
+      if (explicitExt != null) {
+        listOf(clean, "$stem.smf", "$stem.bin", "${stem}0.smf", "${stem}0.bin")
+      } else {
+        listOf("$stem.smf", "$stem.bin", "${stem}0.smf", "${stem}0.bin")
+      }
+    val lowCandidates =
+      if (explicitExt != null) {
+        listOf("${stem}0.$explicitExt", "${stem}0.smf", "${stem}0.bin", clean, "$stem.smf", "$stem.bin")
+      } else {
+        listOf("${stem}0.smf", "${stem}0.bin", "$stem.smf", "$stem.bin")
+      }
+
+    val candidates = (if (detailLevel.usesLowDetailBody) lowCandidates else highCandidates).distinctBy { it.lowercase() }
+    return findModelAssetByCandidates(candidates, fallbackStem = stem, originItem = originItem, catalog = catalog)
+  }
+
+  private fun findTruckTireAsset(
+    baseOrFile: String,
+    side: Char,
+    detailLevel: TruckDetailLevel,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): EvoAssetItem? {
+    val clean = baseOrFile.replace('\\', '/').substringAfterLast('/').trim()
+    if (clean.isEmpty() || clean.equals("NULL", ignoreCase = true)) return null
+    val stem = cleanModelStem(clean)
+    val sideUpper = side.uppercaseChar()
+    val suffixPriority =
+      when (detailLevel) {
+        TruckDetailLevel.HIGH -> listOf("16", "12", "08")
+        TruckDetailLevel.MEDIUM -> listOf("12", "08", "16")
+        TruckDetailLevel.LOW -> listOf("08", "12", "16")
+      }
+
+    val candidates = buildList {
+      for (lod in suffixPriority) {
+        add("$stem$lod$sideUpper.smf")
+        add("$stem$lod$sideUpper.bin")
+      }
+      if (clean.contains('.')) add(clean)
+      add("$stem.smf")
+      add("$stem.bin")
+    }.distinctBy { it.lowercase() }
+
+    return findModelAssetByCandidates(candidates, fallbackStem = stem, originItem = originItem, catalog = catalog)
+  }
+
   private fun findModelAssetByBaseOrRef(
     baseOrFile: String,
     originItem: EvoAssetItem,
@@ -841,27 +955,36 @@ class EvoContentRepository(private val context: Context) {
   ): EvoAssetItem? {
     val clean = baseOrFile.replace('\\', '/').substringAfterLast('/').trim()
     if (clean.isEmpty() || clean.equals("NULL", ignoreCase = true)) return null
+    val stem = cleanModelStem(clean)
     val candidates =
       if (clean.contains('.')) {
-        listOf(clean)
+        listOf(clean, "$stem.smf", "$stem.bin").distinctBy { it.lowercase() }
       } else {
-        listOf("$clean.smf", "$clean.bin", "${clean}0.smf", "${clean}0.bin")
+        listOf("$stem.smf", "$stem.bin", "${stem}0.smf", "${stem}0.bin")
       }
+    return findModelAssetByCandidates(candidates, fallbackStem = stem, originItem = originItem, catalog = catalog)
+  }
+
+  private fun findModelAssetByCandidates(
+    candidates: List<String>,
+    fallbackStem: String,
+    originItem: EvoAssetItem,
+    catalog: List<EvoAssetItem>,
+  ): EvoAssetItem? {
     for (c in candidates) {
-      findMatchingAsset(c, originItem, catalog)?.let { return it }
+      findMatchingAsset(c, originItem, catalog, requiredType = EvoAssetType.MODEL_3D)?.let { return it }
     }
-    val stem = clean.substringBeforeLast('.')
     val originPod = podContainerPrefix(originItem)
     if (originPod != null) {
       catalog.firstOrNull {
         podContainerPrefix(it) == originPod &&
           it.type == EvoAssetType.MODEL_3D &&
-          it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+          it.name.substringBeforeLast('.').equals(fallbackStem, ignoreCase = true)
       }?.let { return it }
     }
     return catalog.firstOrNull {
       it.type == EvoAssetType.MODEL_3D &&
-        it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+        it.name.substringBeforeLast('.').equals(fallbackStem, ignoreCase = true)
     }
   }
 
@@ -869,21 +992,28 @@ class EvoContentRepository(private val context: Context) {
     reference: String,
     originItem: EvoAssetItem,
     catalog: List<EvoAssetItem>,
+    requiredType: EvoAssetType? = null,
   ): EvoAssetItem? {
     val normalizedRef = reference.replace('\\', '/').trim().trimStart('/')
     if (normalizedRef.isEmpty()) return null
     val originPod = podContainerPrefix(originItem)
+    val pool =
+      if (requiredType != null) {
+        catalog.filter { it.type == requiredType }
+      } else {
+        catalog
+      }
 
     // 1. Same POD archive relative path match
     if (originPod != null) {
-      catalog.firstOrNull {
+      pool.firstOrNull {
         podContainerPrefix(it) == originPod &&
           it.relativePath.endsWith("/$normalizedRef", ignoreCase = true)
       }?.let { return it }
     }
 
     // 2. Suffix path match across catalog
-    catalog.firstOrNull {
+    pool.firstOrNull {
       it.relativePath.endsWith("/$normalizedRef", ignoreCase = true) ||
         it.relativePath.equals(normalizedRef, ignoreCase = true)
     }?.let { return it }
@@ -891,16 +1021,18 @@ class EvoContentRepository(private val context: Context) {
     // 3. Filename match (prefer same POD)
     val cleanFileName = normalizedRef.substringAfterLast('/')
     if (originPod != null) {
-      catalog.firstOrNull {
+      pool.firstOrNull {
         podContainerPrefix(it) == originPod &&
           it.name.equals(cleanFileName, ignoreCase = true)
       }?.let { return it }
     }
-    catalog.firstOrNull { it.name.equals(cleanFileName, ignoreCase = true) }?.let { return it }
+    pool.firstOrNull { it.name.equals(cleanFileName, ignoreCase = true) }?.let { return it }
+
+    if (requiredType == EvoAssetType.MODEL_3D) return null
 
     // 4. Stem match for textures
     val refStem = cleanFileName.substringBeforeLast('.')
-    return catalog.firstOrNull {
+    return pool.firstOrNull {
       it.name.substringBeforeLast('.').equals(refStem, ignoreCase = true) &&
         (it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE)
     }

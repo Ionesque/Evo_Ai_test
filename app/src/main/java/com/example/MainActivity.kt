@@ -283,6 +283,7 @@ fun Evo4x4StudioApp(
                 uiState = uiState,
                 onImportTrkOrPod = { filesLauncher.launch(arrayOf("*/*")) },
                 onSelectTruck = { trkItem -> viewModel.previewTruck(trkItem) },
+                onSelectDetailLevel = { level -> viewModel.setTruckDetailLevel(level) },
                 onSelectPaintIndex = { idx -> viewModel.setTruckPaintOptions(paintIndex = idx, applyTint = true) },
                 onTogglePaintTint = { viewModel.setTruckPaintOptions(applyTint = !uiState.applyTruckPaintTint) },
                 onToggleOpaPaintMask = { viewModel.setTruckPaintOptions(opaAsPaintMask = !uiState.opaAsPaintMask) },

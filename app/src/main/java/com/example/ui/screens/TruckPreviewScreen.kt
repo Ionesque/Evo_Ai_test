@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
+import com.example.model.TruckDetailLevel
 import com.example.render.Evo3DViewport
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.CanyonRust
@@ -67,6 +68,7 @@ fun TruckPreviewScreen(
   uiState: EvoStudioUiState,
   onImportTrkOrPod: () -> Unit,
   onSelectTruck: (EvoAssetItem) -> Unit,
+  onSelectDetailLevel: (TruckDetailLevel) -> Unit,
   onSelectPaintIndex: (Int) -> Unit,
   onTogglePaintTint: () -> Unit,
   onToggleOpaPaintMask: () -> Unit,
@@ -209,17 +211,53 @@ fun TruckPreviewScreen(
                 }
               }
 
-              // Resolution status for chassis body and tires
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              // Detail Level (LOD) selector: High (body + 16L/R), Med (body0 + 12L/R), Low (body0 + 08L/R)
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                  text = "Detail Level (LOD)",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  TruckDetailLevel.entries.forEach { level ->
+                    val selected = uiState.truckDetailLevel == level
+                    val bodySuffix = if (level.usesLowDetailBody) "0" else ""
+                    FilterChip(
+                      selected = selected,
+                      onClick = { onSelectDetailLevel(level) },
+                      label = {
+                        Text("${level.label} (body$bodySuffix + ${level.tireSuffixCode}L/R)")
+                      },
+                      colors =
+                        FilterChipDefaults.filterChipColors(
+                          selectedContainerColor = TelemetryBlue.copy(alpha = 0.22f),
+                          selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                      modifier = Modifier.testTag("truck_lod_${level.name.lowercase()}"),
+                    )
+                  }
+                }
+              }
+
+              // Resolution status for chassis body and Left / Right LOD tires
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
                 AssetResolveBadge(
                   label = "Body: ${assembly.resolvedBodyName ?: (spec.modelRef ?: "none")}",
                   resolved = assembly.bodyAssetFound,
-                  modifier = Modifier.weight(1f),
                 )
                 AssetResolveBadge(
-                  label = "Tires: ${assembly.resolvedTireName ?: (spec.tireModelRef ?: "none")}",
-                  resolved = assembly.tireAssetFound,
-                  modifier = Modifier.weight(1f),
+                  label = "L Tire: ${assembly.resolvedLeftTireName ?: (spec.tireModelRef?.let { "${it}${uiState.truckDetailLevel.tireSuffixCode}L" } ?: "none")}",
+                  resolved = assembly.leftTireAssetFound,
+                )
+                AssetResolveBadge(
+                  label = "R Tire: ${assembly.resolvedRightTireName ?: (spec.tireModelRef?.let { "${it}${uiState.truckDetailLevel.tireSuffixCode}R" } ?: "none")}",
+                  resolved = assembly.rightTireAssetFound,
                 )
               }
 
