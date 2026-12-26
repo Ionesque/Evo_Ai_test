@@ -1,10 +1,12 @@
 package com.example.parser
 
+import com.example.model.EvoBlendMode
 import com.example.model.EvoFace
 import com.example.model.EvoModel3D
 import com.example.model.EvoSubMesh
 import com.example.model.EvoVertex
 import com.example.model.Vec3
+import com.example.model.isRearBrakeLightPartName
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -105,6 +107,7 @@ object SmfModelParser {
     var partIndex = 0
     val blendKeywords = setOf("OPAQUE", "TRANSPARENT", "TRANSLUCENT", "GLOSS", "ALPHA", "ADDITIVE", "CHROME", "NORMAL")
 
+    var currentBlendMode = EvoBlendMode.OPAQUE
     fun flushPart() {
       val baseVerts = currentFrameVerts.firstOrNull() ?: currentVerts
       if (baseVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
@@ -126,6 +129,7 @@ object SmfModelParser {
             vertices = baseVerts,
             faces = normalizedFaces,
             animationFrames = completedFrames,
+            blendMode = resolveSubMeshBlendMode(partTitle, currentBlendMode),
           )
       }
       currentVerts = mutableListOf()
@@ -220,11 +224,13 @@ object SmfModelParser {
         continue
       }
 
-      // 2) Render/blend mode keyword (OPAQUE, TRANSPARENT, GLOSS, etc.) or explicit named part token (e.g. axlef / axler)
+      // 2) Render/blend mode keyword (OPAQUE, TRANSPARENT, GLOSS, etc.) or explicit named part token (e.g. axlef / axler / LightBL / LightBR)
       if (tokens.size == 1 && tokens[0].toFloatOrNull() == null && tokens[0].toIntOrNull() == null) {
         val upper = tokens[0].uppercase()
         if (upper in blendKeywords) {
+          flushPart()
           blendMode = upper
+          currentBlendMode = blendModeFromKeyword(upper)
         } else {
           flushPart()
           currentPartName = tokens[0].trim('"', '\'')
@@ -279,6 +285,7 @@ object SmfModelParser {
 
     var currentPartName = fileName.substringBeforeLast('.')
     var currentTexture: String? = null
+    var currentBlendMode = EvoBlendMode.OPAQUE
     var expectedVerts = -1
     var expectedFaces = -1
     var expectedTextures = -1
@@ -302,6 +309,7 @@ object SmfModelParser {
             textureName = currentTexture ?: textureRefs.firstOrNull(),
             vertices = mergedVerts,
             faces = normalizedFaces,
+            blendMode = resolveSubMeshBlendMode(currentPartName, currentBlendMode),
           )
         currentVerts = mutableListOf()
         currentFaces = mutableListOf()
@@ -384,6 +392,11 @@ object SmfModelParser {
           expectedTextures = tokens.getOrNull(1)?.toIntOrNull() ?: -1
           mode = ParseMode.TEXTURES
           if (expectedTextures > 0) summaryNotes += "Textures: $expectedTextures"
+          continue
+        }
+        "blend",
+        "blendmode" -> {
+          tokens.getOrNull(1)?.let { currentBlendMode = blendModeFromKeyword(it) }
           continue
         }
         "part",
@@ -997,6 +1010,16 @@ object SmfModelParser {
   private fun splitTokens(line: String): List<String> {
     return line.replace("(", " ").replace(")", " ").split(Regex("[,\\s]+")).filter { it.isNotBlank() }
   }
+
+  private fun blendModeFromKeyword(keyword: String): EvoBlendMode =
+    when (keyword.trim().uppercase()) {
+      "ADDITIVE", "GLOW", "PLUS" -> EvoBlendMode.ADDITIVE
+      "ALPHA", "TRANSPARENT", "TRANSLUCENT" -> EvoBlendMode.ALPHA
+      else -> EvoBlendMode.OPAQUE
+    }
+
+  private fun resolveSubMeshBlendMode(partName: String, declaredMode: EvoBlendMode): EvoBlendMode =
+    if (isRearBrakeLightPartName(partName)) EvoBlendMode.ADDITIVE else declaredMode
 
   private fun emptyModel(fileName: String, summary: String): EvoModel3D {
     return EvoModel3D(

@@ -62,12 +62,12 @@ object EndlessTerrainBuilder {
   const val DISTANT_WORLD_Y_OFFSET = -0.032f
 
   fun effectiveSubdivisionSteps(
-    surfaceMode: TerrainSurfaceMode,
-    subdivision: TerrainSubdivision,
+    @Suppress("UNUSED_PARAMETER") surfaceMode: TerrainSurfaceMode,
+    @Suppress("UNUSED_PARAMETER") subdivision: TerrainSubdivision,
     @Suppress("UNUSED_PARAMETER") radius: Int = DEFAULT_RENDER_RADIUS,
   ): Int {
-    if (surfaceMode == TerrainSurfaceMode.RAW) return 1
-    return subdivision.steps
+    // Subdivisions are locked to 4×4 to match the 4×4 ground collision mesh regardless of visual appearance.
+    return TerrainSplineProcessor.SUB_GRID
   }
 
   fun buildWindow(
@@ -79,7 +79,7 @@ object EndlessTerrainBuilder {
     includeProps: Boolean = true,
     includeWaypoints: Boolean = true,
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
-    subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+    subdivision: TerrainSubdivision = TerrainSubdivision.FULL,
     distantDistance: Int = renderRadius,
     cameraCull: TerrainCameraCull = TerrainCameraCull(),
   ): EndlessTerrainMesh? {

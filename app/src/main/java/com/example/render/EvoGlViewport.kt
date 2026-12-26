@@ -24,20 +24,88 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.DecodedTexture
+import com.example.model.EvoBlendMode
 import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
+import com.example.model.SuspensionType
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackPropAssets
+import com.example.model.isRearBrakeLightPartName
 import com.example.parser.UncompressedImageDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal enum class PlayerPartRole {
+  BODY,
+  WHEEL_FL,
+  WHEEL_FR,
+  WHEEL_RL,
+  WHEEL_RR,
+  AXLE_FRONT,
+  AXLE_REAR,
+  SUSP_ARM_FL,
+  SUSP_ARM_FR,
+  SUSP_ARM_RL,
+  SUSP_ARM_RR,
+  SUSP_SPRING_FL,
+  SUSP_SPRING_FR,
+  SUSP_SPRING_RL,
+  SUSP_SPRING_RR,
+  SUSP_LEAF_FL,
+  SUSP_LEAF_FR,
+  SUSP_LEAF_RL,
+  SUSP_LEAF_RR,
+  LIGHT_BL,
+  LIGHT_BR,
+}
+
+internal fun classifyTruckPartRole(name: String): PlayerPartRole {
+  val lower = name.trim().lowercase()
+  return when {
+    lower == "lightbl" || lower.endsWith("_lightbl") -> PlayerPartRole.LIGHT_BL
+    lower == "lightbr" || lower.endsWith("_lightbr") -> PlayerPartRole.LIGHT_BR
+    lower.endsWith("_front left") -> PlayerPartRole.WHEEL_FL
+    lower.endsWith("_front right") -> PlayerPartRole.WHEEL_FR
+    lower.endsWith("_rear left") -> PlayerPartRole.WHEEL_RL
+    lower.endsWith("_rear right") -> PlayerPartRole.WHEEL_RR
+    lower.startsWith("susp_axlef") || lower == "susp_front_live_axle" -> PlayerPartRole.AXLE_FRONT
+    lower.startsWith("susp_axler") || lower == "susp_rear_live_axle" -> PlayerPartRole.AXLE_REAR
+    else -> PlayerPartRole.BODY
+  }
+}
+
+internal fun wheelSteerDegForRole(role: PlayerPartRole, frontSteerDeg: Float): Float =
+  when (role) {
+    PlayerPartRole.WHEEL_FL,
+    PlayerPartRole.WHEEL_FR -> -frontSteerDeg
+    else -> 0f
+  }
+
+data class TruckArticulationState(
+  val wheelSteerDeg: Float = 0f,
+  val wheelSpinDeg: Float = 0f,
+  val wheelOffsetFlModel: Float = 0f,
+  val wheelOffsetFrModel: Float = 0f,
+  val wheelOffsetRlModel: Float = 0f,
+  val wheelOffsetRrModel: Float = 0f,
+  val frontAxleHeaveModel: Float = 0f,
+  val frontAxleRollDeg: Float = 0f,
+  val rearAxleHeaveModel: Float = 0f,
+  val rearAxleRollDeg: Float = 0f,
+  val frontSuspType: SuspensionType = SuspensionType.INDEPENDENT,
+  val rearSuspType: SuspensionType = SuspensionType.LIVE_AXLE,
+  val tailLightIntensity: Float = 0f,
+)
 
 @Composable
 fun Evo3DViewport(
@@ -63,7 +131,7 @@ fun Evo3DViewport(
   showCollisionBoxes: Boolean = true,
   propAssets: TrackPropAssets = TrackPropAssets(),
   terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
-  terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  terrainSubdivision: TerrainSubdivision = TerrainSubdivision.FULL,
   freeCameraEnabled: Boolean = false,
   freeCameraYawDeg: Float = 0f,
   freeCameraPitchDeg: Float = -14f,
@@ -75,7 +143,10 @@ fun Evo3DViewport(
   playerPitchDeg: Float = 0f,
   playerRollDeg: Float = 0f,
   playerYOffsetWorld: Float = 0f,
+  playerArticulation: TruckArticulationState = TruckArticulationState(),
   chaseCameraEnabled: Boolean = false,
+  previewWheelSteerDeg: Float = 0f,
+  previewTailLightIntensity: Float = 0f,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
@@ -141,7 +212,10 @@ fun Evo3DViewport(
     playerPitchDeg = playerPitchDeg,
     playerRollDeg = playerRollDeg,
     playerYOffsetWorld = playerYOffsetWorld,
+    playerArticulation = playerArticulation,
     chaseCameraEnabled = chaseCameraEnabled,
+    previewWheelSteerDeg = previewWheelSteerDeg,
+    previewTailLightIntensity = previewTailLightIntensity,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -242,7 +316,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var pendingPropAssets: TrackPropAssets = TrackPropAssets()
   private var propTexturesDirty = false
   private var pendingSurfaceMode = TerrainSurfaceMode.AUTO
-  private var pendingSubdivision = TerrainSubdivision.MEDIUM
+  private var pendingSubdivision = TerrainSubdivision.FULL
   private var isEndlessTerrain = false
   private var distantMeshVertexBuffer: FloatBuffer? = null
   private var distantMeshVertexCount = 0
@@ -273,14 +347,45 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var playerWorldPitchDeg = 0f
   @Volatile private var playerWorldRollDeg = 0f
   @Volatile private var playerWorldYOffset = 0f
+  @Volatile private var playerArticulationState = TruckArticulationState()
   @Volatile private var chaseCamEnabled = false
+  @Volatile private var previewSteerDeg = 0f
+  @Volatile private var previewTailIntensity = 0f
+
+  private data class PlayerRigPivots(
+    val flHub: Triple<Float, Float, Float> = Triple(-2.5f, 0f, 4.4f),
+    val frHub: Triple<Float, Float, Float> = Triple(2.5f, 0f, 4.4f),
+    val rlHub: Triple<Float, Float, Float> = Triple(-2.5f, 0f, -4.1f),
+    val rrHub: Triple<Float, Float, Float> = Triple(2.5f, 0f, -4.1f),
+    val frontAxleMid: Triple<Float, Float, Float> = Triple(0f, 0f, 4.4f),
+    val rearAxleMid: Triple<Float, Float, Float> = Triple(0f, 0f, -4.1f),
+    val rearLightPos: Triple<Float, Float, Float> = Triple(0f, 2.2f, -6.5f),
+    val rearLightDir: Triple<Float, Float, Float> = Triple(0f, -0.22f, -1f),
+  )
+
+  private data class PlayerDrawBatch(
+    val role: PlayerPartRole,
+    val blendMode: EvoBlendMode,
+    val textureKey: String?,
+    val startVertex: Int,
+    val vertexCount: Int,
+    val solidColorRgb: Triple<Float, Float, Float>? = null,
+    val boundMinY: Float = 0f,
+    val boundMaxY: Float = 1f,
+  )
 
   private var playerMeshVertexBuffer: FloatBuffer? = null
   private var playerMeshVertexCount = 0
-  private var playerDrawBatches: List<DrawBatch> = emptyList()
+  private var playerDrawBatches: List<PlayerDrawBatch> = emptyList()
+  private var playerRigPivots = PlayerRigPivots()
+  private var previewRearLightPos = Triple(0f, 0f, -1.2f)
+  private var previewRearLightDir = Triple(0f, -0.22f, -1f)
   private var playerGlTextureId = 0
   private var hasPlayerActiveTexture = false
   private val playerSubMeshGlTextures = LinkedHashMap<String, Int>()
+  private val playerScratch25 = IntArray(25)
+  private val partLocalMatrix = FloatArray(16)
+  private val partWorldMatrix = FloatArray(16)
 
   // Async terrain build worker so GL frames never stall when crossing tile boundaries
   private val bgBuildExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -327,9 +432,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var modelMatrixHandle = 0
   private var useTextureHandle = 0
   private var useVertexColorHandle = 0
+  private var isEmissiveHandle = 0
   private var flatColorHandle = 0
+  private var colorTintHandle = 0
   private var lightDirHandle = 0
   private var texSamplerHandle = 0
+  private var rearLightIntensityHandle = 0
+  private var rearLightPosHandle = 0
+  private var rearLightDirHandle = 0
+  private var rearLightRangeHandle = 0
 
   private var glTextureId = 0
   private var distantGlTextureId = 0
@@ -341,12 +452,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
   private data class DrawBatch(
     val subMeshIndex: Int,
+    val role: PlayerPartRole,
+    val blendMode: EvoBlendMode,
     val textureKey: String?,
     val startVertex: Int,
     val vertexCount: Int,
     val wireStartVertex: Int,
     val wireVertexCount: Int,
     val solidColorRgb: Triple<Float, Float, Float>? = null,
+    val pivotCenter: Triple<Float, Float, Float> = Triple(0f, 0f, 0f),
   )
 
   private var meshVertexBuffer: FloatBuffer? = null
@@ -410,7 +524,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     playerPitchDeg: Float = 0f,
     playerRollDeg: Float = 0f,
     playerYOffsetWorld: Float = 0f,
+    playerArticulation: TruckArticulationState = TruckArticulationState(),
     chaseCameraEnabled: Boolean = false,
+    previewWheelSteerDeg: Float = 0f,
+    previewTailLightIntensity: Float = 0f,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -430,7 +547,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     playerWorldPitchDeg = playerPitchDeg
     playerWorldRollDeg = playerRollDeg
     playerWorldYOffset = playerYOffsetWorld
+    playerArticulationState = playerArticulation
     chaseCamEnabled = chaseCameraEnabled
+    previewSteerDeg = previewWheelSteerDeg
+    previewTailIntensity = previewTailLightIntensity
 
     val newAnchorX = kotlin.math.floor(terrainCenterX.toDouble()).toInt()
     val newAnchorZ = kotlin.math.floor(terrainCenterZ.toDouble()).toInt()
@@ -524,9 +644,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     modelMatrixHandle = GLES20.glGetUniformLocation(programId, "uModelMatrix")
     useTextureHandle = GLES20.glGetUniformLocation(programId, "uUseTexture")
     useVertexColorHandle = GLES20.glGetUniformLocation(programId, "uUseVertexColor")
+    isEmissiveHandle = GLES20.glGetUniformLocation(programId, "uIsEmissive")
     flatColorHandle = GLES20.glGetUniformLocation(programId, "uFlatColor")
+    colorTintHandle = GLES20.glGetUniformLocation(programId, "uColorTint")
     lightDirHandle = GLES20.glGetUniformLocation(programId, "uLightDir")
     texSamplerHandle = GLES20.glGetUniformLocation(programId, "uTexture")
+    rearLightIntensityHandle = GLES20.glGetUniformLocation(programId, "uRearLightIntensity")
+    rearLightPosHandle = GLES20.glGetUniformLocation(programId, "uRearLightPos")
+    rearLightDirHandle = GLES20.glGetUniformLocation(programId, "uRearLightDir")
+    rearLightRangeHandle = GLES20.glGetUniformLocation(programId, "uRearLightRange")
 
     buildGridGeometry()
     rainbowGlTextureId = uploadSingleBitmapTexture(TrackOverlayBuilders.createRainbowTexture())
@@ -620,17 +746,17 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val curCenterZ = liveTerrainCenterZ
     val terrainData = trackToUpload?.terrainData
 
-    if (terrainData != null) {
+    if (terrainData != null && trackToUpload != null) {
       val refHeightFt = (terrainData.minHeightFt + terrainData.maxHeightFt) * 0.5f
-      val bx = kotlin.math.floor(curCenterX.toDouble()).toInt()
-      val bz = kotlin.math.floor(curCenterZ.toDouble()).toInt()
-      val fx = curCenterX - bx
-      val fz = curCenterZ - bz
-      val h00 = terrainData.heightAt(bx, bz)
-      val h10 = terrainData.heightAt(bx + 1, bz)
-      val h01 = terrainData.heightAt(bx, bz + 1)
-      val h11 = terrainData.heightAt(bx + 1, bz + 1)
-      val hInterp = (h00 + (h10 - h00) * fx) * (1f - fz) + (h01 + (h11 - h01) * fx) * fz
+      val hInterp =
+        TerrainSplineProcessor.sampleSubdividedHeightFt(
+          terrain = terrainData,
+          tileX = curCenterX,
+          tileZ = curCenterZ,
+          requestedMode = surfaceMode,
+          sitVersion = trackToUpload.sitVersion,
+          scratch25 = playerScratch25,
+        )
       centerGroundWorldY = (hInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
     }
 
@@ -830,6 +956,59 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
     GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
     GLES20.glUniform3f(lightDirHandle, 0.55f, 0.85f, 0.45f)
+    GLES20.glUniform1i(isEmissiveHandle, 0)
+    GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+
+    // Precompute player truck matrix and dynamic directional red rearward cone light uniforms
+    val pvBuf = playerMeshVertexBuffer
+    val hasPlayerTruck = isTrackScene && isEndlessTerrain && terrainData != null && pvBuf != null && playerMeshVertexCount > 0
+    val art = playerArticulationState
+    val activeTailIntensity =
+      when {
+        hasPlayerTruck -> art.tailLightIntensity.coerceIn(0f, 1f)
+        !isTrackScene && modelToUpload != null -> previewTailIntensity.coerceIn(0f, 1f)
+        else -> 0f
+      }
+    if (hasPlayerTruck && terrainData != null) {
+      val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrainData.tileSizeFt
+      Matrix.setIdentityM(playerModelMatrix, 0)
+      Matrix.translateM(playerModelMatrix, 0, 0f, centerGroundWorldY + playerWorldYOffset, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, 180f - playerWorldYawDeg, 0f, 1f, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, -playerWorldPitchDeg, 1f, 0f, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, -playerWorldRollDeg, 0f, 0f, 1f)
+      Matrix.scaleM(playerModelMatrix, 0, footScale, footScale, footScale)
+    }
+
+    if (activeTailIntensity > 0.001f) {
+      if (hasPlayerTruck) {
+        val localPos = playerRigPivots.rearLightPos
+        val localDir = playerRigPivots.rearLightDir
+        val inPos = floatArrayOf(localPos.first, localPos.second, localPos.third, 1f)
+        val inDir = floatArrayOf(localDir.first, localDir.second, localDir.third, 0f)
+        val outPos = FloatArray(4)
+        val outDir = FloatArray(4)
+        Matrix.multiplyMV(outPos, 0, playerModelMatrix, 0, inPos, 0)
+        Matrix.multiplyMV(outDir, 0, playerModelMatrix, 0, inDir, 0)
+        val dirLen = sqrt(outDir[0] * outDir[0] + outDir[1] * outDir[1] + outDir[2] * outDir[2]).coerceAtLeast(1e-5f)
+        GLES20.glUniform1f(rearLightIntensityHandle, activeTailIntensity)
+        GLES20.glUniform3f(rearLightPosHandle, outPos[0], outPos[1], outPos[2])
+        GLES20.glUniform3f(rearLightDirHandle, outDir[0] / dirLen, outDir[1] / dirLen, outDir[2] / dirLen)
+        GLES20.glUniform1f(rearLightRangeHandle, 0.18f)
+      } else {
+        val pos = previewRearLightPos
+        val dir = previewRearLightDir
+        val dirLen = sqrt(dir.first * dir.first + dir.second * dir.second + dir.third * dir.third).coerceAtLeast(1e-5f)
+        GLES20.glUniform1f(rearLightIntensityHandle, activeTailIntensity)
+        GLES20.glUniform3f(rearLightPosHandle, pos.first, pos.second, pos.third)
+        GLES20.glUniform3f(rearLightDirHandle, dir.first / dirLen, dir.second / dirLen, dir.third / dirLen)
+        GLES20.glUniform1f(rearLightRangeHandle, 3.8f)
+      }
+    } else {
+      GLES20.glUniform1f(rearLightIntensityHandle, 0f)
+      GLES20.glUniform3f(rearLightPosHandle, 0f, 0f, 0f)
+      GLES20.glUniform3f(rearLightDirHandle, 0f, 0f, 1f)
+      GLES20.glUniform1f(rearLightRangeHandle, 1f)
+    }
 
     // 1. Ground Reference Grid
     if (showGridEnabled && gridVertexBuffer != null && gridVertexCount > 0) {
@@ -846,8 +1025,19 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
 
       if (!isTrackScene && drawBatches.isNotEmpty()) {
+        val activeSteer = previewSteerDeg
+        // Pass A: opaque & standard alpha submeshes
         for (batch in drawBatches) {
           if (batch.subMeshIndex in hiddenParts) continue
+          if (batch.blendMode == EvoBlendMode.ADDITIVE || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+            continue
+          }
+          val batchMat = computePreviewBatchMatrix(batch, activeSteer, modelMatrix)
+          Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, batchMat, 0)
+          Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+          GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+          GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, batchMat, 0)
+
           val texId =
             batch.textureKey?.let { subMeshGlTextures[it] }
               ?: if (batch.solidColorRgb == null && hasActiveTexture && glTextureId != 0) glTextureId else 0
@@ -867,6 +1057,23 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           }
           GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
         }
+
+        // Pass B: positive alpha (additive) blending for LightBL / LightBR and ADDITIVE parts
+        drawAdditiveBatches(
+          batches = drawBatches,
+          hiddenParts = hiddenParts,
+          steerDeg = activeSteer,
+          baseMatrix = modelMatrix,
+          tailIntensity = activeTailIntensity,
+          textureMap = subMeshGlTextures,
+          fallbackTexId = if (hasActiveTexture) glTextureId else 0,
+        )
+
+        // Restore main modelMatrix for subsequent overlays
+        Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
       } else {
         if (hasActiveTexture && glTextureId != 0) {
           GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -900,7 +1107,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     // 3. Optional Wireframe Overlay (detail + distant)
     if (wireframeEnabled && wireVertexBuffer != null && wireVertexCount > 0) {
-      if (!isTrackScene && drawBatches.isNotEmpty() && hiddenParts.isNotEmpty()) {
+      if (!isTrackScene && drawBatches.isNotEmpty()) {
         drawLineBufferBatches(wireVertexBuffer!!, drawBatches, hiddenParts, 0.98f, 0.72f, 0.18f, 0.85f)
       } else {
         drawLineBuffer(wireVertexBuffer!!, wireVertexCount, 0.98f, 0.72f, 0.18f, 0.85f)
@@ -964,26 +1171,31 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       drawLineBuffer(collisionBoxWireBuffer!!, collisionBoxWireVertexCount, 1.0f, 1.0f, 1.0f, 0.72f)
     }
 
-    // 7. Player Truck Vehicle Overlay (Test Drive mode on Endless Terrain)
-    val pvBuf = playerMeshVertexBuffer
-    if (isTrackScene && isEndlessTerrain && terrainData != null && pvBuf != null && playerMeshVertexCount > 0) {
-      val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrainData.tileSizeFt
-      Matrix.setIdentityM(playerModelMatrix, 0)
-      Matrix.translateM(playerModelMatrix, 0, 0f, centerGroundWorldY + playerWorldYOffset, 0f)
-      Matrix.rotateM(playerModelMatrix, 0, 180f - playerWorldYawDeg, 0f, 1f, 0f)
-      Matrix.rotateM(playerModelMatrix, 0, -playerWorldPitchDeg, 1f, 0f, 0f)
-      Matrix.rotateM(playerModelMatrix, 0, -playerWorldRollDeg, 0f, 0f, 1f)
-      Matrix.scaleM(playerModelMatrix, 0, footScale, footScale, footScale)
-
-      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, playerModelMatrix, 0)
-      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
-      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
-      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, playerModelMatrix, 0)
-
+    // 7. Player Truck Vehicle Overlay (Test Drive mode on Endless Terrain with articulated wheels & suspension)
+    if (hasPlayerTruck && pvBuf != null) {
       bindInterleavedBuffer(pvBuf)
       GLES20.glUniform1i(useVertexColorHandle, 0)
+
+      val pivots = playerRigPivots
+
       if (playerDrawBatches.isNotEmpty()) {
+        // Pass A: opaque & standard submeshes
         for (batch in playerDrawBatches) {
+          if (batch.blendMode == EvoBlendMode.ADDITIVE || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+            continue
+          }
+          val activeMatrix =
+            computePlayerPartMatrix(
+              batch = batch,
+              art = art,
+              pivots = pivots,
+              baseMatrix = playerModelMatrix,
+            )
+          Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, activeMatrix, 0)
+          Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+          GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+          GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, activeMatrix, 0)
+
           val texId =
             batch.textureKey?.let { playerSubMeshGlTextures[it] }
               ?: if (batch.solidColorRgb == null && hasPlayerActiveTexture && playerGlTextureId != 0) playerGlTextureId else 0
@@ -1003,8 +1215,299 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           }
           GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
         }
+
+        // Pass B: LightBL / LightBR & ADDITIVE parts rendered with positive alpha blending (GL_SRC_ALPHA, GL_ONE)
+        drawPlayerAdditiveBatches(
+          batches = playerDrawBatches,
+          art = art,
+          pivots = pivots,
+          baseMatrix = playerModelMatrix,
+          tailIntensity = activeTailIntensity,
+        )
       }
     }
+  }
+
+  private fun computePreviewBatchMatrix(
+    batch: DrawBatch,
+    steerDeg: Float,
+    baseMatrix: FloatArray,
+  ): FloatArray {
+    val wheelSteer = wheelSteerDegForRole(batch.role, steerDeg)
+    if (abs(wheelSteer) <= 0.01f) return baseMatrix
+    val (px, py, pz) = batch.pivotCenter
+    Matrix.setIdentityM(partLocalMatrix, 0)
+    Matrix.translateM(partLocalMatrix, 0, px, py, pz)
+    Matrix.rotateM(partLocalMatrix, 0, wheelSteer, 0f, 1f, 0f)
+    Matrix.translateM(partLocalMatrix, 0, -px, -py, -pz)
+    Matrix.multiplyMM(partWorldMatrix, 0, baseMatrix, 0, partLocalMatrix, 0)
+    return partWorldMatrix
+  }
+
+  private fun drawAdditiveBatches(
+    batches: List<DrawBatch>,
+    hiddenParts: Set<Int>,
+    steerDeg: Float,
+    baseMatrix: FloatArray,
+    tailIntensity: Float,
+    textureMap: Map<String, Int>,
+    fallbackTexId: Int,
+  ) {
+    var didConfigureBlend = false
+    for (batch in batches) {
+      if (batch.subMeshIndex in hiddenParts) continue
+      val isTailLight = batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR
+      if (!isTailLight && batch.blendMode != EvoBlendMode.ADDITIVE) continue
+      val activeIntensity = if (isTailLight) tailIntensity else 1.0f
+      if (activeIntensity <= 0.001f) continue
+
+      if (!didConfigureBlend) {
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform1i(isEmissiveHandle, 1)
+        didConfigureBlend = true
+      }
+
+      val batchMat = computePreviewBatchMatrix(batch, steerDeg, baseMatrix)
+      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, batchMat, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, batchMat, 0)
+
+      val texId =
+        batch.textureKey?.let { textureMap[it] }
+          ?: if (batch.solidColorRgb == null && fallbackTexId != 0) fallbackTexId else 0
+      if (texId != 0) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glUniform1i(texSamplerHandle, 0)
+        GLES20.glUniform1i(useTextureHandle, 1)
+        if (isTailLight) {
+          GLES20.glUniform4f(colorTintHandle, 1.0f, 0.35f, 0.25f, activeIntensity)
+        } else {
+          GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
+        }
+      } else {
+        GLES20.glUniform1i(useTextureHandle, 0)
+        if (isTailLight) {
+          GLES20.glUniform4f(flatColorHandle, 1.0f, 0.14f, 0.08f, 1.0f)
+        } else {
+          val rgb = batch.solidColorRgb
+          if (rgb != null) {
+            GLES20.glUniform4f(flatColorHandle, rgb.first, rgb.second, rgb.third, 1.0f)
+          } else {
+            GLES20.glUniform4f(flatColorHandle, 1.0f, 0.25f, 0.15f, 1.0f)
+          }
+        }
+        GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
+      }
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+    }
+
+    if (didConfigureBlend) {
+      GLES20.glDepthMask(true)
+      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+      GLES20.glUniform1i(isEmissiveHandle, 0)
+      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+    }
+  }
+
+  private fun drawPlayerAdditiveBatches(
+    batches: List<PlayerDrawBatch>,
+    art: TruckArticulationState,
+    pivots: PlayerRigPivots,
+    baseMatrix: FloatArray,
+    tailIntensity: Float,
+  ) {
+    var didConfigureBlend = false
+    for (batch in batches) {
+      val isTailLight = batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR
+      if (!isTailLight && batch.blendMode != EvoBlendMode.ADDITIVE) continue
+      val activeIntensity = if (isTailLight) tailIntensity else 1.0f
+      if (activeIntensity <= 0.001f) continue
+
+      if (!didConfigureBlend) {
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform1i(isEmissiveHandle, 1)
+        didConfigureBlend = true
+      }
+
+      val activeMatrix = computePlayerPartMatrix(batch, art, pivots, baseMatrix)
+      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, activeMatrix, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, activeMatrix, 0)
+
+      val texId =
+        batch.textureKey?.let { playerSubMeshGlTextures[it] }
+          ?: if (batch.solidColorRgb == null && hasPlayerActiveTexture && playerGlTextureId != 0) playerGlTextureId else 0
+      if (texId != 0) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glUniform1i(texSamplerHandle, 0)
+        GLES20.glUniform1i(useTextureHandle, 1)
+        if (isTailLight) {
+          GLES20.glUniform4f(colorTintHandle, 1.0f, 0.35f, 0.25f, activeIntensity)
+        } else {
+          GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
+        }
+      } else {
+        GLES20.glUniform1i(useTextureHandle, 0)
+        if (isTailLight) {
+          GLES20.glUniform4f(flatColorHandle, 1.0f, 0.14f, 0.08f, 1.0f)
+        } else {
+          val rgb = batch.solidColorRgb
+          if (rgb != null) {
+            GLES20.glUniform4f(flatColorHandle, rgb.first, rgb.second, rgb.third, 1.0f)
+          } else {
+            GLES20.glUniform4f(flatColorHandle, 1.0f, 0.25f, 0.15f, 1.0f)
+          }
+        }
+        GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
+      }
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+    }
+
+    if (didConfigureBlend) {
+      GLES20.glDepthMask(true)
+      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+      GLES20.glUniform1i(isEmissiveHandle, 0)
+      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+    }
+  }
+
+  private fun computePlayerPartMatrix(
+    batch: PlayerDrawBatch,
+    art: TruckArticulationState,
+    pivots: PlayerRigPivots,
+    baseMatrix: FloatArray,
+  ): FloatArray {
+    if (batch.role == PlayerPartRole.BODY || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+      return baseMatrix
+    }
+
+    Matrix.setIdentityM(partLocalMatrix, 0)
+    when (batch.role) {
+      PlayerPartRole.BODY,
+      PlayerPartRole.LIGHT_BL,
+      PlayerPartRole.LIGHT_BR -> return baseMatrix
+      PlayerPartRole.WHEEL_FL -> {
+        val camber = if (art.frontSuspType == SuspensionType.INDEPENDENT) 0f else art.frontAxleRollDeg
+        val steer = wheelSteerDegForRole(PlayerPartRole.WHEEL_FL, art.wheelSteerDeg)
+        applyWheelTransform(pivots.flHub, art.wheelOffsetFlModel, steer, camber, art.wheelSpinDeg)
+      }
+      PlayerPartRole.WHEEL_FR -> {
+        val camber = if (art.frontSuspType == SuspensionType.INDEPENDENT) 0f else art.frontAxleRollDeg
+        val steer = wheelSteerDegForRole(PlayerPartRole.WHEEL_FR, art.wheelSteerDeg)
+        applyWheelTransform(pivots.frHub, art.wheelOffsetFrModel, steer, camber, art.wheelSpinDeg)
+      }
+      PlayerPartRole.WHEEL_RL -> {
+        val camber = if (art.rearSuspType == SuspensionType.INDEPENDENT) 0f else art.rearAxleRollDeg
+        val steer = wheelSteerDegForRole(PlayerPartRole.WHEEL_RL, art.wheelSteerDeg)
+        applyWheelTransform(pivots.rlHub, art.wheelOffsetRlModel, steer, camber, art.wheelSpinDeg)
+      }
+      PlayerPartRole.WHEEL_RR -> {
+        val camber = if (art.rearSuspType == SuspensionType.INDEPENDENT) 0f else art.rearAxleRollDeg
+        val steer = wheelSteerDegForRole(PlayerPartRole.WHEEL_RR, art.wheelSteerDeg)
+        applyWheelTransform(pivots.rrHub, art.wheelOffsetRrModel, steer, camber, art.wheelSpinDeg)
+      }
+      PlayerPartRole.AXLE_FRONT -> {
+        applyAxleTransform(pivots.frontAxleMid, art.frontAxleHeaveModel, art.frontAxleRollDeg)
+      }
+      PlayerPartRole.AXLE_REAR -> {
+        applyAxleTransform(pivots.rearAxleMid, art.rearAxleHeaveModel, art.rearAxleRollDeg)
+      }
+      PlayerPartRole.SUSP_ARM_FL -> {
+        applyArmTransform(pivots.flHub, pivots.frontAxleMid, sign = -1f, wheelOffset = art.wheelOffsetFlModel)
+      }
+      PlayerPartRole.SUSP_ARM_FR -> {
+        applyArmTransform(pivots.frHub, pivots.frontAxleMid, sign = 1f, wheelOffset = art.wheelOffsetFrModel)
+      }
+      PlayerPartRole.SUSP_ARM_RL -> {
+        applyArmTransform(pivots.rlHub, pivots.rearAxleMid, sign = -1f, wheelOffset = art.wheelOffsetRlModel)
+      }
+      PlayerPartRole.SUSP_ARM_RR -> {
+        applyArmTransform(pivots.rrHub, pivots.rearAxleMid, sign = 1f, wheelOffset = art.wheelOffsetRrModel)
+      }
+      PlayerPartRole.SUSP_SPRING_FL -> applySpringScaleTransform(batch, art.wheelOffsetFlModel)
+      PlayerPartRole.SUSP_SPRING_FR -> applySpringScaleTransform(batch, art.wheelOffsetFrModel)
+      PlayerPartRole.SUSP_SPRING_RL -> applySpringScaleTransform(batch, art.wheelOffsetRlModel)
+      PlayerPartRole.SUSP_SPRING_RR -> applySpringScaleTransform(batch, art.wheelOffsetRrModel)
+      PlayerPartRole.SUSP_LEAF_FL -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetFlModel * 0.72f, 0f)
+      PlayerPartRole.SUSP_LEAF_FR -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetFrModel * 0.72f, 0f)
+      PlayerPartRole.SUSP_LEAF_RL -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetRlModel * 0.72f, 0f)
+      PlayerPartRole.SUSP_LEAF_RR -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetRrModel * 0.72f, 0f)
+    }
+
+    Matrix.multiplyMM(partWorldMatrix, 0, baseMatrix, 0, partLocalMatrix, 0)
+    return partWorldMatrix
+  }
+
+  private fun applyWheelTransform(
+    hub: Triple<Float, Float, Float>,
+    yOffset: Float,
+    steerDeg: Float,
+    camberDeg: Float,
+    spinDeg: Float,
+  ) {
+    val (px, py, pz) = hub
+    Matrix.translateM(partLocalMatrix, 0, px, py + yOffset, pz)
+    if (abs(camberDeg) > 0.01f) {
+      Matrix.rotateM(partLocalMatrix, 0, camberDeg, 0f, 0f, 1f)
+    }
+    if (abs(steerDeg) > 0.01f) {
+      Matrix.rotateM(partLocalMatrix, 0, steerDeg, 0f, 1f, 0f)
+    }
+    if (abs(spinDeg) > 0.01f) {
+      Matrix.rotateM(partLocalMatrix, 0, spinDeg, 1f, 0f, 0f)
+    }
+    Matrix.translateM(partLocalMatrix, 0, -px, -py, -pz)
+  }
+
+  private fun applyAxleTransform(
+    mid: Triple<Float, Float, Float>,
+    heave: Float,
+    rollDeg: Float,
+  ) {
+    val (ax, ay, az) = mid
+    Matrix.translateM(partLocalMatrix, 0, ax, ay + heave, az)
+    if (abs(rollDeg) > 0.01f) {
+      Matrix.rotateM(partLocalMatrix, 0, rollDeg, 0f, 0f, 1f)
+    }
+    Matrix.translateM(partLocalMatrix, 0, -ax, -ay, -az)
+  }
+
+  private fun applyArmTransform(
+    hub: Triple<Float, Float, Float>,
+    axleMid: Triple<Float, Float, Float>,
+    sign: Float,
+    wheelOffset: Float,
+  ) {
+    val innerX = axleMid.first + sign * 0.55f
+    val innerY = axleMid.second + 0.35f
+    val innerZ = hub.third
+    val armSpan = abs(hub.first - innerX).coerceAtLeast(0.8f)
+    val pivotDeg = sign * Math.toDegrees(atan2(wheelOffset.toDouble(), armSpan.toDouble())).toFloat()
+    Matrix.translateM(partLocalMatrix, 0, innerX, innerY, innerZ)
+    if (abs(pivotDeg) > 0.01f) {
+      Matrix.rotateM(partLocalMatrix, 0, pivotDeg, 0f, 0f, 1f)
+    }
+    Matrix.translateM(partLocalMatrix, 0, -innerX, -innerY, -innerZ)
+  }
+
+  private fun applySpringScaleTransform(
+    batch: PlayerDrawBatch,
+    wheelOffset: Float,
+  ) {
+    val topY = batch.boundMaxY
+    val height = (batch.boundMaxY - batch.boundMinY).coerceAtLeast(0.45f)
+    val scaleY = ((height - wheelOffset) / height).coerceIn(0.32f, 1.85f)
+    Matrix.translateM(partLocalMatrix, 0, 0f, topY, 0f)
+    Matrix.scaleM(partLocalMatrix, 0, 1f, scaleY, 1f)
+    Matrix.translateM(partLocalMatrix, 0, 0f, -topY, 0f)
   }
 
   private fun bindInterleavedBuffer(buf: FloatBuffer) {
@@ -1036,8 +1539,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glVertexAttrib3f(normHandle, 0f, 1f, 0f)
     GLES20.glUniform1i(useTextureHandle, 0)
     GLES20.glUniform1i(useVertexColorHandle, 0)
+    GLES20.glUniform1i(isEmissiveHandle, 1)
+    GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
     GLES20.glUniform4f(flatColorHandle, r, g, b, a)
     GLES20.glDrawArrays(GLES20.GL_LINES, 0, count)
+    GLES20.glUniform1i(isEmissiveHandle, 0)
   }
 
   private fun drawLineBufferBatches(
@@ -1058,12 +1564,24 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glVertexAttrib3f(normHandle, 0f, 1f, 0f)
     GLES20.glUniform1i(useTextureHandle, 0)
     GLES20.glUniform1i(useVertexColorHandle, 0)
+    GLES20.glUniform1i(isEmissiveHandle, 1)
+    GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
     GLES20.glUniform4f(flatColorHandle, r, g, b, a)
     for (batch in batches) {
       if (batch.subMeshIndex !in hiddenParts && batch.wireVertexCount > 0) {
+        val batchMat = computePreviewBatchMatrix(batch, previewSteerDeg, modelMatrix)
+        Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, batchMat, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, batchMat, 0)
         GLES20.glDrawArrays(GLES20.GL_LINES, batch.wireStartVertex, batch.wireVertexCount)
       }
     }
+    Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
+    Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+    GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+    GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
+    GLES20.glUniform1i(isEmissiveHandle, 0)
   }
 
   private fun buildModelGeometry(model: EvoModel3D) {
@@ -1097,9 +1615,32 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     var vertCursor = 0
     var wireCursor = 0
 
+    var frontMidZ = 1f
+    var hasFrontMidZ = false
+    var rearMidZ = -1f
+    var hasRearMidZ = false
+    var lightSumX = 0f
+    var lightSumY = 0f
+    var lightSumZ = 0f
+    var lightCount = 0
+
     model.subMeshes.forEachIndexed { meshIndex, mesh ->
+      val role = classifyTruckPartRole(mesh.name)
+      val effectiveBlend =
+        if (isRearBrakeLightPartName(mesh.name) || role == PlayerPartRole.LIGHT_BL || role == PlayerPartRole.LIGHT_BR) {
+          EvoBlendMode.ADDITIVE
+        } else {
+          mesh.blendMode
+        }
       val batchStart = vertCursor
       val wireStart = wireCursor
+      var pMinX = Float.POSITIVE_INFINITY
+      var pMinY = Float.POSITIVE_INFINITY
+      var pMinZ = Float.POSITIVE_INFINITY
+      var pMaxX = Float.NEGATIVE_INFINITY
+      var pMaxY = Float.NEGATIVE_INFINITY
+      var pMaxZ = Float.NEGATIVE_INFINITY
+
       for (face in mesh.faces) {
         val v0 = mesh.vertices[face.i0]
         val v1 = mesh.vertices[face.i1]
@@ -1107,9 +1648,18 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         val verts = arrayOf(v0, v1, v2)
 
         for (v in verts) {
-          triFloats[tIdx++] = (v.x - cx) * scale
-          triFloats[tIdx++] = (v.y - cy) * scale
-          triFloats[tIdx++] = (v.z - cz) * scale
+          val sx = (v.x - cx) * scale
+          val sy = (v.y - cy) * scale
+          val sz = (v.z - cz) * scale
+          if (sx < pMinX) pMinX = sx
+          if (sy < pMinY) pMinY = sy
+          if (sz < pMinZ) pMinZ = sz
+          if (sx > pMaxX) pMaxX = sx
+          if (sy > pMaxY) pMaxY = sy
+          if (sz > pMaxZ) pMaxZ = sz
+          triFloats[tIdx++] = sx
+          triFloats[tIdx++] = sy
+          triFloats[tIdx++] = sz
           triFloats[tIdx++] = v.nx
           triFloats[tIdx++] = v.ny
           triFloats[tIdx++] = v.nz
@@ -1135,19 +1685,45 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
       val batchCount = vertCursor - batchStart
       val batchWireCount = wireCursor - wireStart
-      if (batchCount > 0) {
+      if (batchCount > 0 && pMinX.isFinite()) {
+        val pc = Triple((pMinX + pMaxX) * 0.5f, (pMinY + pMaxY) * 0.5f, (pMinZ + pMaxZ) * 0.5f)
+        if (role == PlayerPartRole.WHEEL_FL || role == PlayerPartRole.WHEEL_FR || role == PlayerPartRole.AXLE_FRONT) {
+          frontMidZ = if (hasFrontMidZ) (frontMidZ + pc.third) * 0.5f else pc.third
+          hasFrontMidZ = true
+        } else if (role == PlayerPartRole.WHEEL_RL || role == PlayerPartRole.WHEEL_RR || role == PlayerPartRole.AXLE_REAR) {
+          rearMidZ = if (hasRearMidZ) (rearMidZ + pc.third) * 0.5f else pc.third
+          hasRearMidZ = true
+        } else if (role == PlayerPartRole.LIGHT_BL || role == PlayerPartRole.LIGHT_BR) {
+          lightSumX += pc.first
+          lightSumY += pc.second
+          lightSumZ += pc.third
+          lightCount++
+        }
         batches +=
           DrawBatch(
             subMeshIndex = meshIndex,
+            role = role,
+            blendMode = effectiveBlend,
             textureKey = mesh.textureName?.lowercase(),
             startVertex = batchStart,
             vertexCount = batchCount,
             wireStartVertex = wireStart,
             wireVertexCount = batchWireCount,
             solidColorRgb = mesh.solidColorRgb,
+            pivotCenter = pc,
           )
       }
     }
+
+    val rearSign = if (!hasFrontMidZ || !hasRearMidZ || rearMidZ <= frontMidZ) -1f else 1f
+    val rearZExtent = ((if (rearSign < 0f) model.minBounds.z else model.maxBounds.z) - cz) * scale
+    previewRearLightPos =
+      if (lightCount > 0) {
+        Triple(lightSumX / lightCount, lightSumY / lightCount, lightSumZ / lightCount + rearSign * 0.04f)
+      } else {
+        Triple(0f, 0f, rearZExtent + rearSign * 0.05f)
+      }
+    previewRearLightDir = Triple(0f, -0.22f, rearSign)
 
     meshVertexBuffer = allocateFloatBuffer(triFloats)
     meshVertexCount = totalFaces * 3
@@ -1333,6 +1909,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       playerMeshVertexBuffer = null
       playerMeshVertexCount = 0
       playerDrawBatches = emptyList()
+      playerRigPivots = PlayerRigPivots()
       return
     }
     val cx = (model.minBounds.x + model.maxBounds.x) * 0.5f
@@ -1340,48 +1917,240 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val cz = (model.minBounds.z + model.maxBounds.z) * 0.5f
 
     val triFloats = FloatArray(totalFaces * 3 * FLOATS_PER_VERTEX)
-    val batches = mutableListOf<DrawBatch>()
+    val batches = mutableListOf<PlayerDrawBatch>()
     var tIdx = 0
     var vertCursor = 0
 
-    model.subMeshes.forEachIndexed { meshIndex, mesh ->
+    class BoundsAccum {
+      var minX = Float.POSITIVE_INFINITY
+      var minY = Float.POSITIVE_INFINITY
+      var minZ = Float.POSITIVE_INFINITY
+      var maxX = Float.NEGATIVE_INFINITY
+      var maxY = Float.NEGATIVE_INFINITY
+      var maxZ = Float.NEGATIVE_INFINITY
+      fun add(x: Float, y: Float, z: Float) {
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (z < minZ) minZ = z
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+        if (z > maxZ) maxZ = z
+      }
+      fun centerOrNull(): Triple<Float, Float, Float>? =
+        if (minX.isFinite()) Triple((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f) else null
+    }
+
+    val roleBounds = HashMap<PlayerPartRole, BoundsAccum>()
+    fun writeTriangleVertices(
+      verts: List<com.example.model.EvoVertex>,
+      face: com.example.model.EvoFace,
+      role: PlayerPartRole,
+      partBounds: BoundsAccum?,
+    ) {
+      val roleAccum = roleBounds.getOrPut(role) { BoundsAccum() }
+      val v0 = verts[face.i0]
+      val v1 = verts[face.i1]
+      val v2 = verts[face.i2]
+      for (v in arrayOf(v0, v1, v2)) {
+        val px = v.x - cx
+        val py = v.y - baseY
+        val pz = v.z - cz
+        roleAccum.add(px, py, pz)
+        partBounds?.add(px, py, pz)
+        triFloats[tIdx++] = px
+        triFloats[tIdx++] = py
+        triFloats[tIdx++] = pz
+        triFloats[tIdx++] = v.nx
+        triFloats[tIdx++] = v.ny
+        triFloats[tIdx++] = v.nz
+        triFloats[tIdx++] = v.u
+        triFloats[tIdx++] = v.v
+        triFloats[tIdx++] = 0.92f
+        triFloats[tIdx++] = 0.62f
+        triFloats[tIdx++] = 0.16f
+        vertCursor++
+      }
+    }
+
+    for (mesh in model.subMeshes) {
+      if (mesh.faces.isEmpty()) continue
+      val lower = mesh.name.lowercase()
+      val texKey = mesh.textureName?.lowercase()
+
+      // 1. Submeshes that need triangle-level split (independent arms/cradle & left/right springs/shocks)
+      if (lower == "susp_front_independent" || lower == "susp_rear_independent") {
+        val isFront = lower.startsWith("susp_front")
+        val cradleFaces = if (mesh.faces.size > 12) 12 else mesh.faces.size
+        val armFacesPerSide = (mesh.faces.size - cradleFaces) / 2
+
+        if (cradleFaces > 0) {
+          val start = vertCursor
+          for (fi in 0 until cradleFaces) {
+            writeTriangleVertices(mesh.vertices, mesh.faces[fi], PlayerPartRole.BODY, null)
+          }
+          batches += PlayerDrawBatch(PlayerPartRole.BODY, mesh.blendMode, texKey, start, vertCursor - start, mesh.solidColorRgb)
+        }
+        if (armFacesPerSide > 0) {
+          val leftRole = if (isFront) PlayerPartRole.SUSP_ARM_FL else PlayerPartRole.SUSP_ARM_RL
+          val rightRole = if (isFront) PlayerPartRole.SUSP_ARM_FR else PlayerPartRole.SUSP_ARM_RR
+          val startL = vertCursor
+          for (fi in cradleFaces until cradleFaces + armFacesPerSide) {
+            writeTriangleVertices(mesh.vertices, mesh.faces[fi], leftRole, null)
+          }
+          batches += PlayerDrawBatch(leftRole, mesh.blendMode, texKey, startL, vertCursor - startL, mesh.solidColorRgb)
+
+          val startR = vertCursor
+          for (fi in cradleFaces + armFacesPerSide until mesh.faces.size) {
+            writeTriangleVertices(mesh.vertices, mesh.faces[fi], rightRole, null)
+          }
+          batches += PlayerDrawBatch(rightRole, mesh.blendMode, texKey, startR, vertCursor - startR, mesh.solidColorRgb)
+        }
+        continue
+      }
+
+      if (lower == "susp_front_shock" ||
+        lower == "susp_front_coil" ||
+        lower == "susp_front_shock_only" ||
+        lower == "susp_front_leaf" ||
+        lower == "susp_front_leaf_shock" ||
+        lower == "susp_rear_shock" ||
+        lower == "susp_rear_coil" ||
+        lower == "susp_rear_shock_only" ||
+        lower == "susp_rear_leaf" ||
+        lower == "susp_rear_leaf_shock"
+      ) {
+        val isFront = lower.startsWith("susp_front")
+        val isLeaf = lower.endsWith("_leaf")
+        val leftRole =
+          when {
+            isFront && isLeaf -> PlayerPartRole.SUSP_LEAF_FL
+            isFront -> PlayerPartRole.SUSP_SPRING_FL
+            isLeaf -> PlayerPartRole.SUSP_LEAF_RL
+            else -> PlayerPartRole.SUSP_SPRING_RL
+          }
+        val rightRole =
+          when {
+            isFront && isLeaf -> PlayerPartRole.SUSP_LEAF_FR
+            isFront -> PlayerPartRole.SUSP_SPRING_FR
+            isLeaf -> PlayerPartRole.SUSP_LEAF_RR
+            else -> PlayerPartRole.SUSP_SPRING_RR
+          }
+        val half = mesh.faces.size / 2
+        if (half > 0) {
+          val boundsL = BoundsAccum()
+          val startL = vertCursor
+          for (fi in 0 until half) {
+            writeTriangleVertices(mesh.vertices, mesh.faces[fi], leftRole, boundsL)
+          }
+          batches +=
+            PlayerDrawBatch(
+              role = leftRole,
+              blendMode = mesh.blendMode,
+              textureKey = texKey,
+              startVertex = startL,
+              vertexCount = vertCursor - startL,
+              solidColorRgb = mesh.solidColorRgb,
+              boundMinY = boundsL.minY,
+              boundMaxY = boundsL.maxY,
+            )
+
+          val boundsR = BoundsAccum()
+          val startR = vertCursor
+          for (fi in half until mesh.faces.size) {
+            writeTriangleVertices(mesh.vertices, mesh.faces[fi], rightRole, boundsR)
+          }
+          batches +=
+            PlayerDrawBatch(
+              role = rightRole,
+              blendMode = mesh.blendMode,
+              textureKey = texKey,
+              startVertex = startR,
+              vertexCount = vertCursor - startR,
+              solidColorRgb = mesh.solidColorRgb,
+              boundMinY = boundsR.minY,
+              boundMaxY = boundsR.maxY,
+            )
+        }
+        continue
+      }
+
+      // 2. Single-role submeshes: wheels, live axles, LightBL/LightBR, or chassis body
+      val role = classifyTruckPartRole(mesh.name)
+      val effectiveBlend =
+        if (isRearBrakeLightPartName(mesh.name) || role == PlayerPartRole.LIGHT_BL || role == PlayerPartRole.LIGHT_BR) {
+          EvoBlendMode.ADDITIVE
+        } else {
+          mesh.blendMode
+        }
       val batchStart = vertCursor
       for (face in mesh.faces) {
-        val v0 = mesh.vertices[face.i0]
-        val v1 = mesh.vertices[face.i1]
-        val v2 = mesh.vertices[face.i2]
-        val verts = arrayOf(v0, v1, v2)
-        for (v in verts) {
-          triFloats[tIdx++] = v.x - cx
-          triFloats[tIdx++] = v.y - baseY
-          triFloats[tIdx++] = v.z - cz
-          triFloats[tIdx++] = v.nx
-          triFloats[tIdx++] = v.ny
-          triFloats[tIdx++] = v.nz
-          triFloats[tIdx++] = v.u
-          triFloats[tIdx++] = v.v
-          triFloats[tIdx++] = 0.92f
-          triFloats[tIdx++] = 0.62f
-          triFloats[tIdx++] = 0.16f
-          vertCursor++
-        }
+        writeTriangleVertices(mesh.vertices, face, role, null)
       }
       val batchCount = vertCursor - batchStart
       if (batchCount > 0) {
         batches +=
-          DrawBatch(
-            subMeshIndex = meshIndex,
-            textureKey = mesh.textureName?.lowercase(),
+          PlayerDrawBatch(
+            role = role,
+            blendMode = effectiveBlend,
+            textureKey = texKey,
             startVertex = batchStart,
             vertexCount = batchCount,
-            wireStartVertex = 0,
-            wireVertexCount = 0,
             solidColorRgb = mesh.solidColorRgb,
           )
       }
     }
+
+    val flHub = roleBounds[PlayerPartRole.WHEEL_FL]?.centerOrNull() ?: Triple(-2.5f, 0f, 4.4f)
+    val frHub = roleBounds[PlayerPartRole.WHEEL_FR]?.centerOrNull() ?: Triple(2.5f, 0f, 4.4f)
+    val rlHub = roleBounds[PlayerPartRole.WHEEL_RL]?.centerOrNull() ?: Triple(-2.5f, 0f, -4.1f)
+    val rrHub = roleBounds[PlayerPartRole.WHEEL_RR]?.centerOrNull() ?: Triple(2.5f, 0f, -4.1f)
+    val frontMid =
+      roleBounds[PlayerPartRole.AXLE_FRONT]?.centerOrNull()
+        ?: Triple((flHub.first + frHub.first) * 0.5f, (flHub.second + frHub.second) * 0.5f, (flHub.third + frHub.third) * 0.5f)
+    val rearMid =
+      roleBounds[PlayerPartRole.AXLE_REAR]?.centerOrNull()
+        ?: Triple((rlHub.first + rrHub.first) * 0.5f, (rlHub.second + rrHub.second) * 0.5f, (rlHub.third + rrHub.third) * 0.5f)
+
+    val rearSign = if (rearMid.third <= frontMid.third) -1f else 1f
+    val lightLCenter = roleBounds[PlayerPartRole.LIGHT_BL]?.centerOrNull()
+    val lightRCenter = roleBounds[PlayerPartRole.LIGHT_BR]?.centerOrNull()
+    val rearLightPos =
+      when {
+        lightLCenter != null && lightRCenter != null ->
+          Triple(
+            (lightLCenter.first + lightRCenter.first) * 0.5f,
+            (lightLCenter.second + lightRCenter.second) * 0.5f,
+            (lightLCenter.third + lightRCenter.third) * 0.5f + rearSign * 0.25f,
+          )
+        lightLCenter != null -> Triple(0f, lightLCenter.second, lightLCenter.third + rearSign * 0.25f)
+        lightRCenter != null -> Triple(0f, lightRCenter.second, lightRCenter.third + rearSign * 0.25f)
+        else -> {
+          val bodyBounds = roleBounds[PlayerPartRole.BODY]
+          val bodyHeight = (bodyBounds?.let { it.maxY - it.minY } ?: (model.maxBounds.y - baseY)).coerceAtLeast(2.0f)
+          val bodyRearZ =
+            if (rearSign < 0f) {
+              bodyBounds?.minZ?.takeIf { it.isFinite() } ?: (model.minBounds.z - cz)
+            } else {
+              bodyBounds?.maxZ?.takeIf { it.isFinite() } ?: (model.maxBounds.z - cz)
+            }
+          Triple(0f, bodyHeight * 0.45f, bodyRearZ + rearSign * 0.25f)
+        }
+      }
+    val rearLightDir = Triple(0f, -0.22f, rearSign)
+
+    playerRigPivots =
+      PlayerRigPivots(
+        flHub = flHub,
+        frHub = frHub,
+        rlHub = rlHub,
+        rrHub = rrHub,
+        frontAxleMid = frontMid,
+        rearAxleMid = rearMid,
+        rearLightPos = rearLightPos,
+        rearLightDir = rearLightDir,
+      )
     playerMeshVertexBuffer = allocateFloatBuffer(triFloats)
-    playerMeshVertexCount = totalFaces * 3
+    playerMeshVertexCount = vertCursor
     playerDrawBatches = batches
   }
 
@@ -1687,8 +2456,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       varying vec3 vNormal;
       varying vec2 vTexCoord;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       void main() {
+        vec4 worldPos = uModelMatrix * vec4(aPosition, 1.0);
         gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
+        vWorldPos = worldPos.xyz;
         vNormal = normalize((uModelMatrix * vec4(aNormal, 0.0)).xyz);
         vTexCoord = aTexCoord;
         vColor = aColor;
@@ -1700,17 +2472,20 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       precision mediump float;
       uniform int uUseTexture;
       uniform int uUseVertexColor;
+      uniform int uIsEmissive;
       uniform vec4 uFlatColor;
+      uniform vec4 uColorTint;
       uniform vec3 uLightDir;
       uniform sampler2D uTexture;
+      uniform float uRearLightIntensity;
+      uniform vec3 uRearLightPos;
+      uniform vec3 uRearLightDir;
+      uniform float uRearLightRange;
       varying vec3 vNormal;
       varying vec2 vTexCoord;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       void main() {
-        vec3 n = normalize(vNormal);
-        float diff = max(dot(n, normalize(uLightDir)), 0.0);
-        float rim = max(dot(-n, normalize(uLightDir)), 0.0) * 0.25;
-        float lighting = 0.34 + diff * 0.66 + rim;
         vec4 baseColor = uFlatColor;
         if (uUseTexture == 1) {
           vec4 texCol = texture2D(uTexture, vTexCoord);
@@ -1719,7 +2494,35 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         } else if (uUseVertexColor == 1) {
           baseColor = vec4(vColor, 1.0);
         }
-        gl_FragColor = vec4(baseColor.rgb * lighting, baseColor.a);
+        baseColor *= uColorTint;
+
+        if (uIsEmissive == 1) {
+          gl_FragColor = baseColor;
+          return;
+        }
+
+        vec3 n = normalize(vNormal);
+        float diff = max(dot(n, normalize(uLightDir)), 0.0);
+        float rim = max(dot(-n, normalize(uLightDir)), 0.0) * 0.25;
+        float lighting = 0.34 + diff * 0.66 + rim;
+        vec3 litRgb = baseColor.rgb * lighting;
+
+        if (uRearLightIntensity > 0.001) {
+          vec3 toFrag = vWorldPos - uRearLightPos;
+          float dist = length(toFrag);
+          vec3 dir = toFrag / max(dist, 0.0001);
+          float spotCos = dot(dir, normalize(uRearLightDir));
+          float cone = smoothstep(0.55, 0.90, spotCos);
+          float dNorm = dist / max(uRearLightRange, 0.001);
+          float rangeFalloff = clamp(1.0 - dNorm, 0.0, 1.0);
+          float atten = (rangeFalloff * rangeFalloff) / (1.0 + dNorm * dNorm * 3.5);
+          float facing = max(dot(n, -dir), 0.22);
+          float beam = cone * atten * facing * uRearLightIntensity * 1.45;
+          vec3 redBeam = vec3(1.0, 0.08, 0.04) * beam;
+          litRgb += redBeam * mix(vec3(0.45), baseColor.rgb + vec3(0.35), 0.55);
+        }
+
+        gl_FragColor = vec4(litRgb, baseColor.a);
       }
       """.trimIndent()
 

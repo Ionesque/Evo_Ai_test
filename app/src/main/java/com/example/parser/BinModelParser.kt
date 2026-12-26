@@ -1,10 +1,12 @@
 package com.example.parser
 
+import com.example.model.EvoBlendMode
 import com.example.model.EvoFace
 import com.example.model.EvoModel3D
 import com.example.model.EvoSubMesh
 import com.example.model.EvoVertex
 import com.example.model.Vec3
+import com.example.model.isRearBrakeLightPartName
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -251,7 +253,15 @@ object BinModelParser {
     val subMeshes =
       subMeshBuckets.values
         .filter { it.vertices.isNotEmpty() && it.faces.isNotEmpty() }
-        .map { EvoSubMesh(it.name, it.textureName, it.vertices, it.faces) }
+        .map {
+          EvoSubMesh(
+            name = it.name,
+            textureName = it.textureName,
+            vertices = it.vertices,
+            faces = it.faces,
+            blendMode = if (isRearBrakeLightPartName(it.name)) EvoBlendMode.ADDITIVE else EvoBlendMode.OPAQUE,
+          )
+        }
 
     var minX = Float.POSITIVE_INFINITY
     var minY = Float.POSITIVE_INFINITY

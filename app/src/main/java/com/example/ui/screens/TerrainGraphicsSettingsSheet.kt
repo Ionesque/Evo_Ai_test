@@ -205,23 +205,25 @@ fun TerrainGraphicsSettingsSheet(
         )
       }
 
-      // Terrain Resolution (Detail ring subdivision — never caps distance)
+      // Terrain Resolution (Locked to 4×4 for ground collision mesh)
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SettingHeaderRow(
           title = "Terrain Resolution",
-          badge = "${uiState.terrainSubdivision.label} sub-grid",
+          badge = "4×4 Locked",
           badgeColor = TelemetryBlue,
-          subtitle = "Applied up to $detailDist pts without capping range",
+          subtitle = "Ground collision & detail mesh locked to 4×4 up to $detailDist pts",
         )
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           TerrainSubdivision.entries.forEach { sub ->
+            val isLockedFull = sub == TerrainSubdivision.FULL
             FilterChip(
-              selected = uiState.terrainSubdivision == sub,
-              onClick = { onChangeSubdivision(sub) },
-              label = { Text("${sub.label}${if (sub == TerrainSubdivision.FULL) " (Native)" else ""}") },
+              selected = isLockedFull,
+              enabled = isLockedFull,
+              onClick = { onChangeSubdivision(TerrainSubdivision.FULL) },
+              label = { Text("${sub.label}${if (isLockedFull) " (Collision)" else ""}") },
               colors =
                 FilterChipDefaults.filterChipColors(
                   selectedContainerColor = TelemetryBlue.copy(alpha = 0.26f),

@@ -225,21 +225,23 @@ fun TrackExplorerPanel(
         }
       }
 
-      // Tile Sub-Grid Resolution (native Evo/MTM is 4×4)
+      // Tile Sub-Grid Resolution (locked to 4×4 ground collision mesh)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Text(
-          text = "Sub-grid (${effectiveSteps}×${effectiveSteps}):",
+          text = "Sub-grid (${effectiveSteps}×${effectiveSteps} collision):",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         TerrainSubdivision.entries.forEach { sub ->
+          val isLockedFull = sub == TerrainSubdivision.FULL
           FilterChip(
-            selected = uiState.terrainSubdivision == sub,
-            onClick = { onChangeSubdivision(sub) },
+            selected = isLockedFull,
+            enabled = isLockedFull,
+            onClick = { onChangeSubdivision(TerrainSubdivision.FULL) },
             label = { Text(sub.label) },
             modifier = Modifier.testTag("track_subdiv_${sub.steps}x${sub.steps}"),
           )

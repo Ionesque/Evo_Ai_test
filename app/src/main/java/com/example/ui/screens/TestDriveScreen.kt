@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -91,6 +92,7 @@ fun TestDriveScreen(
   onStepDrive: (throttle: Float, brakeReverse: Float, steer: Float, dtSec: Float) -> Unit,
   onResetDrive: () -> Unit,
   onToggleLowRange: () -> Unit,
+  onToggleHeadlights: () -> Unit,
   onToggleChaseCamera: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
   modifier: Modifier = Modifier,
@@ -167,6 +169,26 @@ fun TestDriveScreen(
         playerPitchDeg = driveState.pitchDeg,
         playerRollDeg = driveState.rollDeg,
         playerYOffsetWorld = driveState.yOffsetWorld,
+        playerArticulation =
+          com.example.render.TruckArticulationState(
+            wheelSteerDeg = driveState.wheelSteerDeg,
+            wheelSpinDeg = driveState.wheelSpinDeg,
+            wheelOffsetFlModel = driveState.wheelOffsetFlModel,
+            wheelOffsetFrModel = driveState.wheelOffsetFrModel,
+            wheelOffsetRlModel = driveState.wheelOffsetRlModel,
+            wheelOffsetRrModel = driveState.wheelOffsetRrModel,
+            frontAxleHeaveModel = driveState.frontAxleHeaveModel,
+            frontAxleRollDeg = driveState.frontAxleRollDeg,
+            rearAxleHeaveModel = driveState.rearAxleHeaveModel,
+            rearAxleRollDeg = driveState.rearAxleRollDeg,
+            frontSuspType = profile.frontSuspType,
+            rearSuspType = profile.rearSuspType,
+            tailLightIntensity =
+              com.example.data.TruckDrivePhysics.computeTailLightIntensity(
+                isBraking = driveState.isBraking,
+                headlightsEnabled = uiState.driveHeadlightsEnabled,
+              ),
+          ),
         chaseCameraEnabled = uiState.driveChaseCameraEnabled,
         modifier = Modifier.fillMaxSize().testTag("drive_gl_viewport"),
       )
@@ -236,6 +258,20 @@ fun TestDriveScreen(
                     selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                   ),
                 modifier = Modifier.testTag("drive_low_range_chip"),
+              )
+            }
+            item {
+              FilterChip(
+                selected = uiState.driveHeadlightsEnabled,
+                onClick = onToggleHeadlights,
+                leadingIcon = { Icon(Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text(if (uiState.driveHeadlightsEnabled) "Lights On" else "Lights") },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SignalCrimson.copy(alpha = 0.24f),
+                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                  ),
+                modifier = Modifier.testTag("drive_headlights_chip"),
               )
             }
             item {

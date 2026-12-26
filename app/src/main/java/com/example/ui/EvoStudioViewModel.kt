@@ -107,7 +107,7 @@ data class EvoStudioUiState(
   val showTrackWaypoints: Boolean = true,
   val showCollisionBoxes: Boolean = true,
   val terrainSurfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
-  val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  val terrainSubdivision: TerrainSubdivision = TerrainSubdivision.FULL,
   val freeCameraEnabled: Boolean = false,
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
@@ -117,6 +117,7 @@ data class EvoStudioUiState(
   val drivePhysicsProfile: TruckPhysicsProfile = TruckPhysicsProfile.fromSpec(null),
   val driveState: TruckDriveState = TruckDriveState(),
   val driveChaseCameraEnabled: Boolean = true,
+  val driveHeadlightsEnabled: Boolean = false,
 
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
@@ -127,6 +128,8 @@ data class EvoStudioUiState(
   val frontSpringOverride: SpringType? = null,
   val rearSpringOverride: SpringType? = null,
   val truckSteeringAngle: Float = 0f,
+  val truckPreviewHeadlightsEnabled: Boolean = false,
+  val truckPreviewBrakeActive: Boolean = false,
   val selectedPaintIndex: Int = 0,
   val applyTruckPaintTint: Boolean = true,
   val opaAsPaintMask: Boolean = true,
@@ -710,7 +713,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             )
           }
           val text = repository.readAssetText(item.source)
-          val initialDrive = TruckDrivePhysics.initialStateForTrack(track)
+          val initialDrive = TruckDrivePhysics.initialStateForTrack(track, _uiState.value.terrainSurfaceMode)
           val initX = initialDrive.tileX
           val initZ = initialDrive.tileZ
 
@@ -776,6 +779,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           profile = st.drivePhysicsProfile,
           track = track,
           dtSec = dtSec,
+          surfaceMode = st.terrainSurfaceMode,
         )
       st.copy(driveState = nextDrive)
     }
@@ -784,7 +788,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   fun resetTestDrive() {
     if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
-      val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack)
+      val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack, st.terrainSurfaceMode)
       st.copy(driveState = initial.copy(lowRange = st.driveState.lowRange))
     }
   }
@@ -799,6 +803,24 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   fun toggleDriveChaseCamera() {
     _uiState.update { st ->
       st.copy(driveChaseCameraEnabled = !st.driveChaseCameraEnabled)
+    }
+  }
+
+  fun toggleDriveHeadlights() {
+    _uiState.update { st ->
+      st.copy(driveHeadlightsEnabled = !st.driveHeadlightsEnabled)
+    }
+  }
+
+  fun toggleTruckPreviewHeadlights() {
+    _uiState.update { st ->
+      st.copy(truckPreviewHeadlightsEnabled = !st.truckPreviewHeadlightsEnabled)
+    }
+  }
+
+  fun toggleTruckPreviewBrake() {
+    _uiState.update { st ->
+      st.copy(truckPreviewBrakeActive = !st.truckPreviewBrakeActive)
     }
   }
 
@@ -1063,11 +1085,11 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
-  fun setTerrainSubdivision(subdivision: TerrainSubdivision) {
+  fun setTerrainSubdivision(@Suppress("UNUSED_PARAMETER") subdivision: TerrainSubdivision) {
     if (_uiState.value.isTrackLoading) return
-    // Rendering distance is defined strictly by altitude points, never capped by subdivision.
+    // Ground collision & detail mesh subdivisions are locked to 4×4 regardless of visual appearance.
     _uiState.update { st ->
-      st.copy(terrainSubdivision = subdivision)
+      st.copy(terrainSubdivision = TerrainSubdivision.FULL)
     }
   }
 
@@ -1376,7 +1398,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
           0f
         }
-      val initialDrive = TruckDrivePhysics.initialStateForTrack(track)
+      val initialDrive = TruckDrivePhysics.initialStateForTrack(track, _uiState.value.terrainSurfaceMode)
       _uiState.update {
         it.copy(
           activeTrackItem = initialTrackItem,

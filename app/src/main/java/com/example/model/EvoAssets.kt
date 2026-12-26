@@ -62,6 +62,20 @@ data class EvoFace(
   val textureIndex: Int = 0,
 )
 
+enum class EvoBlendMode {
+  OPAQUE,
+  ALPHA,
+  ADDITIVE,
+}
+
+fun isRearBrakeLightPartName(name: String): Boolean {
+  val clean = name.trim().lowercase()
+  return clean == "lightbl" ||
+    clean == "lightbr" ||
+    clean.endsWith("_lightbl") ||
+    clean.endsWith("_lightbr")
+}
+
 data class EvoSubMesh(
   val name: String,
   val textureName: String?,
@@ -69,6 +83,7 @@ data class EvoSubMesh(
   val faces: List<EvoFace>,
   val solidColorRgb: Triple<Float, Float, Float>? = null,
   val animationFrames: List<List<EvoVertex>> = emptyList(),
+  val blendMode: EvoBlendMode = EvoBlendMode.OPAQUE,
 )
 
 data class EvoModel3D(
@@ -241,7 +256,7 @@ data class TerrainGraphicsSettings(
   val detailTileTextureSize: Int = DEFAULT_DETAIL_TEX_SIZE,
   val distantTextureSize: Int = DEFAULT_DISTANT_TEX_SIZE,
   val surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
-  val subdivision: TerrainSubdivision = TerrainSubdivision.MEDIUM,
+  val subdivision: TerrainSubdivision = TerrainSubdivision.FULL,
   val cameraCullingEnabled: Boolean = false,
 ) {
   fun normalized(): TerrainGraphicsSettings {
@@ -256,6 +271,7 @@ data class TerrainGraphicsSettings(
       distantDistance = safeDistant,
       detailTileTextureSize = safeTileTex,
       distantTextureSize = safeDistantTex,
+      subdivision = TerrainSubdivision.FULL,
     )
   }
 

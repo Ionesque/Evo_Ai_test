@@ -1006,8 +1006,8 @@ class ExampleRobolectricTest {
       )
     assertTrue("Expected endless mesh built across wrap seam", mesh != null)
     assertEquals(com.example.model.TerrainSurfaceMode.SPLINE_EVO, mesh!!.effectiveSurfaceMode)
-    assertEquals(2, mesh.effectiveSubdivisionSteps)
-    assertEquals(80 * 80 * 4 * 6, mesh.triVertexCount)
+    assertEquals(4, mesh.effectiveSubdivisionSteps)
+    assertEquals(80 * 80 * 16 * 6, mesh.triVertexCount)
     assertEquals(254, mesh.centerTileX)
     assertEquals(1, mesh.centerTileZ)
     assertTrue("Expected shadow tiles detected from ZONA.SDW", mesh.shadowedTileCount >= 0)
@@ -1340,8 +1340,9 @@ class ExampleRobolectricTest {
 
     // Verify second tile (tx=1, tz=0 -> clr index 1, rot=2, Y-flipped V)
     // Native rot=2: p00=(u1,v1), p10=(u0,v1), p01=(u1,v0) -> u00 > u10 and v00 < v01
+    // Subdivisions are locked to 4×4 (16 sub-quads = 96 vertices per tile).
     // Second tile has useDiag00To11 = false: tri1 = (p00, p01, p10)
-    val t2Base = 6 * stride
+    val t2Base = 16 * 6 * stride
     val t2u00 = mesh.triFloats[t2Base + 0 * stride + 6]
     val t2v00 = mesh.triFloats[t2Base + 0 * stride + 7]
     val t2v01 = mesh.triFloats[t2Base + 1 * stride + 7]
@@ -1583,7 +1584,7 @@ class ExampleRobolectricTest {
     assertEquals(400, unculled.cullStats.visibleDetailTiles)
     assertEquals(1600, unculled.cullStats.totalDistantTiles)
     assertEquals(1600, unculled.cullStats.visibleDistantTiles)
-    assertEquals(400 * 4 * 6, unculled.triVertexCount)
+    assertEquals(400 * 16 * 6, unculled.triVertexCount)
     assertEquals(1600 * 6, unculled.distantTriVertexCount) // Full unculled distant mesh @ 1×1
     // Distant vertices are offset vertically downward by DISTANT_WORLD_Y_OFFSET relative to detail terrain
     assertEquals(
@@ -1836,5 +1837,315 @@ class ExampleRobolectricTest {
       assertTrue("Expected non-decreasing progress", progressValues[i] >= progressValues[i - 1])
     }
     assertTrue(track.name.isNotBlank())
+  }
+
+  @Test
+  fun `subdivisions locked to 4x4, collision mesh matches 4x4 surface, and wheels move by suspension type`() {
+    // 1. Subdivisions are locked to 4 regardless of visual preset or surface mode
+    for (mode in com.example.model.TerrainSurfaceMode.entries) {
+      for (sub in com.example.model.TerrainSubdivision.entries) {
+        assertEquals(
+          "Subdivision must be locked to 4 for $mode/$sub",
+          4,
+          com.example.render.EndlessTerrainBuilder.effectiveSubdivisionSteps(mode, sub, 40),
+        )
+      }
+    }
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    vm.setTerrainSubdivision(com.example.model.TerrainSubdivision.LOW)
+    assertEquals(com.example.model.TerrainSubdivision.FULL, vm.uiState.value.terrainSubdivision)
+
+    // 2. 4x4 Ground Collision Mesh height matches TerrainSplineProcessor 4x4 sub-grid vertices (SPLINE_EVO & FLATTEN_MTM)
+    val grid = 16
+    val heights = FloatArray(grid * grid) { 10f }
+    // Create a pronounced ridge & asymmetric bump at tile (8, 8)
+    heights[8 * grid + 8] = 18f
+    heights[8 * grid + 9] = 12f
+    heights[9 * grid + 8] = 14f
+    heights[9 * grid + 9] = 10f
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 10f,
+        maxHeightFt = 18f,
+        clrIndices = IntArray(grid * grid) { 0 },
+        sdwIndices = null,
+        texEntries = listOf(com.example.model.TrackTileTexEntry(0, 0, 0, "t.raw", false)),
+        baseTextureCount = 1,
+        shadowTextureCount = 0,
+      )
+    val splinePatch =
+      com.example.render.TerrainSplineProcessor.buildSubGrid(
+        terrain = terrain,
+        minTileX = 8,
+        minTileZ = 8,
+        tilesX = 1,
+        tilesZ = 1,
+        requestedMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        sitVersion = 3,
+      )
+    // Exact sub-grid point (subX=2, subZ=1 -> fx=0.5, fz=0.25) must match SubGridPatch
+    val sampledSpline =
+      com.example.render.TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrain,
+        tileX = 8.5f,
+        tileZ = 8.25f,
+        requestedMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
+        sitVersion = 3,
+      )
+    assertEquals(splinePatch.heightAtSub(0, 0, 2, 1), sampledSpline, 0.01f)
+
+    val flattenPatch =
+      com.example.render.TerrainSplineProcessor.buildSubGrid(
+        terrain = terrain,
+        minTileX = 8,
+        minTileZ = 8,
+        tilesX = 1,
+        tilesZ = 1,
+        requestedMode = com.example.model.TerrainSurfaceMode.FLATTEN_MTM,
+        sitVersion = 2,
+      )
+    val sampledFlatten =
+      com.example.render.TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrain,
+        tileX = 8.25f,
+        tileZ = 8.75f,
+        requestedMode = com.example.model.TerrainSurfaceMode.FLATTEN_MTM,
+        sitVersion = 2,
+      )
+    assertEquals(flattenPatch.heightAtSub(0, 0, 1, 3), sampledFlatten, 0.01f)
+
+    // 3. Wheel & suspension articulation differs cleanly between INDEPENDENT and LIVE_AXLE over asymmetric bumps
+    val track =
+      com.example.model.EvoTrackData(
+        name = "BumpTest",
+        formatLabel = "SIT",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+      )
+
+    val baseSpec =
+      com.example.model.EvoTruckSpec(
+        name = "Articulation Rig",
+        horsepower = 300f,
+        torque = 360f,
+        dryWeight = 3600f,
+        modelRef = null,
+        tireModelRef = null,
+        specs = emptyList(),
+        wheelbaseFt = 9.0f,
+        frontTrackFt = 6.0f,
+        rearTrackFt = 6.0f,
+        maxCompressionFt = 1.4f,
+        frontSuspType = SuspensionType.INDEPENDENT,
+        rearSuspType = SuspensionType.LIVE_AXLE,
+      )
+    val ifsRearLiveProfile = com.example.data.TruckPhysicsProfile.fromSpec(baseSpec)
+    assertEquals(SuspensionType.INDEPENDENT, ifsRearLiveProfile.frontSuspType)
+    assertEquals(SuspensionType.LIVE_AXLE, ifsRearLiveProfile.rearSuspType)
+
+    // Place truck right next to asymmetric bump at (8.0, 8.0) with gas + right steering
+    var state =
+      com.example.data.TruckDriveState(
+        tileX = 8.12f,
+        tileZ = 8.35f,
+        headingDeg = 0f,
+      )
+    val driveInput = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0.8f)
+    repeat(12) {
+      state = com.example.data.TruckDrivePhysics.step(state, driveInput, ifsRearLiveProfile, track, 0.02f)
+    }
+
+    // Front = INDEPENDENT -> no solid axle heave or roll, independent wheel offsets, active steering & rolling spin
+    assertEquals(0f, state.frontAxleHeaveModel, 0.0001f)
+    assertEquals(0f, state.frontAxleRollDeg, 0.0001f)
+    assertTrue("Expected positive steering angle during right steer", state.wheelSteerDeg > 10f)
+    assertTrue("Expected wheel spin angle to advance when accelerating", state.wheelSpinDeg > 1f)
+
+    // Rear = LIVE_AXLE -> tilted solid axle beam with non-zero roll coupling
+    assertTrue(
+      "Expected non-zero rear live-axle roll over uneven terrain (was ${state.rearAxleRollDeg})",
+      kotlin.math.abs(state.rearAxleRollDeg) > 0.1f,
+    )
+    // Verify coupled live-axle wheel geometry matches axleHeave ± halfTrack * sin(roll)
+    val expectedDiff = ifsRearLiveProfile.trackWidthFt * kotlin.math.sin(Math.toRadians(state.rearAxleRollDeg.toDouble())).toFloat()
+    val actualDiff = state.wheelOffsetRrModel - state.wheelOffsetRlModel
+    assertEquals(expectedDiff, actualDiff, 0.05f)
+
+    // Compare front LIVE_AXLE override -> produces non-zero front axle roll over the same uneven terrain
+    val solidFrontProfile = ifsRearLiveProfile.copy(frontSuspType = SuspensionType.LIVE_AXLE)
+    var solidState =
+      com.example.data.TruckDriveState(
+        tileX = 8.12f,
+        tileZ = 8.35f,
+        headingDeg = 0f,
+      )
+    repeat(12) {
+      solidState = com.example.data.TruckDrivePhysics.step(solidState, driveInput, solidFrontProfile, track, 0.02f)
+    }
+    assertTrue(
+      "Expected non-zero front live-axle roll over asymmetric bump (was ${solidState.frontAxleRollDeg})",
+      kotlin.math.abs(solidState.frontAxleRollDeg) > 0.1f,
+    )
+  }
+
+  @Test
+  fun `only front wheels steer, LightBL and LightBR use additive blend, and tail light honors brake and headlights`() {
+    // 1. Only front wheels steer; rear wheels & body stay strictly at 0 degrees
+    assertEquals(com.example.render.PlayerPartRole.WHEEL_FL, com.example.render.classifyTruckPartRole("xtire16L_Front Left"))
+    assertEquals(com.example.render.PlayerPartRole.WHEEL_FR, com.example.render.classifyTruckPartRole("xtire16R_Front Right"))
+    assertEquals(com.example.render.PlayerPartRole.WHEEL_RL, com.example.render.classifyTruckPartRole("xtire16L_Rear Left"))
+    assertEquals(com.example.render.PlayerPartRole.WHEEL_RR, com.example.render.classifyTruckPartRole("xtire16R_Rear Right"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_BL, com.example.render.classifyTruckPartRole("LightBL"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_BR, com.example.render.classifyTruckPartRole("xbody_lightbr"))
+
+    assertEquals(-25f, com.example.render.wheelSteerDegForRole(com.example.render.PlayerPartRole.WHEEL_FL, 25f), 0.001f)
+    assertEquals(-25f, com.example.render.wheelSteerDegForRole(com.example.render.PlayerPartRole.WHEEL_FR, 25f), 0.001f)
+    assertEquals(0f, com.example.render.wheelSteerDegForRole(com.example.render.PlayerPartRole.WHEEL_RL, 25f), 0.001f)
+    assertEquals(0f, com.example.render.wheelSteerDegForRole(com.example.render.PlayerPartRole.WHEEL_RR, 25f), 0.001f)
+    assertEquals(0f, com.example.render.wheelSteerDegForRole(com.example.render.PlayerPartRole.BODY, 25f), 0.001f)
+
+    // 2. LightBL / LightBR always parse as EvoBlendMode.ADDITIVE (positive alpha blending) in both C3DModel & SMF v2
+    val c3dSmf =
+      """
+      C3DModel
+      9
+      3
+      OPAQUE
+      3
+      1
+      chassis
+      3,1,1,0
+      1.0,1.0,32.0,0,0,body.raw
+      0,0,0, 0,1,0, 0,0
+      1,0,0, 0,1,0, 1,0
+      0,1,0, 0,1,0, 0.5,1
+      0,1,2
+      LightBL
+      3,1,1,0
+      1.0,1.0,32.0,0,0,light.raw
+      -0.8,1,-2, 0,0,-1, 0,0
+      -0.6,1,-2, 0,0,-1, 1,0
+      -0.7,1.2,-2, 0,0,-1, 0.5,1
+      0,1,2
+      LightBR
+      3,1,1,0
+      1.0,1.0,32.0,0,0,light.raw
+      0.6,1,-2, 0,0,-1, 0,0
+      0.8,1,-2, 0,0,-1, 1,0
+      0.7,1.2,-2, 0,0,-1, 0.5,1
+      0,1,2
+      """.trimIndent()
+    val parsedC3d = com.example.parser.SmfModelParser.parse("truck.smf", c3dSmf)
+    val chassisSub = parsedC3d.subMeshes.first { it.name == "chassis" }
+    val lightBlSub = parsedC3d.subMeshes.first { it.name == "LightBL" }
+    val lightBrSub = parsedC3d.subMeshes.first { it.name == "LightBR" }
+    assertEquals(com.example.model.EvoBlendMode.OPAQUE, chassisSub.blendMode)
+    assertEquals(com.example.model.EvoBlendMode.ADDITIVE, lightBlSub.blendMode)
+    assertEquals(com.example.model.EvoBlendMode.ADDITIVE, lightBrSub.blendMode)
+
+    val v2Smf =
+      """
+      version 2
+      part body
+      blend opaque
+      v 0 0 0 0 1 0 0 0
+      v 1 0 0 0 1 0 1 0
+      v 0 1 0 0 1 0 0 1
+      f 0 1 2
+      part LightBL
+      blend additive
+      v -0.8 1 -2 0 0 -1 0 0
+      v -0.6 1 -2 0 0 -1 1 0
+      v -0.7 1.2 -2 0 0 -1 0.5 1
+      f 0 1 2
+      part LightBR
+      v 0.6 1 -2 0 0 -1 0 0
+      v 0.8 1 -2 0 0 -1 1 0
+      v 0.7 1.2 -2 0 0 -1 0.5 1
+      f 0 1 2
+      """.trimIndent()
+    val parsedV2 = com.example.parser.SmfModelParser.parse("v2truck.smf", v2Smf)
+    assertEquals(com.example.model.EvoBlendMode.OPAQUE, parsedV2.subMeshes.first { it.name == "body" }.blendMode)
+    assertEquals(com.example.model.EvoBlendMode.ADDITIVE, parsedV2.subMeshes.first { it.name == "LightBL" }.blendMode)
+    assertEquals(com.example.model.EvoBlendMode.ADDITIVE, parsedV2.subMeshes.first { it.name == "LightBR" }.blendMode)
+
+    // 3. Brightness rules: 1.0 when braking (lights on or off), 0.5 when headlights on without brake, 0.0 when both off
+    assertEquals(0.0f, com.example.data.TruckDrivePhysics.computeTailLightIntensity(isBraking = false, headlightsEnabled = false), 0.001f)
+    assertEquals(0.5f, com.example.data.TruckDrivePhysics.computeTailLightIntensity(isBraking = false, headlightsEnabled = true), 0.001f)
+    assertEquals(1.0f, com.example.data.TruckDrivePhysics.computeTailLightIntensity(isBraking = true, headlightsEnabled = false), 0.001f)
+    assertEquals(1.0f, com.example.data.TruckDrivePhysics.computeTailLightIntensity(isBraking = true, headlightsEnabled = true), 0.001f)
+
+    // 4. Physics braking state sets isBraking = true while decelerating from forward motion
+    val grid = 16
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = FloatArray(grid * grid) { 10f },
+        minHeightFt = 10f,
+        maxHeightFt = 10f,
+        clrIndices = IntArray(grid * grid) { 0 },
+        sdwIndices = null,
+        texEntries = emptyList(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+    val track =
+      com.example.model.EvoTrackData(
+        name = "BrakeLightTrack",
+        formatLabel = "SIT",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+      )
+    val profile = com.example.data.TruckPhysicsProfile.fromSpec(null)
+    val movingForward = com.example.data.TruckDriveState(tileX = 8f, tileZ = 8f, speedFtPerSec = 30f)
+    val brakingStep =
+      com.example.data.TruckDrivePhysics.step(
+        state = movingForward,
+        input = com.example.data.TruckDriveInput(throttle = 0f, brakeReverse = 1f, steer = 0f),
+        profile = profile,
+        track = track,
+        dtSec = 0.02f,
+      )
+    assertTrue("Expected isBraking = true while applying brake from forward speed", brakingStep.isBraking)
+    val coastingStep =
+      com.example.data.TruckDrivePhysics.step(
+        state = movingForward,
+        input = com.example.data.TruckDriveInput(throttle = 0f, brakeReverse = 0f, steer = 0f),
+        profile = profile,
+        track = track,
+        dtSec = 0.02f,
+      )
+    assertTrue("Expected isBraking = false when coasting", !coastingStep.isBraking)
   }
 }

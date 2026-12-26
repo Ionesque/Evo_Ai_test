@@ -313,6 +313,8 @@ fun Evo4x4StudioApp(
                 onToggleEquippedPart = { partId -> viewModel.toggleTruckEquippedPart(partId) },
                 onResetEquippedParts = { viewModel.resetTruckEquippedParts() },
                 onToggleWireframe = { viewModel.toggleWireframe() },
+                onToggleHeadlights = { viewModel.toggleTruckPreviewHeadlights() },
+                onToggleBrakePreview = { viewModel.toggleTruckPreviewBrake() },
                 onOpenFullStage = { navigateToTab(EvoRoute.VIEWPORT) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
               )
@@ -359,6 +361,7 @@ fun Evo4x4StudioApp(
                 },
                 onResetDrive = { viewModel.resetTestDrive() },
                 onToggleLowRange = { viewModel.toggleDriveLowRange() },
+                onToggleHeadlights = { viewModel.toggleDriveHeadlights() },
                 onToggleChaseCamera = { viewModel.toggleDriveChaseCamera() },
                 onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
               )

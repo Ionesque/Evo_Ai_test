@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Polyline
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -61,6 +63,7 @@ import com.example.render.Evo3DViewport
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.CanyonRust
 import com.example.ui.theme.SageTeal
+import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.TelemetryBlue
 import com.example.ui.theme.TrailAmber
 
@@ -84,6 +87,8 @@ fun TruckPreviewScreen(
   onToggleEquippedPart: (String) -> Unit,
   onResetEquippedParts: () -> Unit,
   onToggleWireframe: () -> Unit,
+  onToggleHeadlights: () -> Unit,
+  onToggleBrakePreview: () -> Unit,
   onOpenFullStage: () -> Unit,
   onOpenSource: () -> Unit,
   modifier: Modifier = Modifier,
@@ -170,6 +175,12 @@ fun TruckPreviewScreen(
                 wireframe = uiState.wireframeEnabled,
                 autoRotate = uiState.autoRotateEnabled,
                 showGrid = uiState.showGridEnabled,
+                previewWheelSteerDeg = uiState.truckSteeringAngle * 30f,
+                previewTailLightIntensity =
+                  com.example.data.TruckDrivePhysics.computeTailLightIntensity(
+                    isBraking = uiState.truckPreviewBrakeActive,
+                    headlightsEnabled = uiState.truckPreviewHeadlightsEnabled,
+                  ),
                 modifier = Modifier.fillMaxSize().testTag("truck_gl_viewport"),
               )
               Surface(
@@ -374,19 +385,45 @@ fun TruckPreviewScreen(
               }
 
               // Action row
-              Row(
+              FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
               ) {
                 Button(
                   onClick = onOpenFullStage,
                   colors = ButtonDefaults.buttonColors(containerColor = TrailAmber),
-                  modifier = Modifier.weight(1f).testTag("open_truck_stage_button"),
+                  modifier = Modifier.testTag("open_truck_stage_button"),
                 ) {
                   Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
                   Text("Full 3D Stage & Parts")
                 }
+                FilterChip(
+                  selected = uiState.truckPreviewHeadlightsEnabled,
+                  onClick = onToggleHeadlights,
+                  leadingIcon = { Icon(Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Lights") },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = TrailAmber.copy(alpha = 0.24f),
+                      selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                  modifier = Modifier.testTag("truck_preview_lights_chip"),
+                )
+                FilterChip(
+                  selected = uiState.truckPreviewBrakeActive,
+                  onClick = onToggleBrakePreview,
+                  leadingIcon = { Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Brake") },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = SignalCrimson.copy(alpha = 0.26f),
+                      selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                  modifier = Modifier.testTag("truck_preview_brake_chip"),
+                )
                 FilterChip(
                   selected = uiState.wireframeEnabled,
                   onClick = onToggleWireframe,

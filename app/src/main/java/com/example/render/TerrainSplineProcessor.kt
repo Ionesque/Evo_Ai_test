@@ -67,6 +67,189 @@ object TerrainSplineProcessor {
   fun s75(p0: Int, p1: Int, p2: Int, p3: Int): Int =
     clampY((-3 * p0 + 29 * p1 + 111 * p2 - 9 * p3 + 64) shr 7)
 
+  /**
+   * Samples the exact ground collision height in feet at continuous `(tileX, tileZ)` using the
+   * 4×4 subdivided terrain triangles (`SPLINE_EVO`, `FLATTEN_MTM`, or `RAW` 4×4) and matching
+   * alternating-tile diagonal splits `(wx and 1) == (wz and 1)`.
+   */
+  fun sampleSubdividedHeightFt(
+    terrain: TrackTerrainData,
+    tileX: Float,
+    tileZ: Float,
+    requestedMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    scratch25: IntArray? = null,
+  ): Float {
+    val wx = kotlin.math.floor(tileX.toDouble()).toInt()
+    val wz = kotlin.math.floor(tileZ.toDouble()).toInt()
+    val fx = (tileX - wx).coerceIn(0f, 1f)
+    val fz = (tileZ - wz).coerceIn(0f, 1f)
+
+    val grid25 = if (scratch25 != null && scratch25.size >= 25) scratch25 else IntArray(25)
+    computeSingleTile5x5(
+      terrain = terrain,
+      wx = wx,
+      wz = wz,
+      requestedMode = requestedMode,
+      sitVersion = sitVersion,
+      out25 = grid25,
+    )
+
+    val sxF = fx * SUB_GRID
+    val szF = fz * SUB_GRID
+    val sx = sxF.toInt().coerceIn(0, SUB_GRID - 1)
+    val sz = szF.toInt().coerceIn(0, SUB_GRID - 1)
+    val u = (sxF - sx).coerceIn(0f, 1f)
+    val v = (szF - sz).coerceIn(0f, 1f)
+
+    val r0 = sz * 5 + sx
+    val r1 = (sz + 1) * 5 + sx
+    val h00 = grid25[r0] / RAW_UNITS_PER_FT
+    val h10 = grid25[r0 + 1] / RAW_UNITS_PER_FT
+    val h01 = grid25[r1] / RAW_UNITS_PER_FT
+    val h11 = grid25[r1 + 1] / RAW_UNITS_PER_FT
+
+    val useDiag00To11 = (wx and 1) == (wz and 1)
+    return if (useDiag00To11) {
+      if (v >= u) {
+        h00 + (h11 - h01) * u + (h01 - h00) * v
+      } else {
+        h00 + (h10 - h00) * u + (h11 - h10) * v
+      }
+    } else {
+      if (u + v <= 1f) {
+        h00 + (h10 - h00) * u + (h01 - h00) * v
+      } else {
+        h11 + (h01 - h11) * (1f - u) + (h10 - h11) * (1f - v)
+      }
+    }
+  }
+
+  private fun computeSingleTile5x5(
+    terrain: TrackTerrainData,
+    wx: Int,
+    wz: Int,
+    requestedMode: TerrainSurfaceMode,
+    sitVersion: Int,
+    out25: IntArray,
+  ) {
+    val effectiveMode = resolveEffectiveMode(requestedMode, sitVersion)
+    fun cornerFixed(tx: Int, tz: Int): Int =
+      clampY((terrain.heightAt(tx, tz) * RAW_UNITS_PER_FT).roundToInt())
+
+    when (effectiveMode) {
+      TerrainSurfaceMode.SPLINE_EVO -> {
+        // Horizontal top edge (wz, subZ = 0) and bottom edge (wz + 1, subZ = 4)
+        val t0 = cornerFixed(wx - 1, wz)
+        val t1 = cornerFixed(wx, wz)
+        val t2 = cornerFixed(wx + 1, wz)
+        val t3 = cornerFixed(wx + 2, wz)
+        out25[0] = t1
+        out25[1] = s25(t0, t1, t2, t3)
+        out25[2] = s50(t0, t1, t2, t3)
+        out25[3] = s75(t0, t1, t2, t3)
+        out25[4] = t2
+
+        val b0 = cornerFixed(wx - 1, wz + 1)
+        val b1 = cornerFixed(wx, wz + 1)
+        val b2 = cornerFixed(wx + 1, wz + 1)
+        val b3 = cornerFixed(wx + 2, wz + 1)
+        out25[20] = b1
+        out25[21] = s25(b0, b1, b2, b3)
+        out25[22] = s50(b0, b1, b2, b3)
+        out25[23] = s75(b0, b1, b2, b3)
+        out25[24] = b2
+
+        // Vertical edge samples along columns wx-1 .. wx+2 for interior rows z1 = 1..3
+        val v0m1 = cornerFixed(wx - 1, wz - 1)
+        val v0_1 = t0
+        val v0_2 = b0
+        val v0p2 = cornerFixed(wx - 1, wz + 2)
+
+        val v1m1 = cornerFixed(wx, wz - 1)
+        val v1p2 = cornerFixed(wx, wz + 2)
+
+        val v2m1 = cornerFixed(wx + 1, wz - 1)
+        val v2p2 = cornerFixed(wx + 1, wz + 2)
+
+        val v3m1 = cornerFixed(wx + 2, wz - 1)
+        val v3_1 = t3
+        val v3_2 = b3
+        val v3p2 = cornerFixed(wx + 2, wz + 2)
+
+        for (z1 in 1..3) {
+          val e0 =
+            when (z1) {
+              1 -> s25(v0m1, v0_1, v0_2, v0p2)
+              2 -> s50(v0m1, v0_1, v0_2, v0p2)
+              else -> s75(v0m1, v0_1, v0_2, v0p2)
+            }
+          val e1 =
+            when (z1) {
+              1 -> s25(v1m1, t1, b1, v1p2)
+              2 -> s50(v1m1, t1, b1, v1p2)
+              else -> s75(v1m1, t1, b1, v1p2)
+            }
+          val e2 =
+            when (z1) {
+              1 -> s25(v2m1, t2, b2, v2p2)
+              2 -> s50(v2m1, t2, b2, v2p2)
+              else -> s75(v2m1, t2, b2, v2p2)
+            }
+          val e3 =
+            when (z1) {
+              1 -> s25(v3m1, v3_1, v3_2, v3p2)
+              2 -> s50(v3m1, v3_1, v3_2, v3p2)
+              else -> s75(v3m1, v3_1, v3_2, v3p2)
+            }
+          val rowOff = z1 * 5
+          out25[rowOff] = e1
+          out25[rowOff + 1] = s25(e0, e1, e2, e3)
+          out25[rowOff + 2] = s50(e0, e1, e2, e3)
+          out25[rowOff + 3] = s75(e0, e1, e2, e3)
+          out25[rowOff + 4] = e2
+        }
+      }
+      TerrainSurfaceMode.FLATTEN_MTM -> {
+        val y0 = cornerFixed(wx, wz)
+        val y1 = cornerFixed(wx + 1, wz)
+        val y2 = cornerFixed(wx + 1, wz + 1)
+        val y3 = cornerFixed(wx, wz + 1)
+        if ((wx and 1) == (wz and 1)) {
+          flattenTile1(y0, y1, y2, y3, 0, 0, 5, out25)
+        } else {
+          flattenTile2(y0, y1, y2, y3, 0, 0, 5, out25)
+        }
+        val dzuRight = (y2 - y1) / 4
+        for (z1 in 0 until SUB_GRID) {
+          out25[z1 * 5 + 4] = clampY(y1 + z1 * dzuRight)
+        }
+        val dxlBottom = (y2 - y3) / 4
+        for (x1 in 0 until SUB_GRID) {
+          out25[20 + x1] = clampY(y3 + x1 * dxlBottom)
+        }
+        out25[24] = y2
+      }
+      TerrainSurfaceMode.RAW,
+      TerrainSurfaceMode.AUTO -> {
+        val y0 = cornerFixed(wx, wz)
+        val y1 = cornerFixed(wx + 1, wz)
+        val y2 = cornerFixed(wx + 1, wz + 1)
+        val y3 = cornerFixed(wx, wz + 1)
+        for (z1 in 0..SUB_GRID) {
+          val tzFrac = z1 / SUB_GRID.toFloat()
+          val left = y0 + (y3 - y0) * tzFrac
+          val right = y1 + (y2 - y1) * tzFrac
+          val rowOff = z1 * 5
+          for (x1 in 0..SUB_GRID) {
+            val txFrac = x1 / SUB_GRID.toFloat()
+            out25[rowOff + x1] = clampY((left + (right - left) * txFrac).roundToInt())
+          }
+        }
+      }
+    }
+  }
+
   fun buildSubGrid(
     terrain: TrackTerrainData,
     minTileX: Int,
