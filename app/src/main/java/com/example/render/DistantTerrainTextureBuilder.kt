@@ -33,6 +33,7 @@ object DistantTerrainTextureBuilder {
     atlasTexture: DecodedTexture?,
     requestedSize: Int = TerrainGraphicsSettings.DEFAULT_DISTANT_TEX_SIZE,
     applyShadows: Boolean = true,
+    onProgress: (Float) -> Unit = {},
   ): Bitmap? {
     val terrain = track.terrainData ?: return null
     val grid = terrain.gridSize
@@ -52,6 +53,7 @@ object DistantTerrainTextureBuilder {
     val cellH = if (hasAtlas) (atlasTexture!!.height / atlasRows).coerceAtLeast(1) else 0
     val heightRange = (terrain.maxHeightFt - terrain.minHeightFt).coerceAtLeast(1f)
     val uvCorners = FloatArray(8)
+    val reportStep = (grid / 16).coerceAtLeast(1)
 
     for (tz in 0 until grid) {
       val dstY0 = (tz * size) / grid
@@ -84,6 +86,9 @@ object DistantTerrainTextureBuilder {
           dstH = clampedH,
         )
         bitmap.setPixels(tileBuf, 0, clampedW, dstX0, dstY0, clampedW, clampedH)
+      }
+      if (tz % reportStep == 0 || tz == grid - 1) {
+        onProgress((tz + 1).toFloat() / grid.toFloat())
       }
     }
     return bitmap

@@ -191,7 +191,7 @@ fun TerrainGraphicsSettingsSheet(
           title = "Distant Terrain",
           badge = if (distantEnabled) "$detailDist–$distantDist pts" else "Off ($detailDist pts)",
           badgeColor = TrailAmber,
-          subtitle = "No subdivisions • single merged texture",
+          subtitle = "Full 360° mesh lowered vertically • no subdivisions or culling",
         )
         val minDistant = detailDist.toFloat()
         val maxDistant = TerrainGraphicsSettings.DISTANT_DISTANCE_MAX.toFloat()
@@ -275,7 +275,7 @@ fun TerrainGraphicsSettingsSheet(
           title = "Distant Merged Texture",
           badge = "${uiState.terrainDistantTexSize}² ($estMb)",
           badgeColor = TrailAmber,
-          subtitle = "Whole-world map (RGB565) for distant ring",
+          subtitle = "Whole-world map (RGB565) for distant terrain",
         )
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -322,7 +322,7 @@ fun TerrainGraphicsSettingsSheet(
 
       HorizontalDivider()
 
-      // Behind-Camera Culling Toggle
+      // Detail-Only Behind-Camera Culling Toggle
       Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -330,15 +330,15 @@ fun TerrainGraphicsSettingsSheet(
       ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
           Text(
-            text = "Behind-Camera Culling",
+            text = "Detail Ring Culling",
             style = MaterialTheme.typography.titleSmall,
           )
           Text(
             text =
               if (uiState.terrainCameraCullingEnabled) {
-                "Skipping ${cullStats.culledPercent}% of tiles (${cullStats.visibleTotal}/${cullStats.totalCandidateTiles} drawn)"
+                "Detail culling active (${cullStats.visibleDetailTiles}/${cullStats.totalDetailTiles}) • distant mesh stays 360°"
               } else {
-                "Disabled — rendering full 360° terrain window"
+                "Off (Recommended) — smooth 360° camera with zero rebuild stutter"
               },
             style = MaterialTheme.typography.labelSmall,
             color = if (uiState.terrainCameraCullingEnabled) SageTeal else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -422,7 +422,7 @@ private fun TerrainRingDiagram(
           val maxHalf = size.minDimension * 0.46f
           val maxRange = TerrainGraphicsSettings.DISTANT_DISTANCE_MAX.toFloat()
 
-          // Distant square (40–80 pts)
+          // Full 360 unculled distant mesh (0–80 pts, lowered vertically)
           val distantHalf = maxHalf * (distantDistance / maxRange)
           drawRect(
             color = TrailAmber.copy(alpha = 0.22f),
@@ -450,29 +450,29 @@ private fun TerrainRingDiagram(
             style = Stroke(width = 1.6.dp.toPx()),
           )
 
-          // Behind-camera culled zone overlay
+          // Behind-camera culled zone overlay (detail ring only)
           if (cullingEnabled) {
             val culledPath =
               Path().apply {
                 moveTo(cx, cy)
-                lineTo(cx - maxHalf * 1.15f, cy + maxHalf * 0.30f)
-                lineTo(cx - maxHalf * 1.15f, cy + maxHalf * 1.15f)
-                lineTo(cx + maxHalf * 1.15f, cy + maxHalf * 1.15f)
-                lineTo(cx + maxHalf * 1.15f, cy + maxHalf * 0.30f)
+                lineTo(cx - detailHalf * 1.05f, cy + detailHalf * 0.28f)
+                lineTo(cx - detailHalf * 1.05f, cy + detailHalf * 1.05f)
+                lineTo(cx + detailHalf * 1.05f, cy + detailHalf * 1.05f)
+                lineTo(cx + detailHalf * 1.05f, cy + detailHalf * 0.28f)
                 close()
               }
             drawPath(culledPath, color = bgOverlay.copy(alpha = 0.72f))
             drawLine(
               color = outlineCol,
               start = Offset(cx, cy),
-              end = Offset(cx - maxHalf, cy + maxHalf * 0.25f),
+              end = Offset(cx - detailHalf, cy + detailHalf * 0.25f),
               strokeWidth = 1.dp.toPx(),
               cap = StrokeCap.Round,
             )
             drawLine(
               color = outlineCol,
               start = Offset(cx, cy),
-              end = Offset(cx + maxHalf, cy + maxHalf * 0.25f),
+              end = Offset(cx + detailHalf, cy + detailHalf * 0.25f),
               strokeWidth = 1.dp.toPx(),
               cap = StrokeCap.Round,
             )
@@ -501,7 +501,7 @@ private fun TerrainRingDiagram(
           fontWeight = FontWeight.Medium,
         )
         Text(
-          text = "Distant: $detailDistance–$distantDistance pts (1×1 • ${distantTexSize}²)",
+          text = "Distant: 0–$distantDistance pts lowered (1×1 • ${distantTexSize}²)",
           style = MaterialTheme.typography.labelSmall,
           color = TrailAmber,
           fontWeight = FontWeight.Medium,
@@ -512,7 +512,7 @@ private fun TerrainRingDiagram(
           color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-          text = if (cullingEnabled) "Culled behind camera: $culledPercent%" else "Camera culling: Off (360°)",
+          text = if (cullingEnabled) "Detail culled: $culledPercent% • distant unculled" else "Distant & detail: full 360° (no culling)",
           style = MaterialTheme.typography.labelSmall,
           color = if (cullingEnabled) TelemetryBlue else MaterialTheme.colorScheme.onSurfaceVariant,
         )

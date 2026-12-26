@@ -519,8 +519,10 @@ class EvoContentRepository(private val context: Context) {
     item: EvoAssetItem,
     catalog: List<EvoAssetItem>,
     detailTileTexSize: Int = com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE,
+    onProgress: (Float, String) -> Unit = { _, _ -> },
   ): Pair<EvoTrackData, DecodedTexture?> =
     withContext(Dispatchers.IO) {
+      onProgress(0.05f, "Reading track definition (${item.name})")
       val text = readAssetText(item.source)
 
       // Check if this is a .SIT track or a .LVL track that has a companion .SIT in the workspace
@@ -538,6 +540,7 @@ class EvoContentRepository(private val context: Context) {
         }
 
       if (sitItem != null) {
+        onProgress(0.12f, "Parsing .SIT scene & level references")
         val sitText = if (sitItem.id == item.id) text else readAssetText(sitItem.source)
         val sitInfo = com.example.parser.EvoSitTrackParser.parseSit(sitItem.name, sitText)
 
@@ -562,6 +565,7 @@ class EvoContentRepository(private val context: Context) {
         val texRef = lvlRefs?.texListName ?: "${sitInfo.trackStem}.tex"
         val sdwRef = "${sitInfo.trackStem}.sdw"
 
+        onProgress(0.24f, "Loading terrain heightmap & tile tables")
         val rawBytes =
           findTrackCompanion(rawRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
         val clrBytes =
@@ -573,6 +577,7 @@ class EvoContentRepository(private val context: Context) {
             com.example.parser.EvoSitTrackParser.parseTexTable(readAssetText(it.source))
           }
 
+        onProgress(0.36f, "Building 256×256 terrain grid")
         val baseTrack =
           com.example.parser.EvoSitTrackParser.buildEvoTrackData(
             sitFileName = sitItem.name,
@@ -585,7 +590,10 @@ class EvoContentRepository(private val context: Context) {
             texTable = texTable,
           )
 
-        val atlasRes = buildTrackTileAtlas(baseTrack, sitItem, catalog, detailTileTexSize)
+        val atlasRes =
+          buildTrackTileAtlas(baseTrack, sitItem, catalog, detailTileTexSize) { p ->
+            onProgress(0.40f + p * 0.60f, "Baking terrain tile atlas (${(p * 100).toInt()}%)")
+          }
         val finalTrack =
           if (atlasRes != null) {
             baseTrack.copy(
@@ -597,15 +605,18 @@ class EvoContentRepository(private val context: Context) {
           } else {
             baseTrack
           }
+        onProgress(1f, "Terrain data ready")
         return@withContext finalTrack to atlasRes?.atlasTexture
       }
 
       // Fallback for standalone legacy key=value .LVL files (e.g. bundled canyon_run.lvl demo)
+      onProgress(0.35f, "Parsing legacy level terrain")
       val initialTrack = TrackAndTruckParser.parseTrack(item.name, text, null)
       val hmBytes =
         initialTrack.heightmapName?.let { hmRef ->
           findMatchingAsset(hmRef, item, catalog)?.let { readAssetBytes(it.source) }
         }
+      onProgress(0.70f, "Decoding ground texture")
       val finalTrack =
         if (hmBytes != null) {
           TrackAndTruckParser.parseTrack(item.name, text, hmBytes)
@@ -616,6 +627,7 @@ class EvoContentRepository(private val context: Context) {
         finalTrack.groundTextureName?.let { texRef ->
           findMatchingAsset(texRef, item, catalog)?.let { decodeTextureAuto(it, catalog) }
         }
+      onProgress(1f, "Terrain data ready")
       finalTrack to groundTex
     }
 
@@ -623,6 +635,7 @@ class EvoContentRepository(private val context: Context) {
     track: EvoTrackData,
     originItem: EvoAssetItem,
     catalog: List<EvoAssetItem>,
+    onProgress: (Float, String) -> Unit = { _, _ -> },
   ): TrackPropAssets =
     withContext(Dispatchers.IO) {
       val uniqueNames =
@@ -630,43 +643,48 @@ class EvoContentRepository(private val context: Context) {
           .map { it.modelName.trim() }
           .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("none", ignoreCase = true) }
           .distinctBy { it.lowercase() }
-      if (uniqueNames.isEmpty()) return@withContext TrackPropAssets()
+      if (uniqueNames.isEmpty()) {
+        onProgress(1f, "No scenery models")
+        return@withContext TrackPropAssets()
+      }
 
       val modelsByName = LinkedHashMap<String, EvoModel3D>()
       val texturesByName = LinkedHashMap<String, DecodedTexture>()
       val texDecodedByAssetId = HashMap<String, DecodedTexture>()
+      val total = uniqueNames.size
 
-      for (refName in uniqueNames) {
+      uniqueNames.forEachIndexed { idx, refName ->
         val lowerRef = refName.lowercase()
         val modelItem =
           findTrackCompanion(refName, listOf("models", "model"), originItem, catalog)
             ?.takeIf { it.type == EvoAssetType.MODEL_3D }
             ?: findModelAssetByBaseOrRef(refName, originItem, catalog)
-            ?: continue
+        if (modelItem != null) {
+          val parsed = runCatching { parseModelAsset(modelItem) }.getOrNull()
+          if (parsed != null && parsed.subMeshes.isNotEmpty()) {
+            modelsByName[lowerRef] = parsed
+            val texRefs =
+              (parsed.textureRefs + parsed.subMeshes.mapNotNull { it.textureName })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("null.raw", ignoreCase = true) }
+                .distinctBy { it.lowercase() }
 
-        val parsed = runCatching { parseModelAsset(modelItem) }.getOrNull() ?: continue
-        if (parsed.subMeshes.isEmpty()) continue
-        modelsByName[lowerRef] = parsed
-
-        val texRefs =
-          (parsed.textureRefs + parsed.subMeshes.mapNotNull { it.textureName })
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("null.raw", ignoreCase = true) }
-            .distinctBy { it.lowercase() }
-
-        for (texRef in texRefs) {
-          val lowerTex = texRef.lowercase()
-          if (texturesByName.containsKey(lowerTex)) continue
-          val texItem = findTrackCompanion(texRef, listOf("art", "textures"), modelItem, catalog) ?: continue
-          val decoded =
-            texDecodedByAssetId[texItem.id]
-              ?: runCatching { decodeTextureAuto(texItem, catalog, applyOpa = true) }.getOrNull()?.also {
-                texDecodedByAssetId[texItem.id] = it
-              }
-              ?: continue
-          texturesByName[lowerTex] = decoded
-          texturesByName[texItem.name.lowercase()] = decoded
+            for (texRef in texRefs) {
+              val lowerTex = texRef.lowercase()
+              if (texturesByName.containsKey(lowerTex)) continue
+              val texItem = findTrackCompanion(texRef, listOf("art", "textures"), modelItem, catalog) ?: continue
+              val decoded =
+                texDecodedByAssetId[texItem.id]
+                  ?: runCatching { decodeTextureAuto(texItem, catalog, applyOpa = true) }.getOrNull()?.also {
+                    texDecodedByAssetId[texItem.id] = it
+                  }
+                  ?: continue
+              texturesByName[lowerTex] = decoded
+              texturesByName[texItem.name.lowercase()] = decoded
+            }
+          }
         }
+        onProgress((idx + 1).toFloat() / total.toFloat(), "Loading track props (${idx + 1}/$total)")
       }
 
       TrackPropAssets(
@@ -708,6 +726,7 @@ class EvoContentRepository(private val context: Context) {
     originItem: EvoAssetItem,
     catalog: List<EvoAssetItem>,
     requestedTilePx: Int = com.example.model.TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE,
+    onProgress: (Float) -> Unit = {},
   ): TrackAtlasResult? {
     val terrain = track.terrainData ?: return null
     if (terrain.texEntries.isEmpty()) return null
@@ -740,7 +759,9 @@ class EvoContentRepository(private val context: Context) {
         findTrackCompanion(palName, listOf("art", "data", "levels"), originItem, catalog)
       }
 
-    for ((texIndex, asset) in resolvedEntries) {
+    val totalEntries = resolvedEntries.size
+    val reportStep = (totalEntries / 16).coerceAtLeast(1)
+    resolvedEntries.forEachIndexed { idx, (texIndex, asset) ->
       val tex =
         decodedCache.getOrPut(asset.id) {
           val direct = decodeTextureAuto(asset, catalog, applyOpa = false)
@@ -749,25 +770,29 @@ class EvoContentRepository(private val context: Context) {
           } else {
             direct
           }
-        } ?: continue
-
-      val col = slot % cols
-      val row = slot / cols
-      val dstBaseX = col * tilePx
-      val dstBaseY = row * tilePx
-      val srcW = tex.width.coerceAtLeast(1)
-      val srcH = tex.height.coerceAtLeast(1)
-      for (dy in 0 until tilePx) {
-        val sy = (dy * srcH) / tilePx
-        val srcRowOff = sy * srcW
-        val dstRowOff = (dstBaseY + dy) * atlasW + dstBaseX
-        for (dx in 0 until tilePx) {
-          val sx = (dx * srcW) / tilePx
-          atlasPixels[dstRowOff + dx] = tex.argbPixels[srcRowOff + sx] or (0xFF shl 24)
         }
+      if (tex != null) {
+        val col = slot % cols
+        val row = slot / cols
+        val dstBaseX = col * tilePx
+        val dstBaseY = row * tilePx
+        val srcW = tex.width.coerceAtLeast(1)
+        val srcH = tex.height.coerceAtLeast(1)
+        for (dy in 0 until tilePx) {
+          val sy = (dy * srcH) / tilePx
+          val srcRowOff = sy * srcW
+          val dstRowOff = (dstBaseY + dy) * atlasW + dstBaseX
+          for (dx in 0 until tilePx) {
+            val sx = (dx * srcW) / tilePx
+            atlasPixels[dstRowOff + dx] = tex.argbPixels[srcRowOff + sx] or (0xFF shl 24)
+          }
+        }
+        tileToSlot[texIndex] = slot
+        slot++
       }
-      tileToSlot[texIndex] = slot
-      slot++
+      if (idx % reportStep == 0 || idx == totalEntries - 1) {
+        onProgress((idx + 1).toFloat() / totalEntries.toFloat())
+      }
     }
 
     if (slot == 0) return null

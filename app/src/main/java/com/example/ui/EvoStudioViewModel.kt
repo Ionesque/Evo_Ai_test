@@ -10,7 +10,11 @@ import com.example.audio.AudioPlaybackState
 import com.example.audio.PcmAudioPlayer
 import com.example.data.EvoContentRepository
 import com.example.data.TruckAssemblyResult
+import com.example.data.TruckDriveInput
+import com.example.data.TruckDrivePhysics
+import com.example.data.TruckDriveState
 import com.example.data.TruckPartsResolver
+import com.example.data.TruckPhysicsProfile
 import com.example.model.DecodedAudio
 import com.example.model.DecodedTexture
 import com.example.model.EvoAssetItem
@@ -83,6 +87,10 @@ data class EvoStudioUiState(
   val activeTrackDistantBitmap: Bitmap? = null,
   val activeTrackDistantVersion: Long = 0L,
   val activeTrackPropAssets: TrackPropAssets = TrackPropAssets(),
+  val isTrackLoading: Boolean = false,
+  val trackLoadingName: String? = null,
+  val trackLoadingProgress: Float = 0f,
+  val trackLoadingStage: String = "",
   val isRebuildingTerrainTextures: Boolean = false,
   val trackWireframeEnabled: Boolean = false,
   val trackShowGridEnabled: Boolean = false,
@@ -92,7 +100,7 @@ data class EvoStudioUiState(
   val terrainDistantRadius: Int = TerrainGraphicsSettings.DEFAULT_DISTANT_DISTANCE,
   val terrainDetailTexSize: Int = TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE,
   val terrainDistantTexSize: Int = TerrainGraphicsSettings.DEFAULT_DISTANT_TEX_SIZE,
-  val terrainCameraCullingEnabled: Boolean = true,
+  val terrainCameraCullingEnabled: Boolean = false,
   val terrainCullStats: TerrainCullStats = TerrainCullStats(),
   val showTerrainShadows: Boolean = true,
   val showTrackProps: Boolean = true,
@@ -104,6 +112,11 @@ data class EvoStudioUiState(
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
   val freeCameraHeightOffset: Float = 1.6f,
+
+  // Test Drive State (.TRK physics simulation on active track)
+  val drivePhysicsProfile: TruckPhysicsProfile = TruckPhysicsProfile.fromSpec(null),
+  val driveState: TruckDriveState = TruckDriveState(),
+  val driveChaseCameraEnabled: Boolean = true,
 
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
@@ -162,6 +175,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   val audioPlaybackState: StateFlow<AudioPlaybackState> = audioPlayer.state
   private var truckAssemblyJob: Job? = null
   private var terrainTextureJob: Job? = null
+  private var trackLoadJob: Job? = null
   private var distantVersionCounter = 0L
 
   init {
@@ -286,6 +300,11 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun openAsset(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)? = null) {
+    if (_uiState.value.isTrackLoading) return
+    if (item.type == EvoAssetType.TRACK_DEF) {
+      loadTrackWithProgress(item, onNavigateRoute ?: { /* default handled below */ }, navigateToTracksByDefault = onNavigateRoute == null)
+      return
+    }
     viewModelScope.launch {
       when (item.type) {
         EvoAssetType.MODEL_3D -> {
@@ -310,58 +329,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           }
           onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
         }
-        EvoAssetType.TRACK_DEF -> {
-          val st = _uiState.value
-          val (rawTrack, tex) =
-            repository.loadTrackData(item, st.catalog, detailTileTexSize = st.terrainDetailTexSize)
-          val propAssets = repository.loadTrackPropAssets(rawTrack, item, st.catalog)
-          val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
-          val distantBmp =
-            withContext(Dispatchers.Default) {
-              DistantTerrainTextureBuilder.buildMergedBitmap(
-                track = track,
-                atlasTexture = tex,
-                requestedSize = st.terrainDistantTexSize,
-                applyShadows = st.showTerrainShadows,
-              )
-            }
-          val distantVer = ++distantVersionCounter
-          val text = repository.readAssetText(item.source)
-          val terrain = track.terrainData
-          val initX =
-            if (terrain != null) {
-              track.startWorldPos?.let { terrain.wrapCoord((it.x / terrain.tileSizeFt).toInt()).toFloat() }
-                ?: (terrain.gridSize * 0.5f)
-            } else {
-              0f
-            }
-          val initZ =
-            if (terrain != null) {
-              track.startWorldPos?.let { terrain.wrapCoord((it.z / terrain.tileSizeFt).toInt()).toFloat() }
-                ?: (terrain.gridSize * 0.5f)
-            } else {
-              0f
-            }
-          _uiState.update {
-            it.copy(
-              activeTrackItem = item,
-              activeTrack = track,
-              activeTrackTexture = tex,
-              activeTrackDistantBitmap = distantBmp,
-              activeTrackDistantVersion = distantVer,
-              activeTrackPropAssets = propAssets,
-              terrainCenterX = initX,
-              terrainCenterZ = initZ,
-              freeCameraYawDeg = 0f,
-              freeCameraPitchDeg = -14f,
-              freeCameraHeightOffset = 1.6f,
-              activeTextItem = item,
-              activeTextContent = text,
-              activeTruckSpec = null,
-            )
-          }
-          onNavigateRoute?.invoke(EvoRoute.TRACKS)
-        }
+        EvoAssetType.TRACK_DEF -> Unit
         EvoAssetType.TEXTURE_RAW,
         EvoAssetType.TEXTURE_OPA,
         EvoAssetType.TEXTURE_IMAGE,
@@ -660,7 +628,182 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update { it.copy(trackShowGridEnabled = !it.trackShowGridEnabled) }
   }
 
+  private fun loadTrackWithProgress(
+    item: EvoAssetItem,
+    onNavigateRoute: ((String) -> Unit)?,
+    navigateToTracksByDefault: Boolean = false,
+  ) {
+    if (_uiState.value.isTrackLoading) return
+    terrainTextureJob?.cancel()
+    trackLoadJob?.cancel()
+    trackLoadJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            isTrackLoading = true,
+            trackLoadingName = item.name,
+            trackLoadingProgress = 0.02f,
+            trackLoadingStage = "Preparing ${item.name}…",
+            errorMessage = null,
+          )
+        }
+        try {
+          val st = _uiState.value
+          val (rawTrack, tex) =
+            repository.loadTrackData(
+              item = item,
+              catalog = st.catalog,
+              detailTileTexSize = st.terrainDetailTexSize,
+            ) { fraction, stage ->
+              _uiState.update { cur ->
+                cur.copy(
+                  trackLoadingProgress = (0.04f + fraction * 0.52f).coerceIn(0f, 0.99f),
+                  trackLoadingStage = stage,
+                )
+              }
+            }
+
+          _uiState.update {
+            it.copy(
+              trackLoadingProgress = 0.56f,
+              trackLoadingStage = "Loading scenery & collision models…",
+            )
+          }
+          val propAssets =
+            repository.loadTrackPropAssets(rawTrack, item, st.catalog) { fraction, stage ->
+              _uiState.update { cur ->
+                cur.copy(
+                  trackLoadingProgress = (0.56f + fraction * 0.24f).coerceIn(0f, 0.99f),
+                  trackLoadingStage = stage,
+                )
+              }
+            }
+
+          val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
+          _uiState.update {
+            it.copy(
+              trackLoadingProgress = 0.80f,
+              trackLoadingStage = "Baking distant terrain texture…",
+            )
+          }
+          val distantBmp =
+            withContext(Dispatchers.Default) {
+              DistantTerrainTextureBuilder.buildMergedBitmap(
+                track = track,
+                atlasTexture = tex,
+                requestedSize = st.terrainDistantTexSize,
+                applyShadows = st.showTerrainShadows,
+              ) { fraction ->
+                _uiState.update { cur ->
+                  cur.copy(
+                    trackLoadingProgress = (0.80f + fraction * 0.16f).coerceIn(0f, 0.99f),
+                    trackLoadingStage = "Baking distant terrain texture (${(fraction * 100).toInt()}%)",
+                  )
+                }
+              }
+            }
+          val distantVer = ++distantVersionCounter
+          _uiState.update {
+            it.copy(
+              trackLoadingProgress = 0.98f,
+              trackLoadingStage = "Finalizing track scene…",
+            )
+          }
+          val text = repository.readAssetText(item.source)
+          val initialDrive = TruckDrivePhysics.initialStateForTrack(track)
+          val initX = initialDrive.tileX
+          val initZ = initialDrive.tileZ
+
+          _uiState.update {
+            it.copy(
+              activeTrackItem = item,
+              activeTrack = track,
+              activeTrackTexture = tex,
+              activeTrackDistantBitmap = distantBmp,
+              activeTrackDistantVersion = distantVer,
+              activeTrackPropAssets = propAssets,
+              terrainCenterX = initX,
+              terrainCenterZ = initZ,
+              freeCameraYawDeg = 0f,
+              freeCameraPitchDeg = -14f,
+              freeCameraHeightOffset = 1.6f,
+              driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
+              activeTextItem = item,
+              activeTextContent = text,
+              activeTruckSpec = null,
+              isTrackLoading = false,
+              trackLoadingName = null,
+              trackLoadingProgress = 1f,
+              trackLoadingStage = "",
+            )
+          }
+          if (!navigateToTracksByDefault) {
+            onNavigateRoute?.invoke(EvoRoute.TRACKS)
+          }
+        } catch (t: Throwable) {
+          _uiState.update {
+            it.copy(
+              isTrackLoading = false,
+              trackLoadingName = null,
+              trackLoadingProgress = 0f,
+              trackLoadingStage = "",
+              errorMessage = t.localizedMessage ?: "Failed to load track ${item.name}",
+            )
+          }
+        }
+      }
+  }
+
+  fun selectTrackForDrive(item: EvoAssetItem) {
+    if (_uiState.value.isTrackLoading) return
+    loadTrackWithProgress(item, onNavigateRoute = null, navigateToTracksByDefault = true)
+  }
+
+  fun selectTruckForDrive(item: EvoAssetItem) {
+    if (_uiState.value.isTrackLoading) return
+    previewTruck(item, onNavigateRoute = null)
+  }
+
+  fun stepTestDrive(throttle: Float, brakeReverse: Float, steer: Float, dtSec: Float) {
+    if (_uiState.value.isTrackLoading) return
+    _uiState.update { st ->
+      val track = st.activeTrack ?: return@update st
+      if (track.terrainData == null) return@update st
+      val nextDrive =
+        TruckDrivePhysics.step(
+          state = st.driveState,
+          input = TruckDriveInput(throttle = throttle, brakeReverse = brakeReverse, steer = steer),
+          profile = st.drivePhysicsProfile,
+          track = track,
+          dtSec = dtSec,
+        )
+      st.copy(driveState = nextDrive)
+    }
+  }
+
+  fun resetTestDrive() {
+    if (_uiState.value.isTrackLoading) return
+    _uiState.update { st ->
+      val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack)
+      st.copy(driveState = initial.copy(lowRange = st.driveState.lowRange))
+    }
+  }
+
+  fun toggleDriveLowRange() {
+    if (_uiState.value.isTrackLoading) return
+    _uiState.update { st ->
+      st.copy(driveState = st.driveState.copy(lowRange = !st.driveState.lowRange))
+    }
+  }
+
+  fun toggleDriveChaseCamera() {
+    _uiState.update { st ->
+      st.copy(driveChaseCameraEnabled = !st.driveChaseCameraEnabled)
+    }
+  }
+
   fun moveTerrainCenter(dx: Float, dz: Float) {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       val grid = st.activeTrack?.terrainData?.gridSize?.toFloat() ?: return@update st
       fun wrap(v: Float): Float {
@@ -675,6 +818,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun jumpTerrainToStart() {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       val track = st.activeTrack ?: return@update st
       val terrain = track.terrainData ?: return@update st
@@ -689,6 +833,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainRenderRadius(radius: Int) {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       val clampedDetail =
         radius.coerceIn(
@@ -703,6 +848,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainDistantRadius(radius: Int) {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       st.copy(
         terrainDistantRadius = radius.coerceIn(st.terrainRenderRadius, TerrainGraphicsSettings.DISTANT_DISTANCE_MAX),
@@ -711,6 +857,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainDetailTexSize(sizePx: Int) {
+    if (_uiState.value.isTrackLoading) return
     val safeSize =
       TerrainGraphicsSettings.DETAIL_TEX_SIZES.minByOrNull { kotlin.math.abs(it - sizePx) }
         ?: TerrainGraphicsSettings.DEFAULT_DETAIL_TEX_SIZE
@@ -750,6 +897,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainDistantTexSize(sizePx: Int) {
+    if (_uiState.value.isTrackLoading) return
     val safeSize = DistantTerrainTextureBuilder.sanitizeResolution(sizePx)
     val cur = _uiState.value
     if (cur.terrainDistantTexSize == safeSize) return
@@ -760,6 +908,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun toggleTerrainCameraCulling() {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { it.copy(terrainCameraCullingEnabled = !it.terrainCameraCullingEnabled) }
   }
 
@@ -853,6 +1002,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     elevDelta: Float,
     dtSec: Float,
   ) {
+    if (_uiState.value.isTrackLoading) return
     val clampedDt = dtSec.coerceIn(0f, 0.1f)
     if (clampedDt <= 0f) return
     _uiState.update { st ->
@@ -892,10 +1042,12 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainSurfaceMode(mode: TerrainSurfaceMode) {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { it.copy(terrainSurfaceMode = mode) }
   }
 
   fun cycleTerrainSurfaceMode() {
+    if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       val sitVersion = st.activeTrack?.sitVersion ?: 3
       val currentEffective =
@@ -912,6 +1064,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setTerrainSubdivision(subdivision: TerrainSubdivision) {
+    if (_uiState.value.isTrackLoading) return
     // Rendering distance is defined strictly by altitude points, never capped by subdivision.
     _uiState.update { st ->
       st.copy(terrainSubdivision = subdivision)
@@ -930,6 +1083,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun previewTruck(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)? = null) {
+    if (_uiState.value.isTrackLoading) return
     truckAssemblyJob?.cancel()
     truckAssemblyJob =
       viewModelScope.launch {
@@ -1076,6 +1230,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         equippedPartIds = st.equippedTruckPartIds,
       )
     val text = repository.readAssetText(item.source)
+    val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
     _uiState.update { cur ->
       val sameTruck = cur.activeTruckItem?.id == item.id
       val stageModel = assembly.unrestrictedModel
@@ -1088,6 +1243,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
       cur.copy(
         activeTruckItem = item,
         truckAssembly = assembly,
+        drivePhysicsProfile = physicsProfile,
         activeModelItem = item,
         activeModel = stageModel,
         stageTexture = assembly.primaryTexture,
@@ -1220,6 +1376,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
           0f
         }
+      val initialDrive = TruckDrivePhysics.initialStateForTrack(track)
       _uiState.update {
         it.copy(
           activeTrackItem = initialTrackItem,
@@ -1228,8 +1385,9 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           activeTrackDistantBitmap = distantBmp,
           activeTrackDistantVersion = distantVer,
           activeTrackPropAssets = propAssets,
-          terrainCenterX = initX,
-          terrainCenterZ = initZ,
+          terrainCenterX = initialDrive.tileX,
+          terrainCenterZ = initialDrive.tileZ,
+          driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
         )
       }
     }
@@ -1246,10 +1404,12 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           partsCatalog = st.activePartsCatalog,
           equippedPartIds = st.equippedTruckPartIds,
         )
+      val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
       _uiState.update {
         it.copy(
           activeTruckItem = trkItem,
           truckAssembly = assembly,
+          drivePhysicsProfile = physicsProfile,
           activeTruckSpec = assembly.spec,
         )
       }
@@ -1388,6 +1548,7 @@ object EvoRoute {
   const val LIBRARY = "library"
   const val TRUCKS = "trucks"
   const val TRACKS = "tracks"
+  const val DRIVE = "drive"
   const val VIEWPORT = "viewport"
   const val PARTS = "parts"
   const val TEXTURES = "textures"

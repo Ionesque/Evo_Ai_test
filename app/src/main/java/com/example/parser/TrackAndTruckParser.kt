@@ -203,6 +203,33 @@ object TrackAndTruckParser {
     var lengthFt = 14.8f
     var widthFt = 5.8f
     var heightFt = 5.8f
+    var wheelbaseFt = 8.7f
+    var frontTrackFt = 5.0f
+    var rearTrackFt = 5.0f
+    var accelRating: Float? = null
+    var topSpeedHint: Float? = null
+    var handlingRating: Float? = null
+    var driveTypeCode = 1
+    var dragCoeff = 0.40f
+    var steeringScaler = 0.45f
+    var maxBrakeForcePct = 1.0f
+    var frontTorquePct = 0.45f
+    var rearTorquePct = 0.55f
+    var frontSpringRate = 1050f
+    var rearSpringRate = 1120f
+    var maxCompressionFt = 1.25f
+    var tireCorneringGrip = 1.75f
+    var finalDriveRatio = 4.10f
+    var axleRatio = 1.0f
+    var lowRangeRatio = 2.12f
+    var maxHpRpm = 4800f
+    var maxTorqueRpm = 2800f
+    var redlineRpm = 5600f
+    var upshiftRpm = 4600f
+    var downshiftRpm = 2000f
+    val gearRatios = mutableListOf<Float>()
+    val torqueTable = mutableListOf<Float>()
+
     var modelRef: String? = null
     var tireRef: String? = null
     var axleRef: String? = null
@@ -246,6 +273,8 @@ object TrackAndTruckParser {
       when {
         lower.startsWith("xm.gear_ratio[]") -> {
           val vals = lines.subList((i + 1).coerceAtMost(lines.size), (i + 1 + maxGear).coerceAtMost(lines.size))
+          gearRatios.clear()
+          vals.mapNotNullTo(gearRatios) { it.toFloatOrNull() }
           specs += "Gear Ratios" to vals.joinToString(", ")
           i += 1 + vals.size
         }
@@ -255,6 +284,10 @@ object TrackAndTruckParser {
         }
         lower.startsWith("eng.torquetable[]") -> {
           val count = minOf(torqueTableCount, lines.size - i - 1).coerceAtLeast(0)
+          torqueTable.clear()
+          for (k in 1..count) {
+            lines[i + k].toFloatOrNull()?.let { torqueTable += it }
+          }
           i += 1 + count
         }
         lower == "sc[].pt" -> {
@@ -325,6 +358,31 @@ object TrackAndTruckParser {
             "trucklength" -> lengthFt = value.toFloatOrNull() ?: lengthFt
             "truckwidth" -> widthFt = value.toFloatOrNull() ?: widthFt
             "truckheight" -> heightFt = value.toFloatOrNull() ?: heightFt
+            "truckwheelbase" -> wheelbaseFt = value.toFloatOrNull() ?: wheelbaseFt
+            "truckfronttrack" -> frontTrackFt = value.toFloatOrNull() ?: frontTrackFt
+            "truckreartrack" -> rearTrackFt = value.toFloatOrNull() ?: rearTrackFt
+            "truckacceleration" -> accelRating = value.toFloatOrNull()
+            "trucktopspeed" -> topSpeedHint = value.toFloatOrNull()
+            "truckhandling" -> handlingRating = value.toFloatOrNull()
+            "drive_type" -> driveTypeCode = value.toIntOrNull() ?: driveTypeCode
+            "cd" -> dragCoeff = value.toFloatOrNull() ?: dragCoeff
+            "steering_scaler" -> steeringScaler = value.toFloatOrNull() ?: steeringScaler
+            "max_brake_force_pct" -> maxBrakeForcePct = value.toFloatOrNull() ?: maxBrakeForcePct
+            "faxle.torque_pct" -> frontTorquePct = value.toFloatOrNull() ?: frontTorquePct
+            "raxle.torque_pct" -> rearTorquePct = value.toFloatOrNull() ?: rearTorquePct
+            "faxle.spring_rate" -> frontSpringRate = value.toFloatOrNull() ?: frontSpringRate
+            "raxle.spring_rate" -> rearSpringRate = value.toFloatOrNull() ?: rearSpringRate
+            "faxle.maxcompr" -> maxCompressionFt = value.toFloatOrNull() ?: maxCompressionFt
+            "raxle.maxcompr" -> maxCompressionFt = ((maxCompressionFt + (value.toFloatOrNull() ?: maxCompressionFt)) * 0.5f)
+            "faxle.rtire.cf" -> tireCorneringGrip = value.toFloatOrNull() ?: tireCorneringGrip
+            "xm.final_drive" -> finalDriveRatio = value.toFloatOrNull() ?: finalDriveRatio
+            "xm.axle_ratio" -> axleRatio = value.toFloatOrNull() ?: axleRatio
+            "xm.xfrlowratio" -> lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
+            "eng.maxhprpm" -> maxHpRpm = value.toFloatOrNull() ?: maxHpRpm
+            "eng.maxtorquerpm" -> maxTorqueRpm = value.toFloatOrNull() ?: maxTorqueRpm
+            "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
+            "eng.upshift_rpm" -> upshiftRpm = value.toFloatOrNull() ?: upshiftRpm
+            "eng.dnshift_rpm" -> downshiftRpm = value.toFloatOrNull() ?: downshiftRpm
             "truckmodelbasename" -> modelRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
             "tiremodelbasename" -> tireRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
             "axlemodelname" -> axleRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) && !it.equals("NULL.BIN", ignoreCase = true) }
@@ -372,6 +430,32 @@ object TrackAndTruckParser {
       lengthFt = lengthFt,
       widthFt = widthFt,
       heightFt = heightFt,
+      wheelbaseFt = wheelbaseFt,
+      frontTrackFt = frontTrackFt,
+      rearTrackFt = rearTrackFt,
+      truckAccelerationRating = accelRating,
+      truckTopSpeedHint = topSpeedHint,
+      truckHandlingRating = handlingRating,
+      driveTypeCode = driveTypeCode,
+      dragCoeff = dragCoeff,
+      steeringScaler = steeringScaler,
+      maxBrakeForcePct = maxBrakeForcePct,
+      frontTorquePct = frontTorquePct,
+      rearTorquePct = rearTorquePct,
+      frontSpringRate = frontSpringRate,
+      rearSpringRate = rearSpringRate,
+      maxCompressionFt = maxCompressionFt,
+      tireCorneringGrip = tireCorneringGrip,
+      gearRatios = gearRatios,
+      finalDriveRatio = finalDriveRatio,
+      axleRatio = axleRatio,
+      lowRangeRatio = lowRangeRatio,
+      maxHpRpm = maxHpRpm,
+      maxTorqueRpm = maxTorqueRpm,
+      redlineRpm = redlineRpm,
+      upshiftRpm = upshiftRpm,
+      downshiftRpm = downshiftRpm,
+      torqueTable = torqueTable,
       modelRef = modelRef,
       tireModelRef = tireRef,
       axleModelRef = axleRef,
@@ -394,6 +478,15 @@ object TrackAndTruckParser {
 
   private fun parseLegacySingleLineTrk(fileName: String, lines: List<String>): EvoTruckSpec {
     var truckName = fileName.substringBeforeLast('.')
+    var hp: Float? = null
+    var torque: Float? = null
+    var dryWeight: Float? = null
+    var redlineRpm = 5800f
+    var finalDrive = 4.10f
+    var springRate = 420f
+    var suspTravelFt = 1.2f
+    var driveTypeCode = 1
+    var gearRatios: List<Float> = emptyList()
     var modelRef: String? = null
     var tireRef: String? = null
     var frontSuspType = SuspensionType.INDEPENDENT
@@ -418,19 +511,54 @@ object TrackAndTruckParser {
       }
 
       val lower = key.lowercase()
-      if (lower == "truckname" || lower == "name" || lower == "vehicle_name") truckName = value
-      if (lower == "bodymodel" || lower == "model" || lower == "chassismodel" || lower == "truckmodelbasename") modelRef = value
-      if (lower == "tiremodel" || lower == "wheelmodel" || lower == "tiremodelbasename") tireRef = value
-      if (lower == "frontsusptype") frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
-      if (lower == "rearsusptype") rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
-      if (lower == "frontsuspspringtype") frontSpringType = SpringType.fromCode(value.toIntOrNull())
-      if (lower == "rearsuspspringtype") rearSpringType = SpringType.fromCode(value.toIntOrNull())
-      if (lower == "driverhead.initbpos") parseFloatTupleVec(value)?.let { driverHeadPos = it }
+      when (lower) {
+        "truckname", "name", "vehicle_name" -> truckName = value
+        "bodymodel", "model", "chassismodel", "truckmodelbasename" -> modelRef = value
+        "tiremodel", "wheelmodel", "tiremodelbasename" -> tireRef = value
+        "horsepower", "maxhp", "eng.maxhp" -> hp = value.toFloatOrNull() ?: hp
+        "torqueftlbs", "torque", "maxtorque", "eng.maxtorque" -> torque = value.toFloatOrNull() ?: torque
+        "dryweight", "dry_weight", "weight" -> dryWeight = value.toFloatOrNull() ?: dryWeight
+        "redlinerpm", "redline", "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
+        "finaldrive", "xm.final_drive" -> finalDrive = value.toFloatOrNull() ?: finalDrive
+        "springrate", "spring_rate" -> springRate = value.toFloatOrNull() ?: springRate
+        "suspensiontravel" -> {
+          val raw = value.toFloatOrNull()
+          if (raw != null) suspTravelFt = if (raw > 4f) raw / 12f else raw
+        }
+        "drivetype", "drive_type" -> {
+          driveTypeCode = value.toIntOrNull()
+            ?: if (value.contains("2WD", ignoreCase = true) || value.contains("RWD", ignoreCase = true)) 0 else 1
+        }
+        "gearratios", "gear_ratios" -> {
+          val forward = parseFloatList(value)
+          if (forward.isNotEmpty()) {
+            // Normalize into TRI layout [P, R, N, 1, 2, ...]
+            gearRatios = listOf(0f, -(forward.first() * 1.02f), 0f) + forward
+          }
+        }
+        "frontsusptype" -> frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
+        "rearsusptype" -> rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
+        "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
+        "rearsuspspringtype" -> rearSpringType = SpringType.fromCode(value.toIntOrNull())
+        "driverhead.initbpos" -> parseFloatTupleVec(value)?.let { driverHeadPos = it }
+      }
       specs += key to value
     }
 
     return EvoTruckSpec(
       name = truckName,
+      horsepower = hp,
+      torque = torque,
+      dryWeight = dryWeight,
+      driveTypeCode = driveTypeCode,
+      gearRatios = gearRatios,
+      finalDriveRatio = finalDrive,
+      frontSpringRate = springRate,
+      rearSpringRate = springRate,
+      maxCompressionFt = suspTravelFt,
+      redlineRpm = redlineRpm,
+      upshiftRpm = (redlineRpm * 0.84f).coerceAtLeast(3200f),
+      downshiftRpm = (redlineRpm * 0.36f).coerceAtLeast(1600f),
       modelRef = modelRef,
       tireModelRef = tireRef,
       frontSuspType = frontSuspType,

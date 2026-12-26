@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Icon
@@ -77,7 +78,9 @@ import com.example.ui.screens.AudioScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PartsScreen
+import com.example.ui.screens.TestDriveScreen
 import com.example.ui.screens.TextureScreen
+import com.example.ui.screens.TrackLoadingOverlay
 import com.example.ui.screens.TrackScreen
 import com.example.ui.screens.TruckPreviewScreen
 import com.example.ui.screens.ViewportScreen
@@ -146,6 +149,7 @@ private val Destinations =
     NavDestinationItem(EvoRoute.LIBRARY, R.string.nav_library, Icons.Default.FolderOpen),
     NavDestinationItem(EvoRoute.TRUCKS, R.string.nav_trucks, Icons.Default.DirectionsCar),
     NavDestinationItem(EvoRoute.TRACKS, R.string.nav_tracks, Icons.Default.Terrain),
+    NavDestinationItem(EvoRoute.DRIVE, R.string.nav_drive, Icons.Default.Speed),
     NavDestinationItem(EvoRoute.VIEWPORT, R.string.nav_viewport, Icons.Default.ViewInAr),
     NavDestinationItem(EvoRoute.PARTS, R.string.nav_parts, Icons.Default.Extension),
     NavDestinationItem(EvoRoute.TEXTURES, R.string.nav_textures, Icons.Default.Image),
@@ -210,6 +214,7 @@ fun Evo4x4StudioApp(
   }
 
   fun navigateToTab(route: String) {
+    if (uiState.isTrackLoading) return
     navController.navigate(route) {
       popUpTo(navController.graph.findStartDestination().id) {
         saveState = true
@@ -231,6 +236,7 @@ fun Evo4x4StudioApp(
           ScrollableEvoBottomBar(
             destinations = Destinations,
             currentRoute = currentRoute,
+            enabled = !uiState.isTrackLoading,
             onSelectRoute = { navigateToTab(it) },
           )
         }
@@ -246,6 +252,7 @@ fun Evo4x4StudioApp(
               val label = stringResource(dest.labelRes)
               NavigationRailItem(
                 selected = currentRoute == dest.route,
+                enabled = !uiState.isTrackLoading,
                 onClick = { navigateToTab(dest.route) },
                 icon = { Icon(dest.icon, contentDescription = label) },
                 label = { Text(label, maxLines = 1) },
@@ -341,6 +348,22 @@ fun Evo4x4StudioApp(
               )
             }
 
+            composable(EvoRoute.DRIVE) {
+              TestDriveScreen(
+                uiState = uiState,
+                onImportFiles = { filesLauncher.launch(arrayOf("*/*")) },
+                onSelectTruck = { item -> viewModel.selectTruckForDrive(item) },
+                onSelectTrack = { item -> viewModel.selectTrackForDrive(item) },
+                onStepDrive = { throttle, brakeRev, steer, dt ->
+                  viewModel.stepTestDrive(throttle, brakeRev, steer, dt)
+                },
+                onResetDrive = { viewModel.resetTestDrive() },
+                onToggleLowRange = { viewModel.toggleDriveLowRange() },
+                onToggleChaseCamera = { viewModel.toggleDriveChaseCamera() },
+                onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
+              )
+            }
+
             composable(EvoRoute.VIEWPORT) {
               ViewportScreen(
                 uiState = uiState,
@@ -408,6 +431,13 @@ fun Evo4x4StudioApp(
               )
             }
           }
+
+          TrackLoadingOverlay(
+            visible = uiState.isTrackLoading,
+            trackName = uiState.trackLoadingName,
+            progress = uiState.trackLoadingProgress,
+            stage = uiState.trackLoadingStage,
+          )
         }
       }
     }
@@ -418,6 +448,7 @@ fun Evo4x4StudioApp(
 private fun ScrollableEvoBottomBar(
   destinations: List<NavDestinationItem>,
   currentRoute: String,
+  enabled: Boolean,
   onSelectRoute: (String) -> Unit,
 ) {
   Surface(
@@ -451,7 +482,7 @@ private fun ScrollableEvoBottomBar(
                 )
                 .heightIn(min = 56.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { onSelectRoute(dest.route) }
+                .clickable(enabled = enabled) { onSelectRoute(dest.route) }
                 .padding(vertical = 4.dp, horizontal = 4.dp)
                 .testTag("nav_${dest.route}"),
             horizontalAlignment = Alignment.CenterHorizontally,

@@ -33,6 +33,8 @@ data class EndlessTerrainMesh(
   val effectiveSubdivisionSteps: Int = 1,
   val subQuadCount: Int = 0,
   val cullStats: TerrainCullStats = TerrainCullStats(),
+  val anchorTileX: Int = 0,
+  val anchorTileZ: Int = 0,
 )
 
 /**
@@ -40,8 +42,9 @@ data class EndlessTerrainMesh(
  * `(centerTileX, centerTileZ)` from a 256×256 4x4 Evolution heightmap + `.CLR` + `.SDW` + `.TEX`:
  * - **Detail ring** (`<= detailDistance`, 10–40 altitude points): full user-selected subdivision
  *   (`1×1`, `2×2`, or `4×4`) via [TerrainSplineProcessor] and per-tile texture atlas UVs.
- * - **Distant ring** (`detailDistance..distantDistance`, up to 80 altitude points): **no subdivisions**
- *   (1 quad / 2 tris per tile) sampling a single merged whole-terrain texture (512–4096 px).
+ * - **Distant mesh** (`<= distantDistance`, up to 80 altitude points): **no subdivisions**,
+ *   **no culling**, drawn across the full area lowered by [DISTANT_WORLD_Y_OFFSET] to prevent
+ *   clipping/Z-fighting while sampling a single merged whole-terrain texture (512–4096 px).
  *
  * Rendering distance is measured strictly in altitude points (tiles), independent of subdivision.
  */
@@ -54,6 +57,9 @@ object EndlessTerrainBuilder {
   /** World-unit scaling so an 80-tile radius window fits comfortably in the GL camera frustum. */
   const val TILE_WORLD_SIZE = 0.09f
   const val HEIGHT_WORLD_SCALE = 0.0065f
+
+  /** Lower the full unculled distant mesh below the detail mesh to prevent clipping and Z-fighting. */
+  const val DISTANT_WORLD_Y_OFFSET = -0.032f
 
   fun effectiveSubdivisionSteps(
     surfaceMode: TerrainSurfaceMode,
@@ -119,38 +125,33 @@ object EndlessTerrainBuilder {
         null
       }
 
-    val distantSide = distantDist * 2
+    // Detail ring optional visibility mask
     val tileBoundRadius = TILE_WORLD_SIZE * 0.78f
-    val visibilityMask = BooleanArray(distantSide * distantSide)
+    val detailVisMask = BooleanArray(detailSide * detailSide)
     var visibleDetailTiles = 0
-    var totalDetailTiles = 0
-    var visibleDistantTiles = 0
-    var totalDistantTiles = 0
-
-    for (rz in -distantDist until distantDist) {
-      val vz = rz + distantDist
+    val totalDetailTiles = detailSide * detailSide
+    for (rz in -detailDist until detailDist) {
+      val vz = rz + detailDist
       val tileCenterWz = (rz + 0.5f - fracZ) * TILE_WORLD_SIZE
-      val inDetailZ = rz >= -detailDist && rz < detailDist
-      val rowOff = vz * distantSide
-      for (rx in -distantDist until distantDist) {
-        val vx = rx + distantDist
+      val rowOff = vz * detailSide
+      for (rx in -detailDist until detailDist) {
+        val vx = rx + detailDist
         val tileCenterWx = (rx + 0.5f - fracX) * TILE_WORLD_SIZE
-        val isDetail = inDetailZ && rx >= -detailDist && rx < detailDist
         val vis = cameraCull.isPointVisible(tileCenterWx, tileCenterWz, tileBoundRadius)
-        visibilityMask[rowOff + vx] = vis
-        if (isDetail) {
-          totalDetailTiles++
-          if (vis) visibleDetailTiles++
-        } else {
-          totalDistantTiles++
-          if (vis) visibleDistantTiles++
-        }
+        detailVisMask[rowOff + vx] = vis
+        if (vis) visibleDetailTiles++
       }
     }
 
+    // Distant mesh: NO culling — draw the whole [-distantDist, +distantDist) square lowered vertically
+    val distantSide = distantDist * 2
+    val emitDistantMesh = distantDist > detailDist
+    val totalDistantTiles = if (emitDistantMesh) distantSide * distantSide else 0
+    val visibleDistantTiles = totalDistantTiles
+
     val detailSubQuads = visibleDetailTiles * subSteps * subSteps
     val triFloats = FloatArray(detailSubQuads * 6 * FLOATS_PER_VERTEX)
-    val wireFloats = FloatArray(detailSubQuads * 6 * 3) // top, left, diagonal edges per sub-quad
+    val wireFloats = FloatArray(detailSubQuads * 6 * 3)
     val distantTriFloats = FloatArray(visibleDistantTiles * 6 * FLOATS_PER_VERTEX)
     val distantWireFloats = FloatArray(visibleDistantTiles * 6 * 3)
     var tIdx = 0
@@ -169,26 +170,6 @@ object EndlessTerrainBuilder {
     val insetU = if (hasAtlas) cellU * 0.04f else 0f
     val insetV = if (hasAtlas) cellV * 0.04f else 0f
 
-    fun sampleSubWorldPos(
-      tileRelX: Int,
-      tileRelZ: Int,
-      rx: Int,
-      rz: Int,
-      subX: Int,
-      subZ: Int,
-    ): Triple<Float, Float, Float> {
-      val wx = (rx + subX / 4f - fracX) * TILE_WORLD_SIZE
-      val wz = (rz + subZ / 4f - fracZ) * TILE_WORLD_SIZE
-      val h =
-        if (subGridPatch != null) {
-          subGridPatch.heightAtSub(tileRelX, tileRelZ, subX, subZ)
-        } else {
-          terrain.heightAt(baseTileX + rx + (if (subX >= 4) 1 else 0), baseTileZ + rz + (if (subZ >= 4) 1 else 0))
-        }
-      val wy = (h - refHeightFt) * HEIGHT_WORLD_SCALE
-      return Triple(wx, wy, wz)
-    }
-
     // 4 rotated UV corners for a detail tile (0=0°, 1=90°, 2=180°, 3=270°)
     val uvCorners = FloatArray(8)
     fun fillTileUvs(slot: Int?, rot: Int) {
@@ -203,24 +184,22 @@ object EndlessTerrainBuilder {
       val row = slot / atlasCols
       val u0 = col * cellU + insetU
       val u1 = (col + 1) * cellU - insetU
-      // Flip V inside the atlas cell and use native .TEX rotation (rotated 180° from prior offset)
-      // to match 4x4 Evolution's ground tile orientation in OpenGL coordinates.
       val v0 = (row + 1) * cellV - insetV
       val v1 = row * cellV + insetV
       when (rot and 3) {
-        1 -> { // 90 deg CW
+        1 -> {
           uvCorners[0] = u0; uvCorners[1] = v1
           uvCorners[2] = u0; uvCorners[3] = v0
           uvCorners[4] = u1; uvCorners[5] = v1
           uvCorners[6] = u1; uvCorners[7] = v0
         }
-        2 -> { // 180 deg
+        2 -> {
           uvCorners[0] = u1; uvCorners[1] = v1
           uvCorners[2] = u0; uvCorners[3] = v1
           uvCorners[4] = u1; uvCorners[5] = v0
           uvCorners[6] = u0; uvCorners[7] = v0
         }
-        3 -> { // 270 deg CW
+        3 -> {
           uvCorners[0] = u1; uvCorners[1] = v0
           uvCorners[2] = u1; uvCorners[3] = v1
           uvCorners[4] = u0; uvCorners[5] = v0
@@ -242,15 +221,15 @@ object EndlessTerrainBuilder {
     }
 
     val invGrid = 1f / grid.toFloat()
-    val whiteCol = Triple(1f, 1f, 1f)
 
     // Pass 2a: Detail Ring (rx, rz in [-detailDist, detailDist)) with full selected subdivision
     for (rz in -detailDist until detailDist) {
       val tileRelZ = rz + detailDist
-      val visRowOff = (rz + distantDist) * distantSide
+      val visRowOff = tileRelZ * detailSide
       for (rx in -detailDist until detailDist) {
-        if (!visibilityMask[visRowOff + (rx + distantDist)]) continue
         val tileRelX = rx + detailDist
+        if (!detailVisMask[visRowOff + tileRelX]) continue
+
         val worldTx = baseTileX + rx
         val worldTz = baseTileZ + rz
         val tx = terrain.wrapCoord(worldTx)
@@ -272,15 +251,22 @@ object EndlessTerrainBuilder {
         if (slot != null) texturedTiles++
         fillTileUvs(slot, rot)
 
-        val hAvg =
-          (terrain.heightAt(tx, tz) + terrain.heightAt(tx + 1, tz) + terrain.heightAt(tx, tz + 1) + terrain.heightAt(tx + 1, tz + 1)) * 0.25f
-        val tileCol =
-          if (slot != null) {
-            val tint = if (hasShadow && chosenEntryIdx != sdwIdx) 0.58f else 1.0f
-            Triple(tint, tint, tint)
-          } else {
-            DistantTerrainTextureBuilder.fallbackTileColorRgb(terrain, heightRange, hAvg, clrIdx, hasShadow)
-          }
+        val colR: Float
+        val colG: Float
+        val colB: Float
+        if (slot != null) {
+          val tint = if (hasShadow && chosenEntryIdx != sdwIdx) 0.58f else 1.0f
+          colR = tint
+          colG = tint
+          colB = tint
+        } else {
+          val hAvg =
+            (terrain.heightAt(tx, tz) + terrain.heightAt(tx + 1, tz) + terrain.heightAt(tx, tz + 1) + terrain.heightAt(tx + 1, tz + 1)) * 0.25f
+          val fallback = DistantTerrainTextureBuilder.fallbackTileColorRgb(terrain, heightRange, hAvg, clrIdx, hasShadow)
+          colR = fallback.first
+          colG = fallback.second
+          colB = fallback.third
+        }
 
         val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
 
@@ -289,16 +275,33 @@ object EndlessTerrainBuilder {
           val s1z = s0z + subStride
           val fz0 = s0z / 4f
           val fz1 = s1z / 4f
+          val wz0 = (rz + fz0 - fracZ) * TILE_WORLD_SIZE
+          val wz1 = (rz + fz1 - fracZ) * TILE_WORLD_SIZE
           for (sx in 0 until subSteps) {
             val s0x = sx * subStride
             val s1x = s0x + subStride
             val fx0 = s0x / 4f
             val fx1 = s1x / 4f
+            val wx0 = (rx + fx0 - fracX) * TILE_WORLD_SIZE
+            val wx1 = (rx + fx1 - fracX) * TILE_WORLD_SIZE
 
-            val p00 = sampleSubWorldPos(tileRelX, tileRelZ, rx, rz, s0x, s0z)
-            val p10 = sampleSubWorldPos(tileRelX, tileRelZ, rx, rz, s1x, s0z)
-            val p01 = sampleSubWorldPos(tileRelX, tileRelZ, rx, rz, s0x, s1z)
-            val p11 = sampleSubWorldPos(tileRelX, tileRelZ, rx, rz, s1x, s1z)
+            val h00 =
+              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s0x, s0z)
+              else terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+            val h10 =
+              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s1x, s0z)
+              else terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+            val h01 =
+              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s0x, s1z)
+              else terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+            val h11 =
+              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s1x, s1z)
+              else terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+
+            val wy00 = (h00 - refHeightFt) * HEIGHT_WORLD_SCALE
+            val wy10 = (h10 - refHeightFt) * HEIGHT_WORLD_SCALE
+            val wy01 = (h01 - refHeightFt) * HEIGHT_WORLD_SCALE
+            val wy11 = (h11 - refHeightFt) * HEIGHT_WORLD_SCALE
 
             val u00 = bilerp(uvCorners[0], uvCorners[2], uvCorners[4], uvCorners[6], fx0, fz0)
             val v00 = bilerp(uvCorners[1], uvCorners[3], uvCorners[5], uvCorners[7], fx0, fz0)
@@ -310,100 +313,61 @@ object EndlessTerrainBuilder {
             val v11 = bilerp(uvCorners[1], uvCorners[3], uvCorners[5], uvCorners[7], fx1, fz1)
 
             if (useDiag00To11) {
-              val n1 = triNormal(p00, p01, p11)
-              tIdx = writeVert(triFloats, tIdx, p00, n1.first, n1.second, n1.third, u00, v00, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p01, n1.first, n1.second, n1.third, u01, v01, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p11, n1.first, n1.second, n1.third, u11, v11, tileCol)
+              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx0, wy01, wz1, u01, v01, wx1, wy11, wz1, u11, v11, colR, colG, colB)
+              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx1, wy11, wz1, u11, v11, wx1, wy10, wz0, u10, v10, colR, colG, colB)
 
-              val n2 = triNormal(p00, p11, p10)
-              tIdx = writeVert(triFloats, tIdx, p00, n2.first, n2.second, n2.third, u00, v00, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p11, n2.first, n2.second, n2.third, u11, v11, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p10, n2.first, n2.second, n2.third, u10, v10, tileCol)
-
-              wIdx = writeEdge(wireFloats, wIdx, p00, p10)
-              wIdx = writeEdge(wireFloats, wIdx, p00, p01)
-              wIdx = writeEdge(wireFloats, wIdx, p00, p11)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy11, wz1)
             } else {
-              val n1 = triNormal(p00, p01, p10)
-              tIdx = writeVert(triFloats, tIdx, p00, n1.first, n1.second, n1.third, u00, v00, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p01, n1.first, n1.second, n1.third, u01, v01, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p10, n1.first, n1.second, n1.third, u10, v10, tileCol)
+              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx0, wy01, wz1, u01, v01, wx1, wy10, wz0, u10, v10, colR, colG, colB)
+              tIdx = writeTriFlat(triFloats, tIdx, wx1, wy10, wz0, u10, v10, wx0, wy01, wz1, u01, v01, wx1, wy11, wz1, u11, v11, colR, colG, colB)
 
-              val n2 = triNormal(p10, p01, p11)
-              tIdx = writeVert(triFloats, tIdx, p10, n2.first, n2.second, n2.third, u10, v10, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p01, n2.first, n2.second, n2.third, u01, v01, tileCol)
-              tIdx = writeVert(triFloats, tIdx, p11, n2.first, n2.second, n2.third, u11, v11, tileCol)
-
-              wIdx = writeEdge(wireFloats, wIdx, p00, p10)
-              wIdx = writeEdge(wireFloats, wIdx, p00, p01)
-              wIdx = writeEdge(wireFloats, wIdx, p01, p10)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
+              wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy01, wz1, wx1, wy10, wz0)
             }
           }
         }
       }
     }
 
-    // Pass 2b: Distant Ring (outside detailDist, up to distantDist) — NO subdivisions, merged whole-terrain UVs
-    if (visibleDistantTiles > 0) {
+    // Pass 2b: Full unculled Distant Mesh ([-distantDist, +distantDist)) lowered by DISTANT_WORLD_Y_OFFSET
+    if (emitDistantMesh) {
       for (rz in -distantDist until distantDist) {
-        val inDetailZ = rz >= -detailDist && rz < detailDist
-        val visRowOff = (rz + distantDist) * distantSide
+        val worldTz = baseTileZ + rz
+        val wz0 = (rz - fracZ) * TILE_WORLD_SIZE
+        val wz1 = (rz + 1f - fracZ) * TILE_WORLD_SIZE
+        val v0 = worldTz * invGrid
+        val v1 = (worldTz + 1) * invGrid
         for (rx in -distantDist until distantDist) {
-          if (inDetailZ && rx >= -detailDist && rx < detailDist) continue
-          if (!visibilityMask[visRowOff + (rx + distantDist)]) continue
-
           val worldTx = baseTileX + rx
-          val worldTz = baseTileZ + rz
           val wx0 = (rx - fracX) * TILE_WORLD_SIZE
           val wx1 = (rx + 1f - fracX) * TILE_WORLD_SIZE
-          val wz0 = (rz - fracZ) * TILE_WORLD_SIZE
-          val wz1 = (rz + 1f - fracZ) * TILE_WORLD_SIZE
 
-          val y00 = (terrain.heightAt(worldTx, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE
-          val y10 = (terrain.heightAt(worldTx + 1, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE
-          val y01 = (terrain.heightAt(worldTx, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE
-          val y11 = (terrain.heightAt(worldTx + 1, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE
+          val y00 = (terrain.heightAt(worldTx, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE + DISTANT_WORLD_Y_OFFSET
+          val y10 = (terrain.heightAt(worldTx + 1, worldTz) - refHeightFt) * HEIGHT_WORLD_SCALE + DISTANT_WORLD_Y_OFFSET
+          val y01 = (terrain.heightAt(worldTx, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE + DISTANT_WORLD_Y_OFFSET
+          val y11 = (terrain.heightAt(worldTx + 1, worldTz + 1) - refHeightFt) * HEIGHT_WORLD_SCALE + DISTANT_WORLD_Y_OFFSET
 
-          val p00 = Triple(wx0, y00, wz0)
-          val p10 = Triple(wx1, y10, wz0)
-          val p01 = Triple(wx0, y01, wz1)
-          val p11 = Triple(wx1, y11, wz1)
-
-          // Seamless global UV across endless 256×256 wrap using GL_REPEAT
           val u0 = worldTx * invGrid
           val u1 = (worldTx + 1) * invGrid
-          val v0 = worldTz * invGrid
-          val v1 = (worldTz + 1) * invGrid
 
           val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
           if (useDiag00To11) {
-            val n1 = triNormal(p00, p01, p11)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n1.first, n1.second, n1.third, u0, v0, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n1.first, n1.second, n1.third, u0, v1, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n1.first, n1.second, n1.third, u1, v1, whiteCol)
+            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx0, y01, wz1, u0, v1, wx1, y11, wz1, u1, v1, 1f, 1f, 1f)
+            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx1, y11, wz1, u1, v1, wx1, y10, wz0, u1, v0, 1f, 1f, 1f)
 
-            val n2 = triNormal(p00, p11, p10)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n2.first, n2.second, n2.third, u0, v0, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n2.first, n2.second, n2.third, u1, v1, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n2.first, n2.second, n2.third, u1, v0, whiteCol)
-
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p10)
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p01)
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p11)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y10, wz0)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx0, y01, wz1)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y11, wz1)
           } else {
-            val n1 = triNormal(p00, p01, p10)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p00, n1.first, n1.second, n1.third, u0, v0, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n1.first, n1.second, n1.third, u0, v1, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n1.first, n1.second, n1.third, u1, v0, whiteCol)
+            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx0, y01, wz1, u0, v1, wx1, y10, wz0, u1, v0, 1f, 1f, 1f)
+            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx1, y10, wz0, u1, v0, wx0, y01, wz1, u0, v1, wx1, y11, wz1, u1, v1, 1f, 1f, 1f)
 
-            val n2 = triNormal(p10, p01, p11)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p10, n2.first, n2.second, n2.third, u1, v0, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p01, n2.first, n2.second, n2.third, u0, v1, whiteCol)
-            dtIdx = writeVert(distantTriFloats, dtIdx, p11, n2.first, n2.second, n2.third, u1, v1, whiteCol)
-
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p10)
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p00, p01)
-            dwIdx = writeEdge(distantWireFloats, dwIdx, p01, p10)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y10, wz0)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx0, y01, wz1)
+            dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y01, wz1, wx1, y10, wz0)
           }
         }
       }
@@ -490,66 +454,53 @@ object EndlessTerrainBuilder {
           visibleDistantTiles = visibleDistantTiles,
           totalDistantTiles = totalDistantTiles,
         ),
+      anchorTileX = baseTileX,
+      anchorTileZ = baseTileZ,
     )
   }
 
-  private fun triNormal(
-    a: Triple<Float, Float, Float>,
-    b: Triple<Float, Float, Float>,
-    c: Triple<Float, Float, Float>,
-  ): Triple<Float, Float, Float> {
-    val ux = b.first - a.first
-    val uy = b.second - a.second
-    val uz = b.third - a.third
-    val vx = c.first - a.first
-    val vy = c.second - a.second
-    val vz = c.third - a.third
-    val nx = uy * vz - uz * vy
-    val ny = uz * vx - ux * vz
-    val nz = ux * vy - uy * vx
-    val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-4f)
-    return Triple(nx / len, ny / len, nz / len)
-  }
-
-  private fun writeVert(
+  private fun writeTriFlat(
     arr: FloatArray,
     startIdx: Int,
-    pos: Triple<Float, Float, Float>,
-    nx: Float,
-    ny: Float,
-    nz: Float,
-    u: Float,
-    v: Float,
-    col: Triple<Float, Float, Float>,
+    ax: Float, ay: Float, az: Float, au: Float, av: Float,
+    bx: Float, by: Float, bz: Float, bu: Float, bv: Float,
+    cx: Float, cy: Float, cz: Float, cu: Float, cv: Float,
+    colR: Float, colG: Float, colB: Float,
   ): Int {
+    val ux = bx - ax
+    val uy = by - ay
+    val uz = bz - az
+    val vx = cx - ax
+    val vy = cy - ay
+    val vz = cz - az
+    val rnx = uy * vz - uz * vy
+    val rny = uz * vx - ux * vz
+    val rnz = ux * vy - uy * vx
+    val len = sqrt(rnx * rnx + rny * rny + rnz * rnz).coerceAtLeast(1e-4f)
+    val nx = rnx / len
+    val ny = rny / len
+    val nz = rnz / len
+
     var i = startIdx
-    arr[i++] = pos.first
-    arr[i++] = pos.second
-    arr[i++] = pos.third
-    arr[i++] = nx
-    arr[i++] = ny
-    arr[i++] = nz
-    arr[i++] = u
-    arr[i++] = v
-    arr[i++] = col.first
-    arr[i++] = col.second
-    arr[i++] = col.third
+    arr[i++] = ax; arr[i++] = ay; arr[i++] = az; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = au; arr[i++] = av; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
+    arr[i++] = bx; arr[i++] = by; arr[i++] = bz; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = bu; arr[i++] = bv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
+    arr[i++] = cx; arr[i++] = cy; arr[i++] = cz; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = cu; arr[i++] = cv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
     return i
   }
 
-  private fun writeEdge(
+  private fun writeEdgeRaw(
     arr: FloatArray,
     startIdx: Int,
-    a: Triple<Float, Float, Float>,
-    b: Triple<Float, Float, Float>,
+    ax: Float, ay: Float, az: Float,
+    bx: Float, by: Float, bz: Float,
   ): Int {
     var i = startIdx
-    arr[i++] = a.first
-    arr[i++] = a.second + 0.004f
-    arr[i++] = a.third
-    arr[i++] = b.first
-    arr[i++] = b.second + 0.004f
-    arr[i++] = b.third
+    arr[i++] = ax
+    arr[i++] = ay + 0.004f
+    arr[i++] = az
+    arr[i++] = bx
+    arr[i++] = by + 0.004f
+    arr[i++] = bz
     return i
   }
 }

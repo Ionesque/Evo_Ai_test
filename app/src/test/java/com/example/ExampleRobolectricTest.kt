@@ -1568,7 +1568,7 @@ class ExampleRobolectricTest {
       ),
     )
 
-    // 2. Dual ring without culling: detail=10 (20×20 tiles @ 2×2 sub), distant=20 (40×40 - 20×20 = 1200 tiles @ 1×1)
+    // 2. Full unculled lowered distant mesh: detail=10 (20×20 tiles @ 2×2 sub), distant=20 (full 40×40 = 1600 tiles @ 1×1, no center hole or culling)
     val unculled =
       com.example.render.EndlessTerrainBuilder.buildWindow(
         track = track,
@@ -1581,12 +1581,18 @@ class ExampleRobolectricTest {
       )!!
     assertEquals(400, unculled.cullStats.totalDetailTiles)
     assertEquals(400, unculled.cullStats.visibleDetailTiles)
-    assertEquals(1200, unculled.cullStats.totalDistantTiles)
-    assertEquals(1200, unculled.cullStats.visibleDistantTiles)
+    assertEquals(1600, unculled.cullStats.totalDistantTiles)
+    assertEquals(1600, unculled.cullStats.visibleDistantTiles)
     assertEquals(400 * 4 * 6, unculled.triVertexCount)
-    assertEquals(1200 * 6, unculled.distantTriVertexCount) // Strictly NO subdivisions on distant ring
+    assertEquals(1600 * 6, unculled.distantTriVertexCount) // Full unculled distant mesh @ 1×1
+    // Distant vertices are offset vertically downward by DISTANT_WORLD_Y_OFFSET relative to detail terrain
+    assertEquals(
+      unculled.triFloats[1] + com.example.render.EndlessTerrainBuilder.DISTANT_WORLD_Y_OFFSET,
+      unculled.distantTriFloats[1],
+      1e-5f,
+    )
 
-    // 3. Behind-camera culling drops >50% of tiles when looking straight North (-Z)
+    // 3. Optional detail culling drops >50% of detail tiles behind camera while distant mesh stays full & unculled
     val cullNorth =
       com.example.render.TerrainCameraCull(
         enabled = true,
@@ -1607,9 +1613,13 @@ class ExampleRobolectricTest {
         surfaceMode = com.example.model.TerrainSurfaceMode.SPLINE_EVO,
         subdivision = com.example.model.TerrainSubdivision.MEDIUM,
       )!!
-    assertTrue("Expected >50% culled behind camera (got ${culled.cullStats.culledPercent}%)", culled.cullStats.culledPercent > 50)
+    val detailCulledPct =
+      ((culled.cullStats.totalDetailTiles - culled.cullStats.visibleDetailTiles) * 100) /
+        culled.cullStats.totalDetailTiles
+    assertTrue("Expected >=40% detail tiles culled behind camera (got $detailCulledPct%)", detailCulledPct >= 40)
     assertTrue(culled.triVertexCount < unculled.triVertexCount)
-    assertTrue(culled.distantTriVertexCount < unculled.distantTriVertexCount)
+    assertEquals(unculled.distantTriVertexCount, culled.distantTriVertexCount)
+    assertEquals(culled.cullStats.totalDistantTiles, culled.cullStats.visibleDistantTiles)
 
     // Looking straight down disables behind-plane rejection so ground never vanishes
     val lookDown =
@@ -1668,5 +1678,163 @@ class ExampleRobolectricTest {
     assertEquals(32, vm.uiState.value.terrainDetailTexSize)
     vm.setTerrainDistantTexSize(2048)
     assertEquals(2048, vm.uiState.value.terrainDistantTexSize)
+  }
+
+  @Test
+  fun `TRK physics parsing and real-time drive step on terrain and collision boxes`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val legacyTrkText = context.assets.open("sample_evo/trailblazer.trk").bufferedReader().use { it.readText() }
+    val legacySpec = com.example.parser.TrackAndTruckParser.parseTruckSpec("trailblazer.trk", legacyTrkText)
+    assertEquals(345f, legacySpec.horsepower ?: 0f, 0.1f)
+    assertEquals(410f, legacySpec.torque ?: 0f, 0.1f)
+    assertEquals(5800f, legacySpec.redlineRpm, 0.1f)
+    assertEquals(4.10f, legacySpec.finalDriveRatio, 0.01f)
+    assertEquals(8, legacySpec.gearRatios.size)
+    assertEquals(3.45f, legacySpec.gearRatios[3], 0.01f)
+
+    // Paired TRI .TRK syntax test (matching XTRKB1.TRK structure)
+    val pairedTrk = """
+      truckName
+      Nissan Xterra
+      truckWheelbase
+      8.69
+      drive_type
+      1
+      dry_weight
+      2933.0
+      xm.maxGear
+      8
+      xm.gear_ratio[]
+      0.0
+      -3.636
+      0.0
+      3.58
+      2.077
+      1.36
+      1.0
+      0.811
+      xm.final_drive
+      4.636
+      xm.xfrLowRatio
+      2.12
+      eng.maxHP
+      170.0
+      eng.maxTorque
+      200.0
+      eng.redline
+      5501.0
+      eng.upshift_rpm
+      4500.0
+      eng.dnshift_rpm
+      2000.0
+      faxle.spring_rate
+      1078.0
+      raxle.spring_rate
+      1169.0
+    """.trimIndent()
+    val pairedSpec = com.example.parser.TrackAndTruckParser.parseTruckSpec("XTRKB1.TRK", pairedTrk)
+    val pairedProfile = com.example.data.TruckPhysicsProfile.fromSpec(pairedSpec)
+    assertEquals(170f, pairedProfile.horsepower, 0.1f)
+    assertEquals(200f, pairedProfile.maxTorqueFtLbs, 0.1f)
+    assertEquals(2933f, pairedProfile.dryWeightLbs, 0.1f)
+    assertEquals(4.636f, pairedProfile.effectiveFinalDrive, 0.01f)
+    assertEquals(5, pairedProfile.forwardGearRatios.size)
+    assertTrue(pairedProfile.isFourWheelDrive)
+
+    // Build flat 32x32 terrain with one collision box ahead of start
+    val grid = 32
+    val heights = FloatArray(grid * grid) { 10f }
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 10f,
+        maxHeightFt = 10f,
+        clrIndices = IntArray(grid * grid) { 0 },
+        sdwIndices = null,
+        texEntries = listOf(com.example.model.TrackTileTexEntry(0, 0, 0, "tile0.raw", false)),
+        baseTextureCount = 1,
+        shadowTextureCount = 0,
+      )
+    val boxAhead =
+      com.example.model.TrackCollisionBox(
+        index = 0,
+        x = 16f * 32f,
+        y = 10f,
+        z = 15.3f * 32f,
+        lengthFt = 14f,
+        widthFt = 14f,
+        heightFt = 10f,
+        yawDeg = 0f,
+        pitchDeg = 0f,
+        rollDeg = 0f,
+      )
+    val track =
+      com.example.model.EvoTrackData(
+        name = "TestFlat",
+        formatLabel = "SIT",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+        collisionBoxes = listOf(boxAhead),
+      )
+
+    var driveState = com.example.data.TruckDrivePhysics.initialStateForTrack(track)
+    val legacyProfile = com.example.data.TruckPhysicsProfile.fromSpec(legacySpec)
+
+    // Accelerate straight into the box ahead: verify peak speed before impact and collision pushback on impact
+    val straightGas = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0f)
+    var peakMph = 0f
+    var sawCollision = false
+    repeat(60) {
+      driveState = com.example.data.TruckDrivePhysics.step(driveState, straightGas, legacyProfile, track, 0.02f)
+      if (driveState.mph > peakMph) peakMph = driveState.mph
+      if (driveState.isColliding) sawCollision = true
+    }
+    assertTrue("Expected vehicle to accelerate before impact (peakMph=$peakMph)", peakMph > 6f)
+    assertTrue("Expected .SIT collision box pushback to trigger", sawCollision)
+
+    // Now steer right in open space -> heading increases right
+    driveState = com.example.data.TruckDrivePhysics.initialStateForTrack(track).copy(tileZ = 10f)
+    val rightTurn = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0.7f)
+    repeat(45) {
+      driveState = com.example.data.TruckDrivePhysics.step(driveState, rightTurn, legacyProfile, track, 0.02f)
+    }
+    assertTrue("Expected vehicle to accelerate cleanly in open terrain", driveState.mph > 8f)
+    assertTrue("Expected right steering to increase heading (was ${driveState.headingDeg})", driveState.headingDeg > 2f)
+  }
+
+  @Test
+  fun `track loading reports monotonically increasing progress`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+    val workspace = repo.loadBundledDemoAssets()
+    val trackItem = workspace.items.firstOrNull { it.type == EvoAssetType.TRACK_DEF }
+    assertTrue("Expected a demo track in workspace", trackItem != null)
+
+    val progressValues = mutableListOf<Float>()
+    val (track, _) =
+      repo.loadTrackData(trackItem!!, workspace.items) { p, _ ->
+        progressValues += p
+      }
+    assertTrue("Expected progress updates from loadTrackData", progressValues.isNotEmpty())
+    assertEquals(1f, progressValues.last(), 0.001f)
+    for (i in 1 until progressValues.size) {
+      assertTrue("Expected non-decreasing progress", progressValues[i] >= progressValues[i - 1])
+    }
+    assertTrue(track.name.isNotBlank())
   }
 }

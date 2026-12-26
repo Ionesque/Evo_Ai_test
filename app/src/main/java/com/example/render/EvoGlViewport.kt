@@ -55,7 +55,7 @@ fun Evo3DViewport(
   terrainDistantRadius: Int = EndlessTerrainBuilder.DEFAULT_DISTANT_RADIUS,
   distantTerrainBitmap: Bitmap? = null,
   distantTerrainVersion: Long = 0L,
-  cameraCullingEnabled: Boolean = true,
+  cameraCullingEnabled: Boolean = false,
   onTerrainCullStats: ((TerrainCullStats) -> Unit)? = null,
   showTerrainShadows: Boolean = true,
   showTrackProps: Boolean = true,
@@ -68,11 +68,35 @@ fun Evo3DViewport(
   freeCameraYawDeg: Float = 0f,
   freeCameraPitchDeg: Float = -14f,
   freeCameraHeightOffset: Float = 1.6f,
+  playerModel: EvoModel3D? = null,
+  playerTexture: DecodedTexture? = null,
+  playerSubMeshTextures: Map<String, DecodedTexture> = emptyMap(),
+  playerYawDeg: Float = 0f,
+  playerPitchDeg: Float = 0f,
+  playerRollDeg: Float = 0f,
+  playerYOffsetWorld: Float = 0f,
+  chaseCameraEnabled: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  var yawDeg by remember { mutableFloatStateOf(35f) }
-  var pitchDeg by remember { mutableFloatStateOf(if (track?.terrainData != null) 34f else 24f) }
-  var distance by remember { mutableFloatStateOf(if (track?.terrainData != null) 7.5f else 3.8f) }
+  var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
+  var pitchDeg by remember(chaseCameraEnabled, track?.terrainData != null) {
+    mutableFloatStateOf(
+      when {
+        chaseCameraEnabled -> 18f
+        track?.terrainData != null -> 34f
+        else -> 24f
+      },
+    )
+  }
+  var distance by remember(chaseCameraEnabled, track?.terrainData != null) {
+    mutableFloatStateOf(
+      when {
+        chaseCameraEnabled -> 0.28f
+        track?.terrainData != null -> 7.5f
+        else -> 3.8f
+      },
+    )
+  }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   val renderer = remember { EvoGlRenderer() }
@@ -110,6 +134,14 @@ fun Evo3DViewport(
     freeCameraYawDeg = freeCameraYawDeg,
     freeCameraPitchDeg = freeCameraPitchDeg,
     freeCameraHeightOffset = freeCameraHeightOffset,
+    playerModel = playerModel,
+    playerTexture = playerTexture,
+    playerSubMeshTextures = playerSubMeshTextures,
+    playerYawDeg = playerYawDeg,
+    playerPitchDeg = playerPitchDeg,
+    playerRollDeg = playerRollDeg,
+    playerYOffsetWorld = playerYOffsetWorld,
+    chaseCameraEnabled = chaseCameraEnabled,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -126,6 +158,7 @@ fun Evo3DViewport(
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
       surfaceViewRef?.onPause()
+      renderer.shutdown()
     }
   }
 
@@ -146,12 +179,16 @@ fun Evo3DViewport(
         if (freeCameraEnabled) {
           Modifier
         } else {
-          Modifier.pointerInput(Unit) {
+          Modifier.pointerInput(chaseCameraEnabled) {
             detectTransformGestures { _, pan, zoom, _ ->
               yawDeg = (yawDeg + pan.x * 0.45f) % 360f
-              pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(-80f, 85f)
+              val minPitch = if (chaseCameraEnabled) 4f else -80f
+              val maxPitch = if (chaseCameraEnabled) 75f else 85f
+              pitchDeg = (pitchDeg + pan.y * 0.35f).coerceIn(minPitch, maxPitch)
               if (zoom != 1f) {
-                distance = (distance / zoom).coerceIn(1.2f, 32f)
+                val minD = if (chaseCameraEnabled) 0.14f else 1.2f
+                val maxD = if (chaseCameraEnabled) 2.2f else 32f
+                distance = (distance / zoom).coerceIn(minD, maxD)
               }
             }
           }
@@ -179,21 +216,24 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var userPitchDeg = 24f
   @Volatile private var userDistance = 3.8f
 
-  private var pendingTerrainCenterX = 0f
-  private var pendingTerrainCenterZ = 0f
+  private var pendingTerrainAnchorX = Int.MIN_VALUE
+  private var pendingTerrainAnchorZ = Int.MIN_VALUE
+  @Volatile private var liveTerrainCenterX = 0f
+  @Volatile private var liveTerrainCenterZ = 0f
+  private var builtAnchorTileX = 0
+  private var builtAnchorTileZ = 0
+
   private var pendingTerrainRadius = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS
   private var pendingTerrainDistantRadius = EndlessTerrainBuilder.DEFAULT_DISTANT_RADIUS
   private var pendingDistantBitmap: Bitmap? = null
   private var pendingDistantVersion = 0L
   private var distantTexDirty = false
-  private var pendingCameraCulling = true
+  private var pendingCameraCulling = false
   private var cullStatsCallback: ((TerrainCullStats) -> Unit)? = null
   private var lastReportedCullStats: TerrainCullStats? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private var lastBuildFwdX = 0f
   private var lastBuildFwdZ = -1f
-  private var lastBuildCamX = 0f
-  private var lastBuildCamZ = 0f
   private var lastBuildHorizActive = false
   private var pendingShowShadows = true
   private var pendingShowProps = true
@@ -222,6 +262,59 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var freeCamYawDeg = 0f
   @Volatile private var freeCamPitchDeg = -14f
   @Volatile private var freeCamHeightOffset = 1.6f
+
+  // Player vehicle overlay (Test Drive mode)
+  private var pendingPlayerModel: EvoModel3D? = null
+  private var pendingPlayerTexture: DecodedTexture? = null
+  private var pendingPlayerSubMeshTextures: Map<String, DecodedTexture> = emptyMap()
+  private var playerSceneDirty = false
+  private var playerTextureDirty = false
+  @Volatile private var playerWorldYawDeg = 0f
+  @Volatile private var playerWorldPitchDeg = 0f
+  @Volatile private var playerWorldRollDeg = 0f
+  @Volatile private var playerWorldYOffset = 0f
+  @Volatile private var chaseCamEnabled = false
+
+  private var playerMeshVertexBuffer: FloatBuffer? = null
+  private var playerMeshVertexCount = 0
+  private var playerDrawBatches: List<DrawBatch> = emptyList()
+  private var playerGlTextureId = 0
+  private var hasPlayerActiveTexture = false
+  private val playerSubMeshGlTextures = LinkedHashMap<String, Int>()
+
+  // Async terrain build worker so GL frames never stall when crossing tile boundaries
+  private val bgBuildExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+  private val buildInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val latestRequestSeq = java.util.concurrent.atomic.AtomicLong(0L)
+  @Volatile private var pendingAsyncBuildRequest: TerrainBuildRequest? = null
+  @Volatile private var readyEndlessScene: BuiltEndlessScene? = null
+
+  private data class TerrainBuildRequest(
+    val seq: Long,
+    val track: EvoTrackData,
+    val propAssets: TrackPropAssets,
+    val anchorTileX: Int,
+    val anchorTileZ: Int,
+    val radius: Int,
+    val distantRadius: Int,
+    val cameraCull: TerrainCameraCull,
+    val applyShadows: Boolean,
+    val showProps: Boolean,
+    val showWaypoints: Boolean,
+    val showCollisionBoxes: Boolean,
+    val surfaceMode: TerrainSurfaceMode,
+    val subdivision: TerrainSubdivision,
+  )
+
+  private class BuiltEndlessScene(
+    val seq: Long,
+    val track: EvoTrackData,
+    val terrainMesh: EndlessTerrainMesh,
+    val propGeom: TrackPropGeometry?,
+    val boxGeom: CollisionBoxGeometry?,
+    val anchorTileX: Int,
+    val anchorTileZ: Int,
+  )
 
   private var autoSpinDeg = 0f
 
@@ -271,8 +364,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private val projMatrix = FloatArray(16)
   private val viewMatrix = FloatArray(16)
   private val modelMatrix = FloatArray(16)
+  private val playerModelMatrix = FloatArray(16)
   private val mvpMatrix = FloatArray(16)
   private val tempMatrix = FloatArray(16)
+
+  fun shutdown() {
+    bgBuildExecutor.shutdownNow()
+  }
 
   fun updateScene(
     model: EvoModel3D?,
@@ -305,6 +403,14 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     freeCameraYawDeg: Float,
     freeCameraPitchDeg: Float,
     freeCameraHeightOffset: Float,
+    playerModel: EvoModel3D? = null,
+    playerTexture: DecodedTexture? = null,
+    playerSubMeshTextures: Map<String, DecodedTexture> = emptyMap(),
+    playerYawDeg: Float = 0f,
+    playerPitchDeg: Float = 0f,
+    playerRollDeg: Float = 0f,
+    playerYOffsetWorld: Float = 0f,
+    chaseCameraEnabled: Boolean = false,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -318,12 +424,23 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     freeCamPitchDeg = freeCameraPitchDeg
     freeCamHeightOffset = freeCameraHeightOffset
     cullStatsCallback = onTerrainCullStats
+    liveTerrainCenterX = terrainCenterX
+    liveTerrainCenterZ = terrainCenterZ
+    playerWorldYawDeg = playerYawDeg
+    playerWorldPitchDeg = playerPitchDeg
+    playerWorldRollDeg = playerRollDeg
+    playerWorldYOffset = playerYOffsetWorld
+    chaseCamEnabled = chaseCameraEnabled
+
+    val newAnchorX = kotlin.math.floor(terrainCenterX.toDouble()).toInt()
+    val newAnchorZ = kotlin.math.floor(terrainCenterZ.toDouble()).toInt()
 
     synchronized(lock) {
       if (model !== pendingModel || track !== pendingTrack) {
         pendingModel = model
         pendingTrack = track
         sceneDirty = true
+        readyEndlessScene = null
       }
       if (propAssets !== pendingPropAssets) {
         pendingPropAssets = propAssets
@@ -336,8 +453,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         distantTexDirty = true
       }
       if (track?.terrainData != null && (
-          terrainCenterX != pendingTerrainCenterX ||
-            terrainCenterZ != pendingTerrainCenterZ ||
+          newAnchorX != pendingTerrainAnchorX ||
+            newAnchorZ != pendingTerrainAnchorZ ||
             terrainRadius != pendingTerrainRadius ||
             terrainDistantRadius != pendingTerrainDistantRadius ||
             cameraCullingEnabled != pendingCameraCulling ||
@@ -349,8 +466,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             terrainSubdivision != pendingSubdivision
           )
       ) {
-        pendingTerrainCenterX = terrainCenterX
-        pendingTerrainCenterZ = terrainCenterZ
+        pendingTerrainAnchorX = newAnchorX
+        pendingTerrainAnchorZ = newAnchorZ
         pendingTerrainRadius = terrainRadius
         pendingTerrainDistantRadius = terrainDistantRadius
         pendingCameraCulling = cameraCullingEnabled
@@ -362,8 +479,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingSubdivision = terrainSubdivision
         sceneDirty = true
       } else {
-        pendingTerrainCenterX = terrainCenterX
-        pendingTerrainCenterZ = terrainCenterZ
+        pendingTerrainAnchorX = newAnchorX
+        pendingTerrainAnchorZ = newAnchorZ
         pendingTerrainRadius = terrainRadius
         pendingTerrainDistantRadius = terrainDistantRadius
         pendingCameraCulling = cameraCullingEnabled
@@ -378,6 +495,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingTexture = texture
         pendingSubMeshTextures = subMeshTextures
         textureDirty = true
+      }
+      if (playerModel !== pendingPlayerModel) {
+        pendingPlayerModel = playerModel
+        playerSceneDirty = true
+      }
+      if (playerTexture !== pendingPlayerTexture || playerSubMeshTextures !== pendingPlayerSubMeshTextures) {
+        pendingPlayerTexture = playerTexture
+        pendingPlayerSubMeshTextures = playerSubMeshTextures
+        playerTextureDirty = true
       }
     }
   }
@@ -409,13 +535,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       textureDirty = true
       distantTexDirty = true
       propTexturesDirty = true
+      playerSceneDirty = true
+      playerTextureDirty = true
     }
   }
 
   override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
     GLES20.glViewport(0, 0, width, height)
     val aspect = width.toFloat() / max(1, height).toFloat()
-    Matrix.perspectiveM(projMatrix, 0, 48f, aspect, 0.1f, 220f)
+    Matrix.perspectiveM(projMatrix, 0, 48f, aspect, 0.03f, 200f)
   }
 
   override fun onDrawFrame(gl: GL10?) {
@@ -428,8 +556,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rebuildTex: Boolean
     val rebuildDistantTex: Boolean
 
-    val centerX: Float
-    val centerZ: Float
+    val anchorX: Int
+    val anchorZ: Int
     val radius: Int
     val distantRadius: Int
     val useCulling: Boolean
@@ -442,6 +570,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val surfaceMode: TerrainSurfaceMode
     val subdivision: TerrainSubdivision
 
+    val pModelToUpload: EvoModel3D?
+    val pTexToUpload: DecodedTexture?
+    val pTexMapToUpload: Map<String, DecodedTexture>
+    val rebuildPlayerScene: Boolean
+    val rebuildPlayerTex: Boolean
+
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
@@ -452,8 +586,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       texToUpload = pendingTexture
       texMapToUpload = pendingSubMeshTextures
       distantBmpToUpload = pendingDistantBitmap
-      centerX = pendingTerrainCenterX
-      centerZ = pendingTerrainCenterZ
+      anchorX = pendingTerrainAnchorX
+      anchorZ = pendingTerrainAnchorZ
       radius = pendingTerrainRadius
       distantRadius = pendingTerrainDistantRadius
       useCulling = pendingCameraCulling
@@ -464,23 +598,52 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       propAssetsToBuild = pendingPropAssets
       surfaceMode = pendingSurfaceMode
       subdivision = pendingSubdivision
+      pModelToUpload = pendingPlayerModel
+      pTexToUpload = pendingPlayerTexture
+      pTexMapToUpload = pendingPlayerSubMeshTextures
+      rebuildPlayerScene = playerSceneDirty
+      rebuildPlayerTex = playerTextureDirty
       sceneDirty = false
       textureDirty = false
       distantTexDirty = false
       propTexturesDirty = false
+      playerSceneDirty = false
+      playerTextureDirty = false
     }
 
-    if (autoRotateEnabled && !freeCamEnabled) {
+    if (autoRotateEnabled && !freeCamEnabled && !chaseCamEnabled) {
       autoSpinDeg = (autoSpinDeg + 0.35f) % 360f
     }
 
     val endlessActive = trackToUpload?.terrainData != null
+    val curCenterX = liveTerrainCenterX
+    val curCenterZ = liveTerrainCenterZ
+    val terrainData = trackToUpload?.terrainData
+
+    if (terrainData != null) {
+      val refHeightFt = (terrainData.minHeightFt + terrainData.maxHeightFt) * 0.5f
+      val bx = kotlin.math.floor(curCenterX.toDouble()).toInt()
+      val bz = kotlin.math.floor(curCenterZ.toDouble()).toInt()
+      val fx = curCenterX - bx
+      val fz = curCenterZ - bz
+      val h00 = terrainData.heightAt(bx, bz)
+      val h10 = terrainData.heightAt(bx + 1, bz)
+      val h01 = terrainData.heightAt(bx, bz + 1)
+      val h11 = terrainData.heightAt(bx + 1, bz + 1)
+      val hInterp = (h00 + (h10 - h00) * fx) * (1f - fz) + (h01 + (h11 - h01) * fx) * fz
+      centerGroundWorldY = (hInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+    }
+
     val camX: Float
     val camY: Float
     val camZ: Float
+    val lookTargetX: Float
+    val lookTargetY: Float
+    val lookTargetZ: Float
     val lookDirX: Float
     val lookDirY: Float
     val lookDirZ: Float
+
     if (freeCamEnabled && endlessActive) {
       val yawRad = Math.toRadians(freeCamYawDeg.toDouble())
       val pitchRad = Math.toRadians(freeCamPitchDeg.toDouble())
@@ -490,12 +653,36 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       lookDirX = (cos(pitchRad) * sin(yawRad)).toFloat()
       lookDirY = sin(pitchRad).toFloat()
       lookDirZ = (-cos(pitchRad) * cos(yawRad)).toFloat()
+      lookTargetX = lookDirX
+      lookTargetY = camY + lookDirY
+      lookTargetZ = lookDirZ
+    } else if (chaseCamEnabled && endlessActive) {
+      // Third-person chase camera trailing behind vehicle yaw + user orbit drag
+      val chaseYawDeg = playerWorldYawDeg + userYawDeg
+      val chaseYawRad = Math.toRadians(chaseYawDeg.toDouble())
+      val pitchRad = Math.toRadians(userPitchDeg.toDouble())
+      val horizDist = (userDistance * cos(pitchRad)).toFloat()
+      val vertDist = (userDistance * sin(pitchRad)).toFloat()
+      // Camera sits behind heading (heading 0 = -Z, so behind is +Z)
+      camX = -horizDist * sin(chaseYawRad).toFloat()
+      camZ = horizDist * cos(chaseYawRad).toFloat()
+      val targetBaseY = centerGroundWorldY + playerWorldYOffset + 0.015f
+      camY = targetBaseY + vertDist.coerceAtLeast(0.025f)
+      lookTargetX = 0f
+      lookTargetY = targetBaseY + 0.008f
+      lookTargetZ = 0f
+      lookDirX = lookTargetX - camX
+      lookDirY = lookTargetY - camY
+      lookDirZ = lookTargetZ - camZ
     } else {
       val yawRad = Math.toRadians((userYawDeg + autoSpinDeg).toDouble())
       val pitchRad = Math.toRadians(userPitchDeg.toDouble())
       camX = (userDistance * cos(pitchRad) * sin(yawRad)).toFloat()
       camY = (userDistance * sin(pitchRad)).toFloat()
       camZ = (userDistance * cos(pitchRad) * cos(yawRad)).toFloat()
+      lookTargetX = 0f
+      lookTargetY = 0f
+      lookTargetZ = 0f
       lookDirX = -camX
       lookDirY = -camY
       lookDirZ = -camZ
@@ -511,6 +698,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         fwdZ = lookDirZ,
       )
 
+    // Detail culling only triggers an async rebuild on significant (>~28 deg) camera turns — never stalls GL!
     if (endlessActive && useCulling && !rebuildScene) {
       val hLen = kotlin.math.sqrt(lookDirX * lookDirX + lookDirZ * lookDirZ)
       val curActive = hLen >= 0.25f
@@ -520,11 +708,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         val nfx = lookDirX / hLen
         val nfz = lookDirZ / hLen
         val dirDot = nfx * lastBuildFwdX + nfz * lastBuildFwdZ
-        val dcX = camX - lastBuildCamX
-        val dcZ = camZ - lastBuildCamZ
-        val movedSq = dcX * dcX + dcZ * dcZ
-        // Rebuild when camera rotates > ~5° or orbits > ~0.25 world units
-        if (dirDot < 0.996f || movedSq > 0.0625f) {
+        if (dirDot < 0.88f) {
           rebuildScene = true
         }
       }
@@ -541,23 +725,32 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             lastBuildFwdX = lookDirX / hLen
             lastBuildFwdZ = lookDirZ / hLen
           }
-          lastBuildCamX = camX
-          lastBuildCamZ = camZ
-          buildEndlessTrackGeometry(
-            trackToUpload,
-            propAssetsToBuild,
-            centerX,
-            centerZ,
-            radius,
-            distantRadius,
-            cameraCull,
-            useShadows,
-            showProps,
-            showWps,
-            showBoxes,
-            surfaceMode,
-            subdivision,
-          )
+          val safeAnchorX = if (anchorX == Int.MIN_VALUE) kotlin.math.floor(curCenterX.toDouble()).toInt() else anchorX
+          val safeAnchorZ = if (anchorZ == Int.MIN_VALUE) kotlin.math.floor(curCenterZ.toDouble()).toInt() else anchorZ
+          val seq = latestRequestSeq.incrementAndGet()
+          val req =
+            TerrainBuildRequest(
+              seq = seq,
+              track = trackToUpload,
+              propAssets = propAssetsToBuild,
+              anchorTileX = safeAnchorX,
+              anchorTileZ = safeAnchorZ,
+              radius = radius,
+              distantRadius = distantRadius,
+              cameraCull = cameraCull,
+              applyShadows = useShadows,
+              showProps = showProps,
+              showWaypoints = showWps,
+              showCollisionBoxes = showBoxes,
+              surfaceMode = surfaceMode,
+              subdivision = subdivision,
+            )
+          if (meshVertexBuffer == null) {
+            // Initial frame of a newly loaded track: build synchronously so scene appears immediately
+            applyBuiltEndlessScene(executeTerrainBuild(req))
+          } else {
+            scheduleAsyncTerrainBuild(req)
+          }
         } else {
           isEndlessTerrain = false
           clearTrackOverlayBuffers()
@@ -581,6 +774,28 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     }
 
+    // Pick up any completed background terrain rebuild without blocking
+    if (isTrackScene && isEndlessTerrain) {
+      val ready = readyEndlessScene
+      if (ready != null && ready.track === trackToUpload) {
+        readyEndlessScene = null
+        applyBuiltEndlessScene(ready)
+      }
+    }
+
+    if (rebuildPlayerScene) {
+      if (pModelToUpload != null) {
+        buildPlayerVehicleGeometry(pModelToUpload)
+      } else {
+        playerMeshVertexBuffer = null
+        playerMeshVertexCount = 0
+        playerDrawBatches = emptyList()
+      }
+    }
+    if (rebuildPlayerTex) {
+      uploadPlayerTextures(pTexToUpload, pTexMapToUpload)
+    }
+
     if (rebuildTex) {
       uploadTextures(texToUpload, texMapToUpload)
     }
@@ -594,13 +809,21 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     GLES20.glUseProgram(programId)
 
-    if (freeCamEnabled && isEndlessTerrain) {
-      val freeY = centerGroundWorldY + freeCamHeightOffset
-      Matrix.setLookAtM(viewMatrix, 0, 0f, freeY, 0f, lookDirX, freeY + lookDirY, lookDirZ, 0f, 1f, 0f)
-    } else {
-      Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, 0f, 0f, 0f, 1f, 0f)
-    }
+    Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
+
+    // Apply smooth fractional sub-tile offset in modelMatrix so camera/vehicle motion between integer tiles has zero geometry rebuilds
     Matrix.setIdentityM(modelMatrix, 0)
+    if (isTrackScene && isEndlessTerrain && terrainData != null) {
+      val fracX = wrappedFracDelta(curCenterX, builtAnchorTileX.toFloat(), terrainData.gridSize)
+      val fracZ = wrappedFracDelta(curCenterZ, builtAnchorTileZ.toFloat(), terrainData.gridSize)
+      Matrix.translateM(
+        modelMatrix,
+        0,
+        -fracX * EndlessTerrainBuilder.TILE_WORLD_SIZE,
+        0f,
+        -fracZ * EndlessTerrainBuilder.TILE_WORLD_SIZE,
+      )
+    }
     Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
     Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
 
@@ -657,7 +880,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     }
 
-    // 2b. Distant Unsubdivided Terrain Ring (single merged whole-terrain texture)
+    // 2b. Full Unculled Distant Mesh lowered vertically (single merged whole-terrain texture)
     val dBuf = distantMeshVertexBuffer
     if (isTrackScene && isEndlessTerrain && dBuf != null && distantMeshVertexCount > 0) {
       bindInterleavedBuffer(dBuf)
@@ -675,7 +898,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, distantMeshVertexCount)
     }
 
-    // 3. Optional Wireframe Overlay (detail + distant rings)
+    // 3. Optional Wireframe Overlay (detail + distant)
     if (wireframeEnabled && wireVertexBuffer != null && wireVertexCount > 0) {
       if (!isTrackScene && drawBatches.isNotEmpty() && hiddenParts.isNotEmpty()) {
         drawLineBufferBatches(wireVertexBuffer!!, drawBatches, hiddenParts, 0.98f, 0.72f, 0.18f, 0.85f)
@@ -739,6 +962,48 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
     if (isTrackScene && isEndlessTerrain && collisionBoxWireBuffer != null && collisionBoxWireVertexCount > 0) {
       drawLineBuffer(collisionBoxWireBuffer!!, collisionBoxWireVertexCount, 1.0f, 1.0f, 1.0f, 0.72f)
+    }
+
+    // 7. Player Truck Vehicle Overlay (Test Drive mode on Endless Terrain)
+    val pvBuf = playerMeshVertexBuffer
+    if (isTrackScene && isEndlessTerrain && terrainData != null && pvBuf != null && playerMeshVertexCount > 0) {
+      val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrainData.tileSizeFt
+      Matrix.setIdentityM(playerModelMatrix, 0)
+      Matrix.translateM(playerModelMatrix, 0, 0f, centerGroundWorldY + playerWorldYOffset, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, 180f - playerWorldYawDeg, 0f, 1f, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, -playerWorldPitchDeg, 1f, 0f, 0f)
+      Matrix.rotateM(playerModelMatrix, 0, -playerWorldRollDeg, 0f, 0f, 1f)
+      Matrix.scaleM(playerModelMatrix, 0, footScale, footScale, footScale)
+
+      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, playerModelMatrix, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, playerModelMatrix, 0)
+
+      bindInterleavedBuffer(pvBuf)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+      if (playerDrawBatches.isNotEmpty()) {
+        for (batch in playerDrawBatches) {
+          val texId =
+            batch.textureKey?.let { playerSubMeshGlTextures[it] }
+              ?: if (batch.solidColorRgb == null && hasPlayerActiveTexture && playerGlTextureId != 0) playerGlTextureId else 0
+          if (texId != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glUniform1i(texSamplerHandle, 0)
+            GLES20.glUniform1i(useTextureHandle, 1)
+          } else {
+            val rgb = batch.solidColorRgb
+            if (rgb != null) {
+              GLES20.glUniform4f(flatColorHandle, rgb.first, rgb.second, rgb.third, 1.0f)
+            } else {
+              GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
+            }
+            GLES20.glUniform1i(useTextureHandle, 0)
+          }
+          GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+        }
+      }
     }
   }
 
@@ -908,50 +1173,105 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     collisionBoxWireVertexCount = 0
   }
 
-  private fun buildEndlessTrackGeometry(
-    track: EvoTrackData,
-    propAssets: TrackPropAssets,
-    centerX: Float,
-    centerZ: Float,
-    radius: Int,
-    distantRadius: Int,
-    cameraCull: TerrainCameraCull,
-    applyShadows: Boolean,
-    showProps: Boolean,
-    showWaypoints: Boolean,
-    showCollisionBoxes: Boolean,
-    surfaceMode: TerrainSurfaceMode,
-    subdivision: TerrainSubdivision,
-  ) {
-    val terrain = track.terrainData ?: return
-    val refHeightFt = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
+  private fun wrappedFracDelta(center: Float, anchor: Float, gridSize: Int): Float {
+    var d = center - anchor
+    val half = gridSize * 0.5f
+    while (d > half) d -= gridSize
+    while (d < -half) d += gridSize
+    return d
+  }
 
-    // Bilinearly sample terrain height right under the camera center so Free Cam rides hills smoothly
-    val bx = kotlin.math.floor(centerX.toDouble()).toInt()
-    val bz = kotlin.math.floor(centerZ.toDouble()).toInt()
-    val fx = centerX - bx
-    val fz = centerZ - bz
-    val h00 = terrain.heightAt(bx, bz)
-    val h10 = terrain.heightAt(bx + 1, bz)
-    val h01 = terrain.heightAt(bx, bz + 1)
-    val h11 = terrain.heightAt(bx + 1, bz + 1)
-    val hInterp = (h00 + (h10 - h00) * fx) * (1f - fz) + (h01 + (h11 - h01) * fx) * fz
-    centerGroundWorldY = (hInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+  private fun scheduleAsyncTerrainBuild(req: TerrainBuildRequest) {
+    pendingAsyncBuildRequest = req
+    if (buildInFlight.compareAndSet(false, true)) {
+      bgBuildExecutor.execute {
+        try {
+          while (true) {
+            val nextReq = pendingAsyncBuildRequest ?: break
+            pendingAsyncBuildRequest = null
+            val result = executeTerrainBuild(nextReq)
+            if (result != null && result.seq >= latestRequestSeq.get()) {
+              readyEndlessScene = result
+            } else if (result != null && pendingAsyncBuildRequest == null) {
+              readyEndlessScene = result
+            }
+          }
+        } finally {
+          buildInFlight.set(false)
+          val trailing = pendingAsyncBuildRequest
+          if (trailing != null) {
+            scheduleAsyncTerrainBuild(trailing)
+          }
+        }
+      }
+    }
+  }
+
+  private fun executeTerrainBuild(req: TerrainBuildRequest): BuiltEndlessScene? {
+    val terrain = req.track.terrainData ?: return null
+    val refHeightFt = (terrain.minHeightFt + terrain.maxHeightFt) * 0.5f
+    val anchorXFloat = req.anchorTileX.toFloat()
+    val anchorZFloat = req.anchorTileZ.toFloat()
 
     val built =
       EndlessTerrainBuilder.buildWindow(
-        track = track,
-        centerX = centerX,
-        centerZ = centerZ,
-        renderRadius = radius,
-        distantDistance = distantRadius,
-        cameraCull = cameraCull,
-        applyShadows = applyShadows,
+        track = req.track,
+        centerX = anchorXFloat,
+        centerZ = anchorZFloat,
+        renderRadius = req.radius,
+        distantDistance = req.distantRadius,
+        cameraCull = req.cameraCull,
+        applyShadows = req.applyShadows,
         includeProps = false,
-        includeWaypoints = showWaypoints,
-        surfaceMode = surfaceMode,
-        subdivision = subdivision,
-      ) ?: return
+        includeWaypoints = req.showWaypoints,
+        surfaceMode = req.surfaceMode,
+        subdivision = req.subdivision,
+      ) ?: return null
+
+    val propGeom =
+      if (req.showProps) {
+        TrackOverlayBuilders.buildTrackPropBatches(
+          track = req.track,
+          propAssets = req.propAssets,
+          centerX = anchorXFloat,
+          centerZ = anchorZFloat,
+          renderRadius = req.radius,
+          refHeightFt = refHeightFt,
+          includeMissingMarkers = true,
+        )
+      } else {
+        null
+      }
+
+    val boxGeom =
+      if (req.showCollisionBoxes) {
+        TrackOverlayBuilders.buildCollisionBoxGeometry(
+          track = req.track,
+          centerX = anchorXFloat,
+          centerZ = anchorZFloat,
+          renderRadius = req.radius,
+          refHeightFt = refHeightFt,
+        )
+      } else {
+        null
+      }
+
+    return BuiltEndlessScene(
+      seq = req.seq,
+      track = req.track,
+      terrainMesh = built,
+      propGeom = propGeom,
+      boxGeom = boxGeom,
+      anchorTileX = req.anchorTileX,
+      anchorTileZ = req.anchorTileZ,
+    )
+  }
+
+  private fun applyBuiltEndlessScene(scene: BuiltEndlessScene?) {
+    if (scene == null) return
+    val built = scene.terrainMesh
+    builtAnchorTileX = scene.anchorTileX
+    builtAnchorTileZ = scene.anchorTileZ
 
     meshVertexBuffer = if (built.triVertexCount > 0) allocateFloatBuffer(built.triFloats) else null
     meshVertexCount = built.triVertexCount
@@ -976,17 +1296,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     }
 
-    if (showProps) {
-      val propGeom =
-        TrackOverlayBuilders.buildTrackPropBatches(
-          track = track,
-          propAssets = propAssets,
-          centerX = centerX,
-          centerZ = centerZ,
-          renderRadius = radius,
-          refHeightFt = refHeightFt,
-          includeMissingMarkers = true,
-        )
+    val propGeom = scene.propGeom
+    if (propGeom != null) {
       propMeshVertexBuffer =
         if (propGeom.triVertexCount > 0) allocateFloatBuffer(propGeom.triFloats) else null
       propDrawBatches = propGeom.batches
@@ -1000,15 +1311,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       propMarkerVertexCount = 0
     }
 
-    if (showCollisionBoxes) {
-      val boxGeom =
-        TrackOverlayBuilders.buildCollisionBoxGeometry(
-          track = track,
-          centerX = centerX,
-          centerZ = centerZ,
-          renderRadius = radius,
-          refHeightFt = refHeightFt,
-        )
+    val boxGeom = scene.boxGeom
+    if (boxGeom != null) {
       collisionBoxTriBuffer =
         if (boxGeom.triVertexCount > 0) allocateFloatBuffer(boxGeom.triFloats) else null
       collisionBoxTriVertexCount = boxGeom.triVertexCount
@@ -1020,6 +1324,93 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       collisionBoxTriVertexCount = 0
       collisionBoxWireBuffer = null
       collisionBoxWireVertexCount = 0
+    }
+  }
+
+  private fun buildPlayerVehicleGeometry(model: EvoModel3D) {
+    val totalFaces = model.totalFaces
+    if (totalFaces <= 0) {
+      playerMeshVertexBuffer = null
+      playerMeshVertexCount = 0
+      playerDrawBatches = emptyList()
+      return
+    }
+    val cx = (model.minBounds.x + model.maxBounds.x) * 0.5f
+    val baseY = model.minBounds.y
+    val cz = (model.minBounds.z + model.maxBounds.z) * 0.5f
+
+    val triFloats = FloatArray(totalFaces * 3 * FLOATS_PER_VERTEX)
+    val batches = mutableListOf<DrawBatch>()
+    var tIdx = 0
+    var vertCursor = 0
+
+    model.subMeshes.forEachIndexed { meshIndex, mesh ->
+      val batchStart = vertCursor
+      for (face in mesh.faces) {
+        val v0 = mesh.vertices[face.i0]
+        val v1 = mesh.vertices[face.i1]
+        val v2 = mesh.vertices[face.i2]
+        val verts = arrayOf(v0, v1, v2)
+        for (v in verts) {
+          triFloats[tIdx++] = v.x - cx
+          triFloats[tIdx++] = v.y - baseY
+          triFloats[tIdx++] = v.z - cz
+          triFloats[tIdx++] = v.nx
+          triFloats[tIdx++] = v.ny
+          triFloats[tIdx++] = v.nz
+          triFloats[tIdx++] = v.u
+          triFloats[tIdx++] = v.v
+          triFloats[tIdx++] = 0.92f
+          triFloats[tIdx++] = 0.62f
+          triFloats[tIdx++] = 0.16f
+          vertCursor++
+        }
+      }
+      val batchCount = vertCursor - batchStart
+      if (batchCount > 0) {
+        batches +=
+          DrawBatch(
+            subMeshIndex = meshIndex,
+            textureKey = mesh.textureName?.lowercase(),
+            startVertex = batchStart,
+            vertexCount = batchCount,
+            wireStartVertex = 0,
+            wireVertexCount = 0,
+            solidColorRgb = mesh.solidColorRgb,
+          )
+      }
+    }
+    playerMeshVertexBuffer = allocateFloatBuffer(triFloats)
+    playerMeshVertexCount = totalFaces * 3
+    playerDrawBatches = batches
+  }
+
+  private fun uploadPlayerTextures(
+    primary: DecodedTexture?,
+    subMeshMap: Map<String, DecodedTexture>,
+  ) {
+    if (playerGlTextureId != 0) {
+      GLES20.glDeleteTextures(1, intArrayOf(playerGlTextureId), 0)
+      playerGlTextureId = 0
+    }
+    if (playerSubMeshGlTextures.isNotEmpty()) {
+      val oldIds = playerSubMeshGlTextures.values.distinct().toIntArray()
+      GLES20.glDeleteTextures(oldIds.size, oldIds, 0)
+      playerSubMeshGlTextures.clear()
+    }
+    if (primary != null) {
+      playerGlTextureId = uploadSingleBitmapTexture(primary)
+      hasPlayerActiveTexture = playerGlTextureId != 0
+    } else {
+      hasPlayerActiveTexture = false
+    }
+    val uploadedByIdentity = HashMap<DecodedTexture, Int>()
+    for ((key, tex) in subMeshMap) {
+      val texId = uploadedByIdentity.getOrPut(tex) { uploadSingleBitmapTexture(tex) }
+      if (texId != 0) {
+        playerSubMeshGlTextures[key.lowercase()] = texId
+        playerSubMeshGlTextures[tex.name.lowercase()] = texId
+      }
     }
   }
 
