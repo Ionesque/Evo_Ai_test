@@ -1,0 +1,334 @@
+version
+6
+truckName
+Nissan Xterra (Blue)
+truckMake
+Nissan
+truckModel
+Xterra (Blue)
+truckClass
+Compact SUV
+truckCost
+23067
+truckModelYear
+2000
+truckLength
+14.830000
+truckWidth
+5.870000
+truckHeight
+5.800000
+truckWheelbase
+8.690000
+truckFrontTrack
+5.000000
+truckRearTrack
+4.940000
+truckAcceleration
+0.610000
+truckTopSpeed
+254.929993
+truckHandling
+0.180000
+truckQuickClass
+2
+truckModelBaseName
+xterray
+tireModelBaseName
+xtire
+axleModelName
+NULL.BIN
+shockTextureName
+susp.raw
+barTextureName
+NULL.RAW
+axlebarOffset
+0.000000,0.000000,0.000000
+driveshaftPos
+0.000000,0.000000,0.000000
+driverHead.initBPos
+-1.431249,3.005085,-0.152231
+whipAntenna.bPos
+2.406390,2.949598,-6.571797
+faxle.rtire.static_bpos
++2.500000,-0.700000,+4.490000
+faxle.ltire.static_bpos
+-2.500000,-0.700000,+4.490000
+raxle.rtire.static_bpos
++2.470000,-0.700000,-4.140000
+raxle.ltire.static_bpos
+-2.470000,-0.700000,-4.140000
+faxle.rtire.spring_arm
+5.000000
+faxle.ltire.spring_arm
+-5.000000
+raxle.rtire.spring_arm
+5.000000
+raxle.ltire.spring_arm
+-5.000000
+faxle.rtire.CF
+1.750000
+faxle.ltire.CF
+1.750000
+raxle.rtire.CF
+1.750000
+raxle.ltire.CF
+1.750000
+faxle.maxangle
+0.500000
+raxle.maxangle
+0.500000
+faxle.maxcompr
+1.250000
+raxle.maxcompr
+1.250000
+faxle.spring_rate
+1078.140747
+raxle.spring_rate
+1169.287842
+faxle.torque_pct
+0.400000
+raxle.torque_pct
+0.600000
+faxle.axleBias
+1.000000
+raxle.axleBias
+1.000000
+faxle.slipDiffType
+1
+raxle.slipDiffType
+1
+xm.maxGear
+8
+xm.gear_ratio[] - Park/Reverse/Neutral/1st/2nd/3rd/4th/5th
+0.000000
+-3.636000
+0.000000
+3.580000
+2.077000
+1.360000
+1.000000
+0.811000
+xm.gearInertia[]
+0.000000
+1.300000
+0.000000
+1.100000
+0.900000
+0.700000
+0.500000
+0.300000
+xm.final_drive
+4.636000
+xm.axle_ratio
+1.000000
+xm.pct_loss
+0.000000
+xm.xfrLowRatio
+2.120000
+xm.type
+0
+eng.maxHP
+170.000000
+eng.maxHPRPM
+4800.000000
+eng.maxTorque
+200.000000
+eng.maxTorqueRPM
+2800.000000
+eng.redline
+5501.000000
+eng.redlineTimer
+30.000000
+eng.torqueTableCount
+13
+eng.torqueTable[]
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+200.000000
+eng.upshift_rpm
+4500.000000
+eng.dnshift_rpm
+2000.000000
+eng.friction_cf
+0.000000
+eng.fuel_consum
+0.000000
+eng.type
+7
+eng.aspiration
+0
+eng.displacement
+3.300000
+fuel.weight
+0.000000
+sc[].pt
+-3.166183,+0.500000,+8.153225
++3.166183,+0.500000,+8.153225
+-3.166183,+4.792566,+8.153225
++3.166183,+4.792566,+8.153225
+-2.187004,+4.792566,+1.330220
++2.131249,+4.792566,+1.185583
+-1.730505,+4.792566,-1.685694
++1.730505,+4.792566,-1.685694
+-3.166183,+4.792566,-7.415000
++3.166183,+4.792566,-7.415000
+-3.166183,+0.500000,-7.415000
++3.166183,+0.500000,-7.415000
+dry_weight
+2933.000000
+ixx,iyy,izz
+2500.000000,2500.000000,3750.000000
+refArea
+134.979996,174.039993,62.889999
+CL
+0.100000
+CD
+0.400000
+CY
+5.000000
+drive_type
+1
+cgModifier
+0.000000,0.000000,0.000000
+steering_scaler
+0.400000
+brakeBalance
+0.000000
+max_brake_force_pct
+1.000000
+clp,cmq,cnr
+-0.200000,-0.200000,-0.400000
+frontSuspType
+0
+rearSuspType
+1
+frontSuspSpringType
+1
+rearSuspSpringType
+2
+Instrument Cluster
+NULL
+Wave File
+default.wav
+default.wav
+default.wav
+Number of Lights
+7
+Light 0 type
+0
+Light 0 body axis pos x,y,z (ft), bitmap radius (ft)
+-1.787985,1.767690,6.992150,0.000000
+Light 0 heading (rad), pitch (rad), heading spin speed (rad/sec)
+0.000000,-0.174533,0.000000
+Light 0 cone: length (ft), base radius (ft), rim radius (ft), texture name
+75.000000,0.700000,11.000000,lgtcnew1.raw
+Light 0 source: bitmap name
+NULL.RAW
+Light 0 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 1 type
+0
+Light 1 body axis pos x,y,z (ft), bitmap radius (ft)
+1.814062,1.781346,6.985433,0.000000
+Light 1 heading (rad), pitch (rad), heading spin speed (rad/sec)
+0.000000,-0.174533,0.000000
+Light 1 cone: length (ft), base radius (ft), rim radius (ft), texture name
+75.000000,0.700000,11.000000,lgtcnew1.raw
+Light 1 source: bitmap name
+NULL.RAW
+Light 1 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 2 type
+1
+Light 2 body axis pos x,y,z (ft), bitmap radius (ft)
+-2.424309,1.932316,-6.564877,0.000000
+Light 2 heading (rad), pitch (rad), heading spin speed (rad/sec)
+3.141593,0.000000,0.000000
+Light 2 cone: length (ft), base radius (ft), rim radius (ft), texture name
+0.000000,0.000000,0.000000,NULL.RAW
+Light 2 source: bitmap name
+NULL.RAW
+Light 2 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 3 type
+1
+Light 3 body axis pos x,y,z (ft), bitmap radius (ft)
+2.379419,1.932316,-6.564629,0.000000
+Light 3 heading (rad), pitch (rad), heading spin speed (rad/sec)
+3.141593,0.000000,0.000000
+Light 3 cone: length (ft), base radius (ft), rim radius (ft), texture name
+0.000000,0.000000,0.000000,NULL.RAW
+Light 3 source: bitmap name
+NULL.RAW
+Light 3 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 4 type
+1
+Light 4 body axis pos x,y,z (ft), bitmap radius (ft)
+-0.044891,2.578210,-7.008201,0.000000
+Light 4 heading (rad), pitch (rad), heading spin speed (rad/sec)
+3.141593,0.000000,0.000000
+Light 4 cone: length (ft), base radius (ft), rim radius (ft), texture name
+0.000000,0.000000,0.000000,NULL.RAW
+Light 4 source: bitmap name
+NULL.RAW
+Light 4 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 5 type
+5
+Light 5 body axis pos x,y,z (ft), bitmap radius (ft)
+-2.448516,2.156123,-6.882659,0.000000
+Light 5 heading (rad), pitch (rad), heading spin speed (rad/sec)
+3.141593,0.000000,0.000000
+Light 5 cone: length (ft), base radius (ft), rim radius (ft), texture name
+0.000000,0.000000,0.000000,NULL.RAW
+Light 5 source: bitmap name
+NULL.RAW
+Light 5 ms on, ms off (0 if light doesn't blink)
+0,0
+Light 6 type
+5
+Light 6 body axis pos x,y,z (ft), bitmap radius (ft)
+2.448513,2.156123,-6.882659,0.000000
+Light 6 heading (rad), pitch (rad), heading spin speed (rad/sec)
+3.141593,0.000000,0.000000
+Light 6 cone: length (ft), base radius (ft), rim radius (ft), texture name
+0.000000,0.000000,0.000000,NULL.RAW
+Light 6 source: bitmap name
+NULL.RAW
+Light 6 ms on, ms off (0 if light doesn't blink)
+0,0
+numStockParts
+16
+stockPartList[]
+18RaceSprings
+6LiftKit
+Skidplates
+Bushguard
+FogLights
+RaceBrakePads
+RingGearSet
+BrakeBiasController
+RaceHeaders
+SportEcu
+SportExhaust
+PortedHead
+SportIntakeManifold
+ColdAirIntake
+SportThrottleBody
+33Tire
+numColors
+1
+colorList[]
+187.5,6.25,-62.08,43,55,82,NULL
