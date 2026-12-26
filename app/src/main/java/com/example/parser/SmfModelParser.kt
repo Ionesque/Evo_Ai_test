@@ -6,7 +6,7 @@ import com.example.model.EvoModel3D
 import com.example.model.EvoSubMesh
 import com.example.model.EvoVertex
 import com.example.model.Vec3
-import com.example.model.isRearBrakeLightPartName
+import com.example.model.isAdditiveLightPartName
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -1019,7 +1019,7 @@ object SmfModelParser {
     }
 
   private fun resolveSubMeshBlendMode(partName: String, declaredMode: EvoBlendMode): EvoBlendMode =
-    if (isRearBrakeLightPartName(partName)) EvoBlendMode.ADDITIVE else declaredMode
+    if (isAdditiveLightPartName(partName)) EvoBlendMode.ADDITIVE else declaredMode
 
   private fun emptyModel(fileName: String, summary: String): EvoModel3D {
     return EvoModel3D(

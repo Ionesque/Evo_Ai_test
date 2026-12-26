@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.EvoContentRepository
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
+import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.SpringType
 import com.example.model.SuspensionType
@@ -17,6 +18,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -2147,5 +2149,173 @@ class ExampleRobolectricTest {
         dtSec = 0.02f,
       )
     assertTrue("Expected isBraking = false when coasting", !coastingStep.isBraking)
+  }
+
+  @Test
+  fun `LightHL and LightHR illuminate with headlights, LightB1-B4 require FogLights, and DrivingLights tints headlights blue`() {
+    // 1. Role classification & additive blend assignment for LightHL, LightHR, and LightB1..LightB4
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_HL, com.example.render.classifyTruckPartRole("LightHL"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_HR, com.example.render.classifyTruckPartRole("xbody_lighthr"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_FOG_B, com.example.render.classifyTruckPartRole("LightB1"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_FOG_B, com.example.render.classifyTruckPartRole("LightB2"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_FOG_B, com.example.render.classifyTruckPartRole("LightB3"))
+    assertEquals(com.example.render.PlayerPartRole.LIGHT_FOG_B, com.example.render.classifyTruckPartRole("xbody_lightb4"))
+
+    val v2Smf =
+      """
+      version 2
+      part chassis
+      blend opaque
+      v 0 0 0 0 1 0 0 0
+      v 1 0 0 0 1 0 1 0
+      v 0 1 0 0 1 0 0 1
+      f 0 1 2
+      part LightHL
+      v -0.6 1 2 0 0 1 0 0
+      v -0.4 1 2 0 0 1 1 0
+      v -0.5 1.2 2 0 0 1 0.5 1
+      f 0 1 2
+      part LightHR
+      v 0.4 1 2 0 0 1 0 0
+      v 0.6 1 2 0 0 1 1 0
+      v 0.5 1.2 2 0 0 1 0.5 1
+      f 0 1 2
+      part LightB1
+      v -0.5 0.6 2 0 0 1 0 0
+      v -0.3 0.6 2 0 0 1 1 0
+      v -0.4 0.8 2 0 0 1 0.5 1
+      f 0 1 2
+      part LightB2
+      v -0.2 0.6 2 0 0 1 0 0
+      v 0.0 0.6 2 0 0 1 1 0
+      v -0.1 0.8 2 0 0 1 0.5 1
+      f 0 1 2
+      part LightB3
+      v 0.0 0.6 2 0 0 1 0 0
+      v 0.2 0.6 2 0 0 1 1 0
+      v 0.1 0.8 2 0 0 1 0.5 1
+      f 0 1 2
+      part LightB4
+      v 0.3 0.6 2 0 0 1 0 0
+      v 0.5 0.6 2 0 0 1 1 0
+      v 0.4 0.8 2 0 0 1 0.5 1
+      f 0 1 2
+      """.trimIndent()
+    val parsed = com.example.parser.SmfModelParser.parse("lights_truck.smf", v2Smf)
+    assertEquals(com.example.model.EvoBlendMode.OPAQUE, parsed.subMeshes.first { it.name == "chassis" }.blendMode)
+    for (partName in listOf("LightHL", "LightHR", "LightB1", "LightB2", "LightB3", "LightB4")) {
+      assertEquals(
+        "Expected $partName to use ADDITIVE blending",
+        com.example.model.EvoBlendMode.ADDITIVE,
+        parsed.subMeshes.first { it.name == partName }.blendMode,
+      )
+    }
+
+    // 2. Lighting state matrix: headlights, FogLights gating, and DrivingLights tint
+    val lightsOff =
+      com.example.data.TruckDrivePhysics.computeLightingState(
+        isBraking = false,
+        headlightsEnabled = false,
+        fogLightsInstalled = true,
+        drivingLightsInstalled = true,
+      )
+    assertEquals(0.0f, lightsOff.headlightIntensity, 0.001f)
+    assertEquals(0.0f, lightsOff.fogLightIntensity, 0.001f)
+    assertEquals(0.0f, lightsOff.tailLightIntensity, 0.001f)
+
+    val yellowNoFog =
+      com.example.data.TruckDrivePhysics.computeLightingState(
+        isBraking = false,
+        headlightsEnabled = true,
+        fogLightsInstalled = false,
+        drivingLightsInstalled = false,
+      )
+    assertEquals(1.0f, yellowNoFog.headlightIntensity, 0.001f)
+    assertEquals(0.0f, yellowNoFog.fogLightIntensity, 0.001f)
+    assertEquals(0.5f, yellowNoFog.tailLightIntensity, 0.001f)
+    assertFalse(yellowNoFog.isBlueishHeadlightTint)
+    assertTrue(
+      "Default headlights without DrivingLights should be yellowish (R & G > B)",
+      yellowNoFog.headlightTintRgb.first > yellowNoFog.headlightTintRgb.third &&
+        yellowNoFog.headlightTintRgb.second > yellowNoFog.headlightTintRgb.third,
+    )
+
+    val blueWithFog =
+      com.example.data.TruckDrivePhysics.computeLightingState(
+        isBraking = true,
+        headlightsEnabled = true,
+        fogLightsInstalled = true,
+        drivingLightsInstalled = true,
+      )
+    assertEquals(1.0f, blueWithFog.headlightIntensity, 0.001f)
+    assertEquals(1.0f, blueWithFog.fogLightIntensity, 0.001f)
+    assertEquals(1.0f, blueWithFog.tailLightIntensity, 0.001f)
+    assertTrue(blueWithFog.isBlueishHeadlightTint)
+    assertTrue(
+      "DrivingLights should tint headlights blueish (B > R)",
+      blueWithFog.headlightTintRgb.third > blueWithFog.headlightTintRgb.first,
+    )
+
+    // 3. Parts resolver exposes DrivingLights (even with empty Models) and matches FogLights on LightB1..B4
+    val partsTxt =
+      """
+      --- Part 1 ---
+      Name
+      Driving Lights
+      Code
+      DrivingLights
+      Type
+      Lights
+      Cost
+      500
+      Models
+
+      --- Part 2 ---
+      Name
+      Fog Lights
+      Code
+      FogLights
+      Type
+      Lights
+      Cost
+      350
+      Models
+      FOGB1 FOGB2 FOGB3 FOGB4
+      Prerequisite
+      Bushguard
+      """.trimIndent()
+    val catalog = com.example.parser.PartsTxtParser.parse("PARTS.TXT", partsTxt)
+    val specWithFogOnly =
+      EvoTruckSpec(
+        name = "Test Rig",
+        make = "Test",
+        modelRef = "lights_truck",
+        tireModelRef = null,
+        specs = emptyList(),
+        stockParts = listOf("FogLights"),
+      )
+    val resolvedStock =
+      com.example.data.TruckPartsResolver.resolve(
+        spec = specWithFogOnly,
+        truckFileName = "TEST.TRK",
+        bodySubMeshes = parsed.subMeshes,
+        partsCatalog = catalog,
+        equippedOverrideIds = null,
+      )
+    assertTrue(resolvedStock.availableLightingParts.any { it.id == "DrivingLights" })
+    assertTrue(resolvedStock.availableModelParts.any { it.id == "FogLights" })
+    assertTrue(resolvedStock.isPartEquipped("FogLights"))
+    assertFalse(resolvedStock.isPartEquipped("DrivingLights"))
+
+    val resolvedUpgraded =
+      com.example.data.TruckPartsResolver.resolve(
+        spec = specWithFogOnly,
+        truckFileName = "TEST.TRK",
+        bodySubMeshes = parsed.subMeshes,
+        partsCatalog = catalog,
+        equippedOverrideIds = setOf("FogLights", "DrivingLights"),
+      )
+    assertTrue(resolvedUpgraded.isPartEquipped("FogLights"))
+    assertTrue(resolvedUpgraded.isPartEquipped("DrivingLights"))
   }
 }

@@ -76,6 +76,29 @@ fun isRearBrakeLightPartName(name: String): Boolean {
     clean.endsWith("_lightbr")
 }
 
+fun isHeadlightPartName(name: String): Boolean {
+  val clean = name.trim().lowercase()
+  return clean == "lighthl" ||
+    clean == "lighthr" ||
+    clean.endsWith("_lighthl") ||
+    clean.endsWith("_lighthr")
+}
+
+fun isFogLightPartName(name: String): Boolean {
+  val clean = name.trim().lowercase()
+  return clean == "lightb1" ||
+    clean == "lightb2" ||
+    clean == "lightb3" ||
+    clean == "lightb4" ||
+    clean.endsWith("_lightb1") ||
+    clean.endsWith("_lightb2") ||
+    clean.endsWith("_lightb3") ||
+    clean.endsWith("_lightb4")
+}
+
+fun isAdditiveLightPartName(name: String): Boolean =
+  isRearBrakeLightPartName(name) || isHeadlightPartName(name) || isFogLightPartName(name)
+
 data class EvoSubMesh(
   val name: String,
   val textureName: String?,

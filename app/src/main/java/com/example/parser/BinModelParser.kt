@@ -6,7 +6,7 @@ import com.example.model.EvoModel3D
 import com.example.model.EvoSubMesh
 import com.example.model.EvoVertex
 import com.example.model.Vec3
-import com.example.model.isRearBrakeLightPartName
+import com.example.model.isAdditiveLightPartName
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -259,7 +259,7 @@ object BinModelParser {
             textureName = it.textureName,
             vertices = it.vertices,
             faces = it.faces,
-            blendMode = if (isRearBrakeLightPartName(it.name)) EvoBlendMode.ADDITIVE else EvoBlendMode.OPAQUE,
+            blendMode = if (isAdditiveLightPartName(it.name)) EvoBlendMode.ADDITIVE else EvoBlendMode.OPAQUE,
           )
         }
 

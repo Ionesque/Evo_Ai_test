@@ -83,6 +83,16 @@ data class TruckAssemblyResult(
         .distinct()
         .takeIf { it.isNotEmpty() }
         ?.joinToString(" / ")
+
+  val fogLightsInstalled: Boolean
+    get() =
+      partsResolution?.isPartEquipped("FogLights")
+        ?: spec.stockParts.any { it.equals("FogLights", ignoreCase = true) }
+
+  val drivingLightsInstalled: Boolean
+    get() =
+      partsResolution?.isPartEquipped("DrivingLights")
+        ?: spec.stockParts.any { it.equals("DrivingLights", ignoreCase = true) }
 }
 
 class EvoContentRepository(private val context: Context) {

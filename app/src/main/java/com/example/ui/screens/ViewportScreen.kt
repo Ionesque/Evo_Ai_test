@@ -89,6 +89,7 @@ fun ViewportScreen(
 
   Box(modifier = modifier.fillMaxSize()) {
     // OpenGL ES 2.0 3D Model Viewport (tracks live in the dedicated Tracks tab)
+    val isAssembledTruck = activeModel != null && activeModel === uiState.truckAssembly?.model
     Evo3DViewport(
       model = activeModel,
       track = null,
@@ -98,6 +99,19 @@ fun ViewportScreen(
       wireframe = uiState.wireframeEnabled,
       autoRotate = uiState.autoRotateEnabled,
       showGrid = uiState.showGridEnabled,
+      previewWheelSteerDeg = if (isAssembledTruck) uiState.truckSteeringAngle * 30f else 0f,
+      previewTailLightIntensity =
+        if (isAssembledTruck) {
+          com.example.data.TruckDrivePhysics.computeTailLightIntensity(
+            isBraking = uiState.truckPreviewBrakeActive,
+            headlightsEnabled = uiState.truckPreviewHeadlightsEnabled,
+          )
+        } else {
+          0f
+        },
+      previewHeadlightsEnabled = isAssembledTruck && uiState.truckPreviewHeadlightsEnabled,
+      previewFogLightsInstalled = isAssembledTruck && (uiState.truckAssembly?.fogLightsInstalled == true),
+      previewDrivingLightsInstalled = isAssembledTruck && (uiState.truckAssembly?.drivingLightsInstalled == true),
       modifier = Modifier.fillMaxSize().testTag("gl_3d_viewport"),
     )
 

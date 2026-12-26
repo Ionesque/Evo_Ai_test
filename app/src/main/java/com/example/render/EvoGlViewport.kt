@@ -23,6 +23,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.TruckDrivePhysics
+import com.example.data.TruckLightingState
 import com.example.model.DecodedTexture
 import com.example.model.EvoBlendMode
 import com.example.model.EvoModel3D
@@ -31,6 +33,9 @@ import com.example.model.SuspensionType
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackPropAssets
+import com.example.model.isAdditiveLightPartName
+import com.example.model.isFogLightPartName
+import com.example.model.isHeadlightPartName
 import com.example.model.isRearBrakeLightPartName
 import com.example.parser.UncompressedImageDecoder
 import java.nio.ByteBuffer
@@ -67,13 +72,21 @@ internal enum class PlayerPartRole {
   SUSP_LEAF_RR,
   LIGHT_BL,
   LIGHT_BR,
+  LIGHT_HL,
+  LIGHT_HR,
+  LIGHT_FOG_B,
 }
 
 internal fun classifyTruckPartRole(name: String): PlayerPartRole {
   val lower = name.trim().lowercase()
   return when {
-    lower == "lightbl" || lower.endsWith("_lightbl") -> PlayerPartRole.LIGHT_BL
-    lower == "lightbr" || lower.endsWith("_lightbr") -> PlayerPartRole.LIGHT_BR
+    isRearBrakeLightPartName(lower) -> {
+      if (lower.endsWith("lightbr")) PlayerPartRole.LIGHT_BR else PlayerPartRole.LIGHT_BL
+    }
+    isHeadlightPartName(lower) -> {
+      if (lower.endsWith("lighthr")) PlayerPartRole.LIGHT_HR else PlayerPartRole.LIGHT_HL
+    }
+    isFogLightPartName(lower) -> PlayerPartRole.LIGHT_FOG_B
     lower.endsWith("_front left") -> PlayerPartRole.WHEEL_FL
     lower.endsWith("_front right") -> PlayerPartRole.WHEEL_FR
     lower.endsWith("_rear left") -> PlayerPartRole.WHEEL_RL
@@ -83,6 +96,13 @@ internal fun classifyTruckPartRole(name: String): PlayerPartRole {
     else -> PlayerPartRole.BODY
   }
 }
+
+internal fun isAdditiveLightRole(role: PlayerPartRole): Boolean =
+  role == PlayerPartRole.LIGHT_BL ||
+    role == PlayerPartRole.LIGHT_BR ||
+    role == PlayerPartRole.LIGHT_HL ||
+    role == PlayerPartRole.LIGHT_HR ||
+    role == PlayerPartRole.LIGHT_FOG_B
 
 internal fun wheelSteerDegForRole(role: PlayerPartRole, frontSteerDeg: Float): Float =
   when (role) {
@@ -105,6 +125,9 @@ data class TruckArticulationState(
   val frontSuspType: SuspensionType = SuspensionType.INDEPENDENT,
   val rearSuspType: SuspensionType = SuspensionType.LIVE_AXLE,
   val tailLightIntensity: Float = 0f,
+  val headlightsEnabled: Boolean = false,
+  val fogLightsInstalled: Boolean = false,
+  val drivingLightsInstalled: Boolean = false,
 )
 
 @Composable
@@ -147,6 +170,9 @@ fun Evo3DViewport(
   chaseCameraEnabled: Boolean = false,
   previewWheelSteerDeg: Float = 0f,
   previewTailLightIntensity: Float = 0f,
+  previewHeadlightsEnabled: Boolean = false,
+  previewFogLightsInstalled: Boolean = false,
+  previewDrivingLightsInstalled: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
@@ -216,6 +242,9 @@ fun Evo3DViewport(
     chaseCameraEnabled = chaseCameraEnabled,
     previewWheelSteerDeg = previewWheelSteerDeg,
     previewTailLightIntensity = previewTailLightIntensity,
+    previewHeadlightsEnabled = previewHeadlightsEnabled,
+    previewFogLightsInstalled = previewFogLightsInstalled,
+    previewDrivingLightsInstalled = previewDrivingLightsInstalled,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -351,6 +380,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var chaseCamEnabled = false
   @Volatile private var previewSteerDeg = 0f
   @Volatile private var previewTailIntensity = 0f
+  @Volatile private var previewHeadlightsOn = false
+  @Volatile private var previewFogLightsOn = false
+  @Volatile private var previewDrivingLightsOn = false
 
   private data class PlayerRigPivots(
     val flHub: Triple<Float, Float, Float> = Triple(-2.5f, 0f, 4.4f),
@@ -361,6 +393,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rearAxleMid: Triple<Float, Float, Float> = Triple(0f, 0f, -4.1f),
     val rearLightPos: Triple<Float, Float, Float> = Triple(0f, 2.2f, -6.5f),
     val rearLightDir: Triple<Float, Float, Float> = Triple(0f, -0.22f, -1f),
+    val frontLightPos: Triple<Float, Float, Float> = Triple(0f, 2.2f, 6.5f),
+    val frontLightDir: Triple<Float, Float, Float> = Triple(0f, -0.16f, 1f),
   )
 
   private data class PlayerDrawBatch(
@@ -380,6 +414,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var playerRigPivots = PlayerRigPivots()
   private var previewRearLightPos = Triple(0f, 0f, -1.2f)
   private var previewRearLightDir = Triple(0f, -0.22f, -1f)
+  private var previewFrontLightPos = Triple(0f, 0f, 1.2f)
+  private var previewFrontLightDir = Triple(0f, -0.16f, 1f)
   private var playerGlTextureId = 0
   private var hasPlayerActiveTexture = false
   private val playerSubMeshGlTextures = LinkedHashMap<String, Int>()
@@ -441,6 +477,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var rearLightPosHandle = 0
   private var rearLightDirHandle = 0
   private var rearLightRangeHandle = 0
+  private var headLightIntensityHandle = 0
+  private var headLightPosHandle = 0
+  private var headLightDirHandle = 0
+  private var headLightRangeHandle = 0
+  private var headLightColorHandle = 0
 
   private var glTextureId = 0
   private var distantGlTextureId = 0
@@ -528,6 +569,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     chaseCameraEnabled: Boolean = false,
     previewWheelSteerDeg: Float = 0f,
     previewTailLightIntensity: Float = 0f,
+    previewHeadlightsEnabled: Boolean = false,
+    previewFogLightsInstalled: Boolean = false,
+    previewDrivingLightsInstalled: Boolean = false,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -551,6 +595,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     chaseCamEnabled = chaseCameraEnabled
     previewSteerDeg = previewWheelSteerDeg
     previewTailIntensity = previewTailLightIntensity
+    previewHeadlightsOn = previewHeadlightsEnabled
+    previewFogLightsOn = previewFogLightsInstalled
+    previewDrivingLightsOn = previewDrivingLightsInstalled
 
     val newAnchorX = kotlin.math.floor(terrainCenterX.toDouble()).toInt()
     val newAnchorZ = kotlin.math.floor(terrainCenterZ.toDouble()).toInt()
@@ -653,6 +700,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     rearLightPosHandle = GLES20.glGetUniformLocation(programId, "uRearLightPos")
     rearLightDirHandle = GLES20.glGetUniformLocation(programId, "uRearLightDir")
     rearLightRangeHandle = GLES20.glGetUniformLocation(programId, "uRearLightRange")
+    headLightIntensityHandle = GLES20.glGetUniformLocation(programId, "uHeadLightIntensity")
+    headLightPosHandle = GLES20.glGetUniformLocation(programId, "uHeadLightPos")
+    headLightDirHandle = GLES20.glGetUniformLocation(programId, "uHeadLightDir")
+    headLightRangeHandle = GLES20.glGetUniformLocation(programId, "uHeadLightRange")
+    headLightColorHandle = GLES20.glGetUniformLocation(programId, "uHeadLightColor")
 
     buildGridGeometry()
     rainbowGlTextureId = uploadSingleBitmapTexture(TrackOverlayBuilders.createRainbowTexture())
@@ -959,16 +1011,29 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glUniform1i(isEmissiveHandle, 0)
     GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
 
-    // Precompute player truck matrix and dynamic directional red rearward cone light uniforms
+    // Precompute player truck matrix and dynamic directional red rearward & tinted forward cone uniforms
     val pvBuf = playerMeshVertexBuffer
     val hasPlayerTruck = isTrackScene && isEndlessTerrain && terrainData != null && pvBuf != null && playerMeshVertexCount > 0
     val art = playerArticulationState
-    val activeTailIntensity =
+    val activeLighting =
       when {
-        hasPlayerTruck -> art.tailLightIntensity.coerceIn(0f, 1f)
-        !isTrackScene && modelToUpload != null -> previewTailIntensity.coerceIn(0f, 1f)
-        else -> 0f
+        hasPlayerTruck ->
+          TruckDrivePhysics.computeLightingState(
+            isBraking = art.tailLightIntensity >= 0.75f,
+            headlightsEnabled = art.headlightsEnabled,
+            fogLightsInstalled = art.fogLightsInstalled,
+            drivingLightsInstalled = art.drivingLightsInstalled,
+          ).copy(tailLightIntensity = art.tailLightIntensity.coerceIn(0f, 1f))
+        !isTrackScene && modelToUpload != null ->
+          TruckDrivePhysics.computeLightingState(
+            isBraking = previewTailIntensity >= 0.75f,
+            headlightsEnabled = previewHeadlightsOn || previewTailIntensity in 0.1f..0.7f,
+            fogLightsInstalled = previewFogLightsOn,
+            drivingLightsInstalled = previewDrivingLightsOn,
+          ).copy(tailLightIntensity = previewTailIntensity.coerceIn(0f, 1f))
+        else -> TruckLightingState()
       }
+    val activeTailIntensity = activeLighting.tailLightIntensity
     if (hasPlayerTruck && terrainData != null) {
       val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrainData.tileSizeFt
       Matrix.setIdentityM(playerModelMatrix, 0)
@@ -1010,6 +1075,42 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glUniform1f(rearLightRangeHandle, 1f)
     }
 
+    val activeHeadIntensity = activeLighting.headlightIntensity
+    val fogBoost = if (activeLighting.fogLightIntensity > 0.001f) 1.25f else 1.0f
+    val headTint = activeLighting.headlightTintRgb
+    if (activeHeadIntensity > 0.001f) {
+      GLES20.glUniform3f(headLightColorHandle, headTint.first, headTint.second, headTint.third)
+      if (hasPlayerTruck) {
+        val localPos = playerRigPivots.frontLightPos
+        val localDir = playerRigPivots.frontLightDir
+        val inPos = floatArrayOf(localPos.first, localPos.second, localPos.third, 1f)
+        val inDir = floatArrayOf(localDir.first, localDir.second, localDir.third, 0f)
+        val outPos = FloatArray(4)
+        val outDir = FloatArray(4)
+        Matrix.multiplyMV(outPos, 0, playerModelMatrix, 0, inPos, 0)
+        Matrix.multiplyMV(outDir, 0, playerModelMatrix, 0, inDir, 0)
+        val dirLen = sqrt(outDir[0] * outDir[0] + outDir[1] * outDir[1] + outDir[2] * outDir[2]).coerceAtLeast(1e-5f)
+        GLES20.glUniform1f(headLightIntensityHandle, activeHeadIntensity * fogBoost)
+        GLES20.glUniform3f(headLightPosHandle, outPos[0], outPos[1], outPos[2])
+        GLES20.glUniform3f(headLightDirHandle, outDir[0] / dirLen, outDir[1] / dirLen, outDir[2] / dirLen)
+        GLES20.glUniform1f(headLightRangeHandle, 0.42f * fogBoost)
+      } else {
+        val pos = previewFrontLightPos
+        val dir = previewFrontLightDir
+        val dirLen = sqrt(dir.first * dir.first + dir.second * dir.second + dir.third * dir.third).coerceAtLeast(1e-5f)
+        GLES20.glUniform1f(headLightIntensityHandle, activeHeadIntensity * fogBoost)
+        GLES20.glUniform3f(headLightPosHandle, pos.first, pos.second, pos.third)
+        GLES20.glUniform3f(headLightDirHandle, dir.first / dirLen, dir.second / dirLen, dir.third / dirLen)
+        GLES20.glUniform1f(headLightRangeHandle, 5.2f * fogBoost)
+      }
+    } else {
+      GLES20.glUniform1f(headLightIntensityHandle, 0f)
+      GLES20.glUniform3f(headLightPosHandle, 0f, 0f, 0f)
+      GLES20.glUniform3f(headLightDirHandle, 0f, 0f, -1f)
+      GLES20.glUniform1f(headLightRangeHandle, 1f)
+      GLES20.glUniform3f(headLightColorHandle, 1f, 0.88f, 0.42f)
+    }
+
     // 1. Ground Reference Grid
     if (showGridEnabled && gridVertexBuffer != null && gridVertexCount > 0) {
       drawLineBuffer(gridVertexBuffer!!, gridVertexCount, 0.22f, 0.26f, 0.33f, 0.55f)
@@ -1029,7 +1130,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         // Pass A: opaque & standard alpha submeshes
         for (batch in drawBatches) {
           if (batch.subMeshIndex in hiddenParts) continue
-          if (batch.blendMode == EvoBlendMode.ADDITIVE || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+          if (batch.blendMode == EvoBlendMode.ADDITIVE || isAdditiveLightRole(batch.role)) {
             continue
           }
           val batchMat = computePreviewBatchMatrix(batch, activeSteer, modelMatrix)
@@ -1058,13 +1159,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
         }
 
-        // Pass B: positive alpha (additive) blending for LightBL / LightBR and ADDITIVE parts
+        // Pass B: positive alpha (additive) blending for LightBL/BR, LightHL/HR, LightB1..4, and ADDITIVE parts
         drawAdditiveBatches(
           batches = drawBatches,
           hiddenParts = hiddenParts,
           steerDeg = activeSteer,
           baseMatrix = modelMatrix,
-          tailIntensity = activeTailIntensity,
+          lighting = activeLighting,
           textureMap = subMeshGlTextures,
           fallbackTexId = if (hasActiveTexture) glTextureId else 0,
         )
@@ -1181,7 +1282,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       if (playerDrawBatches.isNotEmpty()) {
         // Pass A: opaque & standard submeshes
         for (batch in playerDrawBatches) {
-          if (batch.blendMode == EvoBlendMode.ADDITIVE || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+          if (batch.blendMode == EvoBlendMode.ADDITIVE || isAdditiveLightRole(batch.role)) {
             continue
           }
           val activeMatrix =
@@ -1216,13 +1317,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
         }
 
-        // Pass B: LightBL / LightBR & ADDITIVE parts rendered with positive alpha blending (GL_SRC_ALPHA, GL_ONE)
+        // Pass B: LightBL/BR, LightHL/HR, LightB1..4 & ADDITIVE parts with positive alpha blending (GL_SRC_ALPHA, GL_ONE)
         drawPlayerAdditiveBatches(
           batches = playerDrawBatches,
           art = art,
           pivots = pivots,
           baseMatrix = playerModelMatrix,
-          tailIntensity = activeTailIntensity,
+          lighting = activeLighting,
         )
       }
     }
@@ -1244,21 +1345,34 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     return partWorldMatrix
   }
 
+  private fun additiveParamsForBatch(
+    role: PlayerPartRole,
+    lighting: TruckLightingState,
+  ): Pair<Float, Triple<Float, Float, Float>> =
+    when (role) {
+      PlayerPartRole.LIGHT_BL,
+      PlayerPartRole.LIGHT_BR -> lighting.tailLightIntensity to Triple(1.0f, 0.35f, 0.25f)
+      PlayerPartRole.LIGHT_HL,
+      PlayerPartRole.LIGHT_HR -> lighting.headlightIntensity to lighting.headlightTintRgb
+      PlayerPartRole.LIGHT_FOG_B -> lighting.fogLightIntensity to lighting.fogLightTintRgb
+      else -> 1.0f to Triple(1.0f, 1.0f, 1.0f)
+    }
+
   private fun drawAdditiveBatches(
     batches: List<DrawBatch>,
     hiddenParts: Set<Int>,
     steerDeg: Float,
     baseMatrix: FloatArray,
-    tailIntensity: Float,
+    lighting: TruckLightingState,
     textureMap: Map<String, Int>,
     fallbackTexId: Int,
   ) {
     var didConfigureBlend = false
     for (batch in batches) {
       if (batch.subMeshIndex in hiddenParts) continue
-      val isTailLight = batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR
-      if (!isTailLight && batch.blendMode != EvoBlendMode.ADDITIVE) continue
-      val activeIntensity = if (isTailLight) tailIntensity else 1.0f
+      val isLightRole = isAdditiveLightRole(batch.role)
+      if (!isLightRole && batch.blendMode != EvoBlendMode.ADDITIVE) continue
+      val (activeIntensity, tintRgb) = additiveParamsForBatch(batch.role, lighting)
       if (activeIntensity <= 0.001f) continue
 
       if (!didConfigureBlend) {
@@ -1283,15 +1397,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         GLES20.glUniform1i(texSamplerHandle, 0)
         GLES20.glUniform1i(useTextureHandle, 1)
-        if (isTailLight) {
-          GLES20.glUniform4f(colorTintHandle, 1.0f, 0.35f, 0.25f, activeIntensity)
-        } else {
-          GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
-        }
+        GLES20.glUniform4f(colorTintHandle, tintRgb.first, tintRgb.second, tintRgb.third, activeIntensity)
       } else {
         GLES20.glUniform1i(useTextureHandle, 0)
-        if (isTailLight) {
+        if (batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
           GLES20.glUniform4f(flatColorHandle, 1.0f, 0.14f, 0.08f, 1.0f)
+        } else if (isLightRole) {
+          GLES20.glUniform4f(flatColorHandle, tintRgb.first, tintRgb.second, tintRgb.third, 1.0f)
         } else {
           val rgb = batch.solidColorRgb
           if (rgb != null) {
@@ -1318,13 +1430,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     art: TruckArticulationState,
     pivots: PlayerRigPivots,
     baseMatrix: FloatArray,
-    tailIntensity: Float,
+    lighting: TruckLightingState,
   ) {
     var didConfigureBlend = false
     for (batch in batches) {
-      val isTailLight = batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR
-      if (!isTailLight && batch.blendMode != EvoBlendMode.ADDITIVE) continue
-      val activeIntensity = if (isTailLight) tailIntensity else 1.0f
+      val isLightRole = isAdditiveLightRole(batch.role)
+      if (!isLightRole && batch.blendMode != EvoBlendMode.ADDITIVE) continue
+      val (activeIntensity, tintRgb) = additiveParamsForBatch(batch.role, lighting)
       if (activeIntensity <= 0.001f) continue
 
       if (!didConfigureBlend) {
@@ -1349,15 +1461,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         GLES20.glUniform1i(texSamplerHandle, 0)
         GLES20.glUniform1i(useTextureHandle, 1)
-        if (isTailLight) {
-          GLES20.glUniform4f(colorTintHandle, 1.0f, 0.35f, 0.25f, activeIntensity)
-        } else {
-          GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, activeIntensity)
-        }
+        GLES20.glUniform4f(colorTintHandle, tintRgb.first, tintRgb.second, tintRgb.third, activeIntensity)
       } else {
         GLES20.glUniform1i(useTextureHandle, 0)
-        if (isTailLight) {
+        if (batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
           GLES20.glUniform4f(flatColorHandle, 1.0f, 0.14f, 0.08f, 1.0f)
+        } else if (isLightRole) {
+          GLES20.glUniform4f(flatColorHandle, tintRgb.first, tintRgb.second, tintRgb.third, 1.0f)
         } else {
           val rgb = batch.solidColorRgb
           if (rgb != null) {
@@ -1385,7 +1495,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     pivots: PlayerRigPivots,
     baseMatrix: FloatArray,
   ): FloatArray {
-    if (batch.role == PlayerPartRole.BODY || batch.role == PlayerPartRole.LIGHT_BL || batch.role == PlayerPartRole.LIGHT_BR) {
+    if (batch.role == PlayerPartRole.BODY || isAdditiveLightRole(batch.role)) {
       return baseMatrix
     }
 
@@ -1393,7 +1503,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     when (batch.role) {
       PlayerPartRole.BODY,
       PlayerPartRole.LIGHT_BL,
-      PlayerPartRole.LIGHT_BR -> return baseMatrix
+      PlayerPartRole.LIGHT_BR,
+      PlayerPartRole.LIGHT_HL,
+      PlayerPartRole.LIGHT_HR,
+      PlayerPartRole.LIGHT_FOG_B -> return baseMatrix
       PlayerPartRole.WHEEL_FL -> {
         val camber = if (art.frontSuspType == SuspensionType.INDEPENDENT) 0f else art.frontAxleRollDeg
         val steer = wheelSteerDegForRole(PlayerPartRole.WHEEL_FL, art.wheelSteerDeg)
@@ -1623,11 +1736,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     var lightSumY = 0f
     var lightSumZ = 0f
     var lightCount = 0
+    var headSumX = 0f
+    var headSumY = 0f
+    var headSumZ = 0f
+    var headCount = 0
 
     model.subMeshes.forEachIndexed { meshIndex, mesh ->
       val role = classifyTruckPartRole(mesh.name)
       val effectiveBlend =
-        if (isRearBrakeLightPartName(mesh.name) || role == PlayerPartRole.LIGHT_BL || role == PlayerPartRole.LIGHT_BR) {
+        if (isAdditiveLightPartName(mesh.name) || isAdditiveLightRole(role)) {
           EvoBlendMode.ADDITIVE
         } else {
           mesh.blendMode
@@ -1698,6 +1815,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           lightSumY += pc.second
           lightSumZ += pc.third
           lightCount++
+        } else if (role == PlayerPartRole.LIGHT_HL || role == PlayerPartRole.LIGHT_HR) {
+          headSumX += pc.first
+          headSumY += pc.second
+          headSumZ += pc.third
+          headCount++
         }
         batches +=
           DrawBatch(
@@ -1716,7 +1838,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
 
     val rearSign = if (!hasFrontMidZ || !hasRearMidZ || rearMidZ <= frontMidZ) -1f else 1f
+    val frontSign = -rearSign
     val rearZExtent = ((if (rearSign < 0f) model.minBounds.z else model.maxBounds.z) - cz) * scale
+    val frontZExtent = ((if (frontSign > 0f) model.maxBounds.z else model.minBounds.z) - cz) * scale
     previewRearLightPos =
       if (lightCount > 0) {
         Triple(lightSumX / lightCount, lightSumY / lightCount, lightSumZ / lightCount + rearSign * 0.04f)
@@ -1724,6 +1848,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         Triple(0f, 0f, rearZExtent + rearSign * 0.05f)
       }
     previewRearLightDir = Triple(0f, -0.22f, rearSign)
+    previewFrontLightPos =
+      if (headCount > 0) {
+        Triple(headSumX / headCount, headSumY / headCount, headSumZ / headCount + frontSign * 0.04f)
+      } else {
+        Triple(0f, 0f, frontZExtent + frontSign * 0.05f)
+      }
+    previewFrontLightDir = Triple(0f, -0.16f, frontSign)
 
     meshVertexBuffer = allocateFloatBuffer(triFloats)
     meshVertexCount = totalFaces * 3
@@ -2074,10 +2205,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         continue
       }
 
-      // 2. Single-role submeshes: wheels, live axles, LightBL/LightBR, or chassis body
+      // 2. Single-role submeshes: wheels, live axles, vehicle lights, or chassis body
       val role = classifyTruckPartRole(mesh.name)
       val effectiveBlend =
-        if (isRearBrakeLightPartName(mesh.name) || role == PlayerPartRole.LIGHT_BL || role == PlayerPartRole.LIGHT_BR) {
+        if (isAdditiveLightPartName(mesh.name) || isAdditiveLightRole(role)) {
           EvoBlendMode.ADDITIVE
         } else {
           mesh.blendMode
@@ -2112,6 +2243,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         ?: Triple((rlHub.first + rrHub.first) * 0.5f, (rlHub.second + rrHub.second) * 0.5f, (rlHub.third + rrHub.third) * 0.5f)
 
     val rearSign = if (rearMid.third <= frontMid.third) -1f else 1f
+    val frontSign = -rearSign
     val lightLCenter = roleBounds[PlayerPartRole.LIGHT_BL]?.centerOrNull()
     val lightRCenter = roleBounds[PlayerPartRole.LIGHT_BR]?.centerOrNull()
     val rearLightPos =
@@ -2138,6 +2270,32 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     val rearLightDir = Triple(0f, -0.22f, rearSign)
 
+    val headLCenter = roleBounds[PlayerPartRole.LIGHT_HL]?.centerOrNull()
+    val headRCenter = roleBounds[PlayerPartRole.LIGHT_HR]?.centerOrNull()
+    val frontLightPos =
+      when {
+        headLCenter != null && headRCenter != null ->
+          Triple(
+            (headLCenter.first + headRCenter.first) * 0.5f,
+            (headLCenter.second + headRCenter.second) * 0.5f,
+            (headLCenter.third + headRCenter.third) * 0.5f + frontSign * 0.25f,
+          )
+        headLCenter != null -> Triple(0f, headLCenter.second, headLCenter.third + frontSign * 0.25f)
+        headRCenter != null -> Triple(0f, headRCenter.second, headRCenter.third + frontSign * 0.25f)
+        else -> {
+          val bodyBounds = roleBounds[PlayerPartRole.BODY]
+          val bodyHeight = (bodyBounds?.let { it.maxY - it.minY } ?: (model.maxBounds.y - baseY)).coerceAtLeast(2.0f)
+          val bodyFrontZ =
+            if (frontSign > 0f) {
+              bodyBounds?.maxZ?.takeIf { it.isFinite() } ?: (model.maxBounds.z - cz)
+            } else {
+              bodyBounds?.minZ?.takeIf { it.isFinite() } ?: (model.minBounds.z - cz)
+            }
+          Triple(0f, bodyHeight * 0.45f, bodyFrontZ + frontSign * 0.25f)
+        }
+      }
+    val frontLightDir = Triple(0f, -0.16f, frontSign)
+
     playerRigPivots =
       PlayerRigPivots(
         flHub = flHub,
@@ -2148,6 +2306,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         rearAxleMid = rearMid,
         rearLightPos = rearLightPos,
         rearLightDir = rearLightDir,
+        frontLightPos = frontLightPos,
+        frontLightDir = frontLightDir,
       )
     playerMeshVertexBuffer = allocateFloatBuffer(triFloats)
     playerMeshVertexCount = vertCursor
@@ -2481,6 +2641,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       uniform vec3 uRearLightPos;
       uniform vec3 uRearLightDir;
       uniform float uRearLightRange;
+      uniform float uHeadLightIntensity;
+      uniform vec3 uHeadLightPos;
+      uniform vec3 uHeadLightDir;
+      uniform float uHeadLightRange;
+      uniform vec3 uHeadLightColor;
       varying vec3 vNormal;
       varying vec2 vTexCoord;
       varying vec3 vColor;
@@ -2520,6 +2685,20 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           float beam = cone * atten * facing * uRearLightIntensity * 1.45;
           vec3 redBeam = vec3(1.0, 0.08, 0.04) * beam;
           litRgb += redBeam * mix(vec3(0.45), baseColor.rgb + vec3(0.35), 0.55);
+        }
+
+        if (uHeadLightIntensity > 0.001) {
+          vec3 toFragH = vWorldPos - uHeadLightPos;
+          float distH = length(toFragH);
+          vec3 dirH = toFragH / max(distH, 0.0001);
+          float spotCosH = dot(dirH, normalize(uHeadLightDir));
+          float coneH = smoothstep(0.62, 0.93, spotCosH);
+          float dNormH = distH / max(uHeadLightRange, 0.001);
+          float rangeFalloffH = clamp(1.0 - dNormH, 0.0, 1.0);
+          float attenH = (rangeFalloffH * rangeFalloffH) / (1.0 + dNormH * dNormH * 2.5);
+          float facingH = max(dot(n, -dirH), 0.25);
+          float beamH = coneH * attenH * facingH * uHeadLightIntensity * 1.40;
+          litRgb += uHeadLightColor * beamH * mix(vec3(0.45), baseColor.rgb + vec3(0.35), 0.55);
         }
 
         gl_FragColor = vec4(litRgb, baseColor.a);

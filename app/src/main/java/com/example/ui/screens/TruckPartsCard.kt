@@ -180,6 +180,42 @@ fun TruckPartsResolutionCard(
         }
       }
 
+      // Lighting upgrades without dedicated SMF geometry (e.g. DrivingLights -> blueish headlight tint)
+      if (resolution.availableLightingParts.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = "Lighting Upgrades (${resolution.availableLightingParts.size})",
+            style = MaterialTheme.typography.labelMedium,
+            color = TelemetryBlue,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            resolution.availableLightingParts.forEach { lightPart ->
+              val equipped = resolution.isPartEquipped(lightPart.id)
+              FilterChip(
+                selected = equipped,
+                onClick = { onToggleEquippedPart(lightPart.id) },
+                leadingIcon =
+                  if (equipped) {
+                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                  } else {
+                    null
+                  },
+                label = { Text(lightPart.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = TelemetryBlue.copy(alpha = 0.24f),
+                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                  ),
+                modifier = Modifier.testTag("truck_part_chip_${lightPart.id}"),
+              )
+            }
+          }
+        }
+      }
+
       // Tire exception: replaces .TRK tire base model (e.g. 31x10_16L/R, 12L/R, 08L/R)
       if (resolution.availableTireParts.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

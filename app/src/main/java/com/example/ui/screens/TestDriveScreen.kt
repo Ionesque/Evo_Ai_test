@@ -188,6 +188,9 @@ fun TestDriveScreen(
                 isBraking = driveState.isBraking,
                 headlightsEnabled = uiState.driveHeadlightsEnabled,
               ),
+            headlightsEnabled = uiState.driveHeadlightsEnabled,
+            fogLightsInstalled = uiState.truckAssembly?.fogLightsInstalled == true,
+            drivingLightsInstalled = uiState.truckAssembly?.drivingLightsInstalled == true,
           ),
         chaseCameraEnabled = uiState.driveChaseCameraEnabled,
         modifier = Modifier.fillMaxSize().testTag("drive_gl_viewport"),
@@ -261,14 +264,23 @@ fun TestDriveScreen(
               )
             }
             item {
+              val drivingLightsOn = uiState.truckAssembly?.drivingLightsInstalled == true
               FilterChip(
                 selected = uiState.driveHeadlightsEnabled,
                 onClick = onToggleHeadlights,
                 leadingIcon = { Icon(Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (uiState.driveHeadlightsEnabled) "Lights On" else "Lights") },
+                label = {
+                  Text(
+                    when {
+                      !uiState.driveHeadlightsEnabled -> "Lights"
+                      drivingLightsOn -> "Lights • Blue"
+                      else -> "Lights On"
+                    },
+                  )
+                },
                 colors =
                   FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SignalCrimson.copy(alpha = 0.24f),
+                    selectedContainerColor = (if (drivingLightsOn) TelemetryBlue else TrailAmber).copy(alpha = 0.28f),
                     selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                   ),
                 modifier = Modifier.testTag("drive_headlights_chip"),

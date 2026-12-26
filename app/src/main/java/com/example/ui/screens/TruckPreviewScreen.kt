@@ -181,6 +181,9 @@ fun TruckPreviewScreen(
                     isBraking = uiState.truckPreviewBrakeActive,
                     headlightsEnabled = uiState.truckPreviewHeadlightsEnabled,
                   ),
+                previewHeadlightsEnabled = uiState.truckPreviewHeadlightsEnabled,
+                previewFogLightsInstalled = assembly.fogLightsInstalled,
+                previewDrivingLightsInstalled = assembly.drivingLightsInstalled,
                 modifier = Modifier.fillMaxSize().testTag("truck_gl_viewport"),
               )
               Surface(
@@ -404,10 +407,19 @@ fun TruckPreviewScreen(
                   selected = uiState.truckPreviewHeadlightsEnabled,
                   onClick = onToggleHeadlights,
                   leadingIcon = { Icon(Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                  label = { Text("Lights") },
+                  label = {
+                    Text(
+                      when {
+                        !uiState.truckPreviewHeadlightsEnabled -> "Lights"
+                        assembly.drivingLightsInstalled -> "Lights • Blue"
+                        else -> "Lights On"
+                      },
+                    )
+                  },
                   colors =
                     FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = TrailAmber.copy(alpha = 0.24f),
+                      selectedContainerColor =
+                        (if (assembly.drivingLightsInstalled) TelemetryBlue else TrailAmber).copy(alpha = 0.26f),
                       selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                     ),
                   modifier = Modifier.testTag("truck_preview_lights_chip"),

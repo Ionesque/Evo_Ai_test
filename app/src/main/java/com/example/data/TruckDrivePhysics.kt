@@ -216,6 +216,21 @@ data class TruckDriveState(
     get() = verticalPosFt * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
 }
 
+data class TruckLightingState(
+  val tailLightIntensity: Float = 0f,
+  val headlightIntensity: Float = 0f,
+  val fogLightIntensity: Float = 0f,
+  val headlightTintRgb: Triple<Float, Float, Float> = YELLOW_HEADLIGHT_TINT,
+  val fogLightTintRgb: Triple<Float, Float, Float> = FOG_LIGHT_TINT,
+  val isBlueishHeadlightTint: Boolean = false,
+) {
+  companion object {
+    val YELLOW_HEADLIGHT_TINT = Triple(1.0f, 0.88f, 0.42f)
+    val BLUE_HEADLIGHT_TINT = Triple(0.52f, 0.78f, 1.0f)
+    val FOG_LIGHT_TINT = Triple(1.0f, 0.90f, 0.48f)
+  }
+}
+
 object TruckDrivePhysics {
 
   private const val GRAVITY_FT_S2 = 32.174f
@@ -235,6 +250,32 @@ object TruckDrivePhysics {
       headlightsEnabled -> 0.5f
       else -> 0.0f
     }
+
+  /**
+   * Computes full exterior vehicle lighting state:
+   * - LightHL / LightHR illuminate when headlights are on
+   * - LightB1 / LightB2 / LightB3 / LightB4 illuminate with headlights only if FogLights is installed
+   * - Headlights take on a blueish tint when DrivingLights is installed, otherwise yellowish tint
+   */
+  fun computeLightingState(
+    isBraking: Boolean,
+    headlightsEnabled: Boolean,
+    fogLightsInstalled: Boolean,
+    drivingLightsInstalled: Boolean,
+  ): TruckLightingState =
+    TruckLightingState(
+      tailLightIntensity = computeTailLightIntensity(isBraking, headlightsEnabled),
+      headlightIntensity = if (headlightsEnabled) 1.0f else 0.0f,
+      fogLightIntensity = if (headlightsEnabled && fogLightsInstalled) 1.0f else 0.0f,
+      headlightTintRgb =
+        if (drivingLightsInstalled) {
+          TruckLightingState.BLUE_HEADLIGHT_TINT
+        } else {
+          TruckLightingState.YELLOW_HEADLIGHT_TINT
+        },
+      fogLightTintRgb = TruckLightingState.FOG_LIGHT_TINT,
+      isBlueishHeadlightTint = drivingLightsInstalled,
+    )
 
   fun initialStateForTrack(
     track: EvoTrackData?,

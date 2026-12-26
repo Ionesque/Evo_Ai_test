@@ -5,6 +5,8 @@ import com.example.model.EvoPartsCatalog
 import com.example.model.EvoSubMesh
 import com.example.model.EvoTruckSpec
 
+import com.example.model.isFogLightPartName
+
 data class UnavailableTruckPart(
   val part: EvoAddonPart,
   val reason: String,
@@ -18,11 +20,15 @@ data class TruckPartsResolution(
   val availableParts: List<EvoAddonPart>,
   val availableModelParts: List<EvoAddonPart>,
   val availableTireParts: List<EvoAddonPart>,
+  val availableLightingParts: List<EvoAddonPart> = emptyList(),
   val unavailableParts: List<UnavailableTruckPart>,
   val equippedPartIds: Set<String>,
   val activeTireModelOverride: String?,
   val enabledSubMeshIndices: Set<Int>,
-)
+) {
+  fun isPartEquipped(partId: String): Boolean =
+    equippedPartIds.any { it.equals(partId, ignoreCase = true) }
+}
 
 /**
  * Resolves which `parts.txt` addon parts are available for a loaded truck based on the
@@ -38,6 +44,11 @@ object TruckPartsResolver {
   fun isTirePart(part: EvoAddonPart): Boolean =
     part.category.equals("Tires", ignoreCase = true) ||
       part.models.any { it.endsWith("_") }
+
+  fun isLightingUpgradePart(part: EvoAddonPart): Boolean =
+    !isTirePart(part) &&
+      part.models.isEmpty() &&
+      (part.category.equals("Lights", ignoreCase = true) || part.id.contains("light", ignoreCase = true))
 
   fun resolve(
     spec: EvoTruckSpec,
@@ -58,8 +69,9 @@ object TruckPartsResolver {
         availableParts = emptyList(),
         availableModelParts = emptyList(),
         availableTireParts = emptyList(),
+        availableLightingParts = emptyList(),
         unavailableParts = emptyList(),
-        equippedPartIds = spec.stockParts.toSet(),
+        equippedPartIds = (equippedOverrideIds ?: spec.stockParts.toSet()),
         activeTireModelOverride = null,
         enabledSubMeshIndices = bodySubMeshes.indices.toSet(),
       )
@@ -98,7 +110,9 @@ object TruckPartsResolver {
       if (isTirePart(part)) {
         available += part
       } else if (part.models.isNotEmpty()) {
-        val matchedModel = part.models.any { token -> token.trim().lowercase() in subMeshNamesLower }
+        val matchedModel =
+          part.models.any { token -> token.trim().lowercase() in subMeshNamesLower } ||
+            (part.id.equals("FogLights", ignoreCase = true) && subMeshNames.any { isFogLightPartName(it) })
         if (matchedModel) {
           available += part
         } else {
@@ -146,6 +160,7 @@ object TruckPartsResolver {
 
     val availableModelParts = available.filter { !isTirePart(it) && it.models.isNotEmpty() }
     val availableTireParts = available.filter { isTirePart(it) && it.models.isNotEmpty() }
+    val availableLightingParts = available.filter { isLightingUpgradePart(it) }
 
     // Equipped tire part completely replaces spec.tireModelRef with its model prefix (e.g. 31x10_)
     val equippedTireOverride =
@@ -162,6 +177,7 @@ object TruckPartsResolver {
       availableParts = available,
       availableModelParts = availableModelParts,
       availableTireParts = availableTireParts,
+      availableLightingParts = availableLightingParts,
       unavailableParts = unavailable,
       equippedPartIds = canonicalEquipped,
       activeTireModelOverride = equippedTireOverride,
