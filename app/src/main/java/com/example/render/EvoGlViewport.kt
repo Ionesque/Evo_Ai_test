@@ -38,6 +38,7 @@ fun Evo3DViewport(
   track: EvoTrackData?,
   texture: DecodedTexture?,
   subMeshTextures: Map<String, DecodedTexture> = emptyMap(),
+  hiddenPartIndices: Set<Int> = emptySet(),
   wireframe: Boolean,
   autoRotate: Boolean,
   showGrid: Boolean,
@@ -56,6 +57,7 @@ fun Evo3DViewport(
     track = track,
     texture = texture,
     subMeshTextures = subMeshTextures,
+    hiddenPartIndices = hiddenPartIndices,
     wireframe = wireframe,
     autoRotate = autoRotate,
     showGrid = showGrid,
@@ -120,6 +122,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var wireframeEnabled = false
   @Volatile private var autoRotateEnabled = true
   @Volatile private var showGridEnabled = true
+  @Volatile private var hiddenSubMeshIndices: Set<Int> = emptySet()
   @Volatile private var userYawDeg = 35f
   @Volatile private var userPitchDeg = 24f
   @Volatile private var userDistance = 3.8f
@@ -144,9 +147,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private val subMeshGlTextures = LinkedHashMap<String, Int>()
 
   private data class DrawBatch(
+    val subMeshIndex: Int,
     val textureKey: String?,
     val startVertex: Int,
     val vertexCount: Int,
+    val wireStartVertex: Int,
+    val wireVertexCount: Int,
+    val solidColorRgb: Triple<Float, Float, Float>? = null,
   )
 
   private var meshVertexBuffer: FloatBuffer? = null
@@ -172,6 +179,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     track: EvoTrackData?,
     texture: DecodedTexture?,
     subMeshTextures: Map<String, DecodedTexture>,
+    hiddenPartIndices: Set<Int>,
     wireframe: Boolean,
     autoRotate: Boolean,
     showGrid: Boolean,
@@ -182,6 +190,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
     showGridEnabled = showGrid
+    hiddenSubMeshIndices = hiddenPartIndices
     userYawDeg = yawDeg
     userPitchDeg = pitchDeg
     userDistance = distance
@@ -301,6 +310,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       drawLineBuffer(gridVertexBuffer!!, gridVertexCount, 0.22f, 0.26f, 0.33f, 0.55f)
     }
 
+    val hiddenParts = hiddenSubMeshIndices
+
     // 2. Main 3D Mesh or Terrain
     val vBuf = meshVertexBuffer
     if (vBuf != null && meshVertexCount > 0) {
@@ -308,17 +319,24 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glUniform1i(useVertexColorHandle, if (isTrackScene && !hasActiveTexture) 1 else 0)
       GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
 
-      if (!isTrackScene && drawBatches.isNotEmpty() && subMeshGlTextures.isNotEmpty()) {
+      if (!isTrackScene && drawBatches.isNotEmpty()) {
         for (batch in drawBatches) {
+          if (batch.subMeshIndex in hiddenParts) continue
           val texId =
             batch.textureKey?.let { subMeshGlTextures[it] }
-              ?: if (hasActiveTexture && glTextureId != 0) glTextureId else 0
+              ?: if (batch.solidColorRgb == null && hasActiveTexture && glTextureId != 0) glTextureId else 0
           if (texId != 0) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
             GLES20.glUniform1i(texSamplerHandle, 0)
             GLES20.glUniform1i(useTextureHandle, 1)
           } else {
+            val rgb = batch.solidColorRgb
+            if (rgb != null) {
+              GLES20.glUniform4f(flatColorHandle, rgb.first, rgb.second, rgb.third, 1.0f)
+            } else {
+              GLES20.glUniform4f(flatColorHandle, 0.92f, 0.62f, 0.16f, 1.0f)
+            }
             GLES20.glUniform1i(useTextureHandle, 0)
           }
           GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
@@ -338,7 +356,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     // 3. Optional Wireframe Overlay
     if (wireframeEnabled && wireVertexBuffer != null && wireVertexCount > 0) {
-      drawLineBuffer(wireVertexBuffer!!, wireVertexCount, 0.98f, 0.72f, 0.18f, 0.85f)
+      if (!isTrackScene && drawBatches.isNotEmpty() && hiddenParts.isNotEmpty()) {
+        drawLineBufferBatches(wireVertexBuffer!!, drawBatches, hiddenParts, 0.98f, 0.72f, 0.18f, 0.85f)
+      } else {
+        drawLineBuffer(wireVertexBuffer!!, wireVertexCount, 0.98f, 0.72f, 0.18f, 0.85f)
+      }
     }
 
     // 4. Track Waypoints & Placed Object Markers
@@ -380,11 +402,38 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glDrawArrays(GLES20.GL_LINES, 0, count)
   }
 
+  private fun drawLineBufferBatches(
+    buf: FloatBuffer,
+    batches: List<DrawBatch>,
+    hiddenParts: Set<Int>,
+    r: Float,
+    g: Float,
+    b: Float,
+    a: Float,
+  ) {
+    buf.position(0)
+    GLES20.glEnableVertexAttribArray(posHandle)
+    GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, 3 * 4, buf)
+    GLES20.glDisableVertexAttribArray(normHandle)
+    GLES20.glDisableVertexAttribArray(uvHandle)
+    GLES20.glDisableVertexAttribArray(colorHandle)
+    GLES20.glVertexAttrib3f(normHandle, 0f, 1f, 0f)
+    GLES20.glUniform1i(useTextureHandle, 0)
+    GLES20.glUniform1i(useVertexColorHandle, 0)
+    GLES20.glUniform4f(flatColorHandle, r, g, b, a)
+    for (batch in batches) {
+      if (batch.subMeshIndex !in hiddenParts && batch.wireVertexCount > 0) {
+        GLES20.glDrawArrays(GLES20.GL_LINES, batch.wireStartVertex, batch.wireVertexCount)
+      }
+    }
+  }
+
   private fun buildModelGeometry(model: EvoModel3D) {
     val totalFaces = model.totalFaces
     if (totalFaces <= 0) {
       meshVertexBuffer = null
       meshVertexCount = 0
+      drawBatches = emptyList()
       wireVertexBuffer = null
       wireVertexCount = 0
       markerVertexBuffer = null
@@ -408,9 +457,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     var tIdx = 0
     var wIdx = 0
     var vertCursor = 0
+    var wireCursor = 0
 
-    for (mesh in model.subMeshes) {
+    model.subMeshes.forEachIndexed { meshIndex, mesh ->
       val batchStart = vertCursor
+      val wireStart = wireCursor
       for (face in mesh.faces) {
         val v0 = mesh.vertices[face.i0]
         val v1 = mesh.vertices[face.i1]
@@ -441,11 +492,22 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           wireFloats[wIdx++] = (b.x - cx) * scale
           wireFloats[wIdx++] = (b.y - cy) * scale
           wireFloats[wIdx++] = (b.z - cz) * scale
+          wireCursor += 2
         }
       }
       val batchCount = vertCursor - batchStart
+      val batchWireCount = wireCursor - wireStart
       if (batchCount > 0) {
-        batches += DrawBatch(mesh.textureName?.lowercase(), batchStart, batchCount)
+        batches +=
+          DrawBatch(
+            subMeshIndex = meshIndex,
+            textureKey = mesh.textureName?.lowercase(),
+            startVertex = batchStart,
+            vertexCount = batchCount,
+            wireStartVertex = wireStart,
+            wireVertexCount = batchWireCount,
+            solidColorRgb = mesh.solidColorRgb,
+          )
       }
     }
 

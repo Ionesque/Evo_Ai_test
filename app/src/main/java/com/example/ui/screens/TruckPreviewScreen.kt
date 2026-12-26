@@ -42,6 +42,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TruckDetailLevel
 import com.example.render.Evo3DViewport
 import com.example.ui.EvoStudioUiState
@@ -69,9 +72,16 @@ fun TruckPreviewScreen(
   onImportTrkOrPod: () -> Unit,
   onSelectTruck: (EvoAssetItem) -> Unit,
   onSelectDetailLevel: (TruckDetailLevel) -> Unit,
+  onSelectFrontSusp: (SuspensionType) -> Unit,
+  onSelectRearSusp: (SuspensionType) -> Unit,
+  onSelectFrontSpring: (SpringType) -> Unit,
+  onSelectRearSpring: (SpringType) -> Unit,
+  onResetSuspensionToSpec: () -> Unit,
   onSelectPaintIndex: (Int) -> Unit,
   onTogglePaintTint: () -> Unit,
   onToggleOpaPaintMask: () -> Unit,
+  onChangeSteeringAngle: (Float) -> Unit,
+  onResetSteeringAngle: () -> Unit,
   onToggleWireframe: () -> Unit,
   onOpenFullStage: () -> Unit,
   onOpenSource: () -> Unit,
@@ -155,6 +165,7 @@ fun TruckPreviewScreen(
                 track = null,
                 texture = assembly.primaryTexture,
                 subMeshTextures = assembly.texturesByName,
+                hiddenPartIndices = uiState.hiddenModelPartIndices,
                 wireframe = uiState.wireframeEnabled,
                 autoRotate = uiState.autoRotateEnabled,
                 showGrid = uiState.showGridEnabled,
@@ -298,6 +309,69 @@ fun TruckPreviewScreen(
                 }
               }
 
+              // Driver & Steering Wheel Rig Controls (helmet, torso, larmst, rarmst/ramrst, stwheel)
+              if (assembly.driverPartsFound.isNotEmpty() || spec.driverHeadPos != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  val headText =
+                    spec.driverHeadPos?.let { String.format("(%.2f, %.2f, %.2f)", it.x, it.y, it.z) }
+                      ?: "default cab anchor"
+                  Text(
+                    text = "Driver & Steering Rig • initBPos: $headText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  if (assembly.driverPartsFound.isNotEmpty()) {
+                    FlowRow(
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      assembly.driverPartsFound.forEach { partName ->
+                        AssetResolveBadge(label = partName, resolved = true)
+                      }
+                    }
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      val pct = kotlin.math.round(uiState.truckSteeringAngle * 100f).toInt()
+                      val dirLabel =
+                        when {
+                          pct < 0 -> "Left ${-pct}%"
+                          pct > 0 -> "Right $pct%"
+                          else -> "Center"
+                        }
+                      Text(
+                        text = "Steer: $dirLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TrailAmber,
+                      )
+                      Slider(
+                        value = uiState.truckSteeringAngle,
+                        onValueChange = onChangeSteeringAngle,
+                        valueRange = -1f..1f,
+                        modifier = Modifier.weight(1f).testTag("truck_steering_slider"),
+                      )
+                      if (pct != 0) {
+                        OutlinedButton(
+                          onClick = onResetSteeringAngle,
+                          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                          modifier = Modifier.testTag("reset_steering_button"),
+                        ) {
+                          Text("Center")
+                        }
+                      }
+                    }
+                  } else {
+                    Text(
+                      text = "Load helmet.smf, torso.smf, larmst.smf, rarmst.smf, stwheel.smf to attach driver.",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TrailAmber,
+                    )
+                  }
+                }
+              }
+
               // Action row
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -310,7 +384,7 @@ fun TruckPreviewScreen(
                 ) {
                   Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text("Full 3D Stage")
+                  Text("Full 3D Stage & Parts")
                 }
                 FilterChip(
                   selected = uiState.wireframeEnabled,
@@ -329,6 +403,66 @@ fun TruckPreviewScreen(
               }
             }
             Spacer(Modifier.height(4.dp))
+          }
+        }
+      }
+
+      // Suspension & Springs Card (Front/Rear SuspType 0..2 + SpringType 0..3)
+      item {
+        val hasOverrides =
+          uiState.frontSuspOverride != null ||
+            uiState.rearSuspOverride != null ||
+            uiState.frontSpringOverride != null ||
+            uiState.rearSpringOverride != null
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Suspension & Spring Setup", style = MaterialTheme.typography.titleMedium, color = TelemetryBlue)
+                Text(
+                  text = "Front: ${assembly.frontAxleSourceLabel} • Rear: ${assembly.rearAxleSourceLabel}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = SageTeal,
+                )
+              }
+              if (hasOverrides) {
+                OutlinedButton(
+                  onClick = onResetSuspensionToSpec,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                  Text("Reset .TRK")
+                }
+              }
+            }
+
+            SuspensionSelectorRow(
+              title = "Front Suspension (.TRK=${spec.frontSuspType.code})",
+              options = SuspensionType.entries.map { it.label to (assembly.activeFrontSuspType == it) },
+              onSelectIdx = { idx -> onSelectFrontSusp(SuspensionType.entries[idx]) },
+            )
+            SuspensionSelectorRow(
+              title = "Front Spring/Shock (.TRK=${spec.frontSuspSpringType.code})",
+              options = SpringType.entries.map { it.label to (assembly.activeFrontSpringType == it) },
+              onSelectIdx = { idx -> onSelectFrontSpring(SpringType.entries[idx]) },
+            )
+            SuspensionSelectorRow(
+              title = "Rear Suspension (.TRK=${spec.rearSuspType.code})",
+              options = SuspensionType.entries.map { it.label to (assembly.activeRearSuspType == it) },
+              onSelectIdx = { idx -> onSelectRearSusp(SuspensionType.entries[idx]) },
+            )
+            SuspensionSelectorRow(
+              title = "Rear Spring/Shock (.TRK=${spec.rearSuspSpringType.code})",
+              options = SpringType.entries.map { it.label to (assembly.activeRearSpringType == it) },
+              onSelectIdx = { idx -> onSelectRearSpring(SpringType.entries[idx]) },
+            )
           }
         }
       }
@@ -475,5 +609,34 @@ private fun SpecMetric(label: String, value: String, color: Color) {
   Column(horizontalAlignment = Alignment.CenterHorizontally) {
     Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(value, style = MaterialTheme.typography.titleMedium, color = color)
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SuspensionSelectorRow(
+  title: String,
+  options: List<Pair<String, Boolean>>,
+  onSelectIdx: (Int) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      options.forEachIndexed { idx, (label, selected) ->
+        FilterChip(
+          selected = selected,
+          onClick = { onSelectIdx(idx) },
+          label = { Text(label, maxLines = 1) },
+          colors =
+            FilterChipDefaults.filterChipColors(
+              selectedContainerColor = TrailAmber.copy(alpha = 0.22f),
+              selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        )
+      }
+    }
   }
 }

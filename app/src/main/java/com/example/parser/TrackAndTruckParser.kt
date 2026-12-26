@@ -2,6 +2,8 @@ package com.example.parser
 
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TrackPlacedObject
 import com.example.model.TrackWaypoint
 import com.example.model.TruckPaintColor
@@ -206,6 +208,13 @@ object TrackAndTruckParser {
     var axleRef: String? = null
     var shockTexRef: String? = null
     var barTexRef: String? = null
+    var frontSuspType = SuspensionType.INDEPENDENT
+    var rearSuspType = SuspensionType.INDEPENDENT
+    var frontSpringType = SpringType.COIL_OVER_SHOCK
+    var rearSpringType = SpringType.COIL_OVER_SHOCK
+    var axlebarOffset = Vec3(0f, 0f, 0f)
+    var driveshaftPos = Vec3(0f, 0f, 0f)
+    var driverHeadPos: Vec3? = null
 
     val wheelMounts = mutableListOf<TruckWheelMount>()
     val stockParts = mutableListOf<String>()
@@ -321,6 +330,13 @@ object TrackAndTruckParser {
             "axlemodelname" -> axleRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) && !it.equals("NULL.BIN", ignoreCase = true) }
             "shocktexturename" -> shockTexRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL.RAW", ignoreCase = true) }
             "bartexturename" -> barTexRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL.RAW", ignoreCase = true) }
+            "axlebaroffset" -> parseFloatTupleVec(value)?.let { axlebarOffset = it }
+            "driveshaftpos" -> parseFloatTupleVec(value)?.let { driveshaftPos = it }
+            "driverhead.initbpos" -> parseFloatTupleVec(value)?.let { driverHeadPos = it }
+            "frontsusptype" -> frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
+            "rearsusptype" -> rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
+            "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
+            "rearsuspspringtype" -> rearSpringType = SpringType.fromCode(value.toIntOrNull())
             "xm.maxgear" -> maxGear = value.toIntOrNull() ?: maxGear
             "eng.torquetablecount" -> torqueTableCount = value.toIntOrNull() ?: torqueTableCount
             "eng.maxhp" -> hp = value.toFloatOrNull()
@@ -365,6 +381,13 @@ object TrackAndTruckParser {
       stockParts = stockParts,
       paintColors = paintColors,
       collisionPoints = collisionPoints,
+      frontSuspType = frontSuspType,
+      rearSuspType = rearSuspType,
+      frontSuspSpringType = frontSpringType,
+      rearSuspSpringType = rearSpringType,
+      axlebarOffset = axlebarOffset,
+      driveshaftPos = driveshaftPos,
+      driverHeadPos = driverHeadPos,
       specs = specs,
     )
   }
@@ -373,6 +396,11 @@ object TrackAndTruckParser {
     var truckName = fileName.substringBeforeLast('.')
     var modelRef: String? = null
     var tireRef: String? = null
+    var frontSuspType = SuspensionType.INDEPENDENT
+    var rearSuspType = SuspensionType.INDEPENDENT
+    var frontSpringType = SpringType.COIL_OVER_SHOCK
+    var rearSpringType = SpringType.COIL_OVER_SHOCK
+    var driverHeadPos: Vec3? = null
     val specs = mutableListOf<Pair<String, String>>()
 
     lines.forEach { line ->
@@ -393,6 +421,11 @@ object TrackAndTruckParser {
       if (lower == "truckname" || lower == "name" || lower == "vehicle_name") truckName = value
       if (lower == "bodymodel" || lower == "model" || lower == "chassismodel" || lower == "truckmodelbasename") modelRef = value
       if (lower == "tiremodel" || lower == "wheelmodel" || lower == "tiremodelbasename") tireRef = value
+      if (lower == "frontsusptype") frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
+      if (lower == "rearsusptype") rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
+      if (lower == "frontsuspspringtype") frontSpringType = SpringType.fromCode(value.toIntOrNull())
+      if (lower == "rearsuspspringtype") rearSpringType = SpringType.fromCode(value.toIntOrNull())
+      if (lower == "driverhead.initbpos") parseFloatTupleVec(value)?.let { driverHeadPos = it }
       specs += key to value
     }
 
@@ -400,6 +433,11 @@ object TrackAndTruckParser {
       name = truckName,
       modelRef = modelRef,
       tireModelRef = tireRef,
+      frontSuspType = frontSuspType,
+      rearSuspType = rearSuspType,
+      frontSuspSpringType = frontSpringType,
+      rearSuspSpringType = rearSpringType,
+      driverHeadPos = driverHeadPos,
       specs = specs,
     )
   }

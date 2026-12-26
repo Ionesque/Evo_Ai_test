@@ -17,6 +17,8 @@ import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TruckDetailLevel
 import com.example.data.TruckAssemblyResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +60,7 @@ data class EvoStudioUiState(
   val activeTrack: EvoTrackData? = null,
   val stageTexture: DecodedTexture? = null,
   val stageSubMeshTextures: Map<String, DecodedTexture> = emptyMap(),
+  val hiddenModelPartIndices: Set<Int> = emptySet(),
   val wireframeEnabled: Boolean = false,
   val autoRotateEnabled: Boolean = true,
   val showGridEnabled: Boolean = true,
@@ -66,6 +69,11 @@ data class EvoStudioUiState(
   val activeTruckItem: EvoAssetItem? = null,
   val truckAssembly: TruckAssemblyResult? = null,
   val truckDetailLevel: TruckDetailLevel = TruckDetailLevel.HIGH,
+  val frontSuspOverride: SuspensionType? = null,
+  val rearSuspOverride: SuspensionType? = null,
+  val frontSpringOverride: SpringType? = null,
+  val rearSpringOverride: SpringType? = null,
+  val truckSteeringAngle: Float = 0f,
   val selectedPaintIndex: Int = 0,
   val applyTruckPaintTint: Boolean = true,
   val opaAsPaintMask: Boolean = true,
@@ -102,6 +110,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   val uiState: StateFlow<EvoStudioUiState> = _uiState.asStateFlow()
 
   val audioPlaybackState: StateFlow<AudioPlaybackState> = audioPlayer.state
+  private var truckAssemblyJob: kotlinx.coroutines.Job? = null
 
   init {
     loadHeritageDemo()
@@ -240,6 +249,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               activeTrackItem = null,
               stageTexture = texMap.values.firstOrNull(),
               stageSubMeshTextures = texMap,
+              hiddenModelPartIndices = emptySet(),
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
@@ -258,6 +268,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               activeModelItem = null,
               stageTexture = tex,
               stageSubMeshTextures = emptyMap(),
+              hiddenModelPartIndices = emptySet(),
               activeTextItem = item,
               activeTextContent = text,
               activeTruckSpec = null,
@@ -506,6 +517,25 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  fun toggleModelPartVisibility(partIndex: Int) {
+    _uiState.update { st ->
+      val next = st.hiddenModelPartIndices.toMutableSet()
+      if (!next.add(partIndex)) {
+        next.remove(partIndex)
+      }
+      st.copy(hiddenModelPartIndices = next)
+    }
+  }
+
+  fun setAllModelPartsVisible(visible: Boolean) {
+    _uiState.update { st ->
+      val count = st.activeModel?.subMeshes?.size ?: 0
+      st.copy(
+        hiddenModelPartIndices = if (visible || count <= 0) emptySet() else (0 until count).toSet(),
+      )
+    }
+  }
+
   fun toggleWireframe() {
     _uiState.update { it.copy(wireframeEnabled = !it.wireframeEnabled) }
   }
@@ -530,19 +560,66 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun previewTruck(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)? = null) {
-    viewModelScope.launch {
-      previewTruckInternal(item, onNavigateRoute)
-    }
+    truckAssemblyJob?.cancel()
+    truckAssemblyJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            frontSuspOverride = null,
+            rearSuspOverride = null,
+            frontSpringOverride = null,
+            rearSpringOverride = null,
+            hiddenModelPartIndices = emptySet(),
+          )
+        }
+        previewTruckInternal(item, onNavigateRoute)
+      }
   }
 
   fun setTruckDetailLevel(detailLevel: TruckDetailLevel) {
     val item = _uiState.value.activeTruckItem
     _uiState.update { it.copy(truckDetailLevel = detailLevel) }
     if (item != null) {
+      truckAssemblyJob?.cancel()
+      truckAssemblyJob = viewModelScope.launch { previewTruckInternal(item, onNavigateRoute = null) }
+    }
+  }
+
+  fun setTruckSuspensionOptions(
+    frontSusp: SuspensionType? = _uiState.value.frontSuspOverride,
+    rearSusp: SuspensionType? = _uiState.value.rearSuspOverride,
+    frontSpring: SpringType? = _uiState.value.frontSpringOverride,
+    rearSpring: SpringType? = _uiState.value.rearSpringOverride,
+  ) {
+    val item = _uiState.value.activeTruckItem ?: return
+    truckAssemblyJob?.cancel()
+    truckAssemblyJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            frontSuspOverride = frontSusp,
+            rearSuspOverride = rearSusp,
+            frontSpringOverride = frontSpring,
+            rearSpringOverride = rearSpring,
+          )
+        }
+        previewTruckInternal(item, onNavigateRoute = null)
+      }
+  }
+
+  fun resetTruckSuspensionToSpec() {
+    setTruckSuspensionOptions(frontSusp = null, rearSusp = null, frontSpring = null, rearSpring = null)
+  }
+
+  fun setTruckSteeringAngle(angle: Float) {
+    val clamped = angle.coerceIn(-1f, 1f)
+    _uiState.update { it.copy(truckSteeringAngle = clamped) }
+    val item = _uiState.value.activeTruckItem ?: return
+    truckAssemblyJob?.cancel()
+    truckAssemblyJob =
       viewModelScope.launch {
         previewTruckInternal(item, onNavigateRoute = null)
       }
-    }
   }
 
   fun setTruckPaintOptions(
@@ -551,16 +628,18 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     opaAsPaintMask: Boolean = _uiState.value.opaAsPaintMask,
   ) {
     val item = _uiState.value.activeTruckItem ?: return
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          selectedPaintIndex = paintIndex,
-          applyTruckPaintTint = applyTint,
-          opaAsPaintMask = opaAsPaintMask,
-        )
+    truckAssemblyJob?.cancel()
+    truckAssemblyJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            selectedPaintIndex = paintIndex,
+            applyTruckPaintTint = applyTint,
+            opaAsPaintMask = opaAsPaintMask,
+          )
+        }
+        previewTruckInternal(item, onNavigateRoute = null)
       }
-      previewTruckInternal(item, onNavigateRoute = null)
-    }
   }
 
   private suspend fun previewTruckInternal(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)?) {
@@ -573,10 +652,22 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         applyPaintTint = st.applyTruckPaintTint,
         opaAsPaintMask = st.opaAsPaintMask,
         detailLevel = st.truckDetailLevel,
+        frontSuspOverride = st.frontSuspOverride,
+        rearSuspOverride = st.rearSuspOverride,
+        frontSpringOverride = st.frontSpringOverride,
+        rearSpringOverride = st.rearSpringOverride,
+        steeringAngle = st.truckSteeringAngle,
       )
     val text = repository.readAssetText(item.source)
-    _uiState.update {
-      it.copy(
+    _uiState.update { cur ->
+      val sameTruck = cur.activeTruckItem?.id == item.id
+      val preservedHidden =
+        if (sameTruck) {
+          cur.hiddenModelPartIndices.filter { it in assembly.model.subMeshes.indices }.toSet()
+        } else {
+          emptySet()
+        }
+      cur.copy(
         activeTruckItem = item,
         truckAssembly = assembly,
         activeModelItem = item,
@@ -585,6 +676,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         activeTrackItem = null,
         stageTexture = assembly.primaryTexture,
         stageSubMeshTextures = assembly.texturesByName,
+        hiddenModelPartIndices = preservedHidden,
         activeTextItem = item,
         activeTextContent = text,
         activeTruckSpec = assembly.spec,

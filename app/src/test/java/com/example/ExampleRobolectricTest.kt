@@ -6,6 +6,8 @@ import com.example.data.EvoContentRepository
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
 import com.example.model.MountedPodInfo
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TruckDetailLevel
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -248,9 +250,10 @@ class ExampleRobolectricTest {
     val assembly = repo.loadTruckAssembly(trkItem, items, paintIndex = 0, applyPaintTint = true, opaAsPaintMask = true)
     assertTrue(assembly.bodyAssetFound)
     assertTrue(assembly.tireAssetFound)
-    // 1 body submesh + 4 wheel instances
-    assertEquals(5, assembly.model.subMeshes.size)
-    assertEquals(5, assembly.model.totalFaces)
+    // 1 body submesh + 4 wheel instances (excluding procedural suspension submeshes)
+    val bodyAndTireMeshes = assembly.model.subMeshes.filterNot { it.name.startsWith("susp_") }
+    assertEquals(5, bodyAndTireMeshes.size)
+    assertEquals(5, bodyAndTireMeshes.sumOf { it.faces.size })
     assertTrue(assembly.texturesByName.containsKey("xbody.raw"))
     assertTrue(assembly.texturesByName.containsKey("xtire.raw"))
   }
@@ -342,7 +345,7 @@ class ExampleRobolectricTest {
     assertEquals("xterra.smf", high.resolvedBodyName)
     assertEquals("xtire16L.smf", high.resolvedLeftTireName)
     assertEquals("xtire16R.smf", high.resolvedRightTireName)
-    assertEquals(10, high.model.totalFaces) // 2 body + 4 * 2 tires
+    assertEquals(10, high.model.subMeshes.filterNot { it.name.startsWith("susp_") }.sumOf { it.faces.size })
     val flMesh = high.model.subMeshes.first { it.name.contains("Front Left") }
     assertEquals(-2.5f + -0.33f, flMesh.vertices[0].x, 0.001f) // Side-specific L tire is NOT X-mirrored
 
@@ -351,13 +354,319 @@ class ExampleRobolectricTest {
     assertEquals("xterra0.smf", med.resolvedBodyName)
     assertEquals("xtire12L.smf", med.resolvedLeftTireName)
     assertEquals("xtire12R.smf", med.resolvedRightTireName)
-    assertEquals(5, med.model.totalFaces) // 1 body0 + 4 * 1 med tires
+    assertEquals(5, med.model.subMeshes.filterNot { it.name.startsWith("susp_") }.sumOf { it.faces.size })
 
     // Low: xterra0.smf + xtire08L.smf + xtire08R.smf
     val low = repo.loadTruckAssembly(trkItem, items, detailLevel = TruckDetailLevel.LOW)
     assertEquals("xterra0.smf", low.resolvedBodyName)
     assertEquals("xtire08L.smf", low.resolvedLeftTireName)
     assertEquals("xtire08R.smf", low.resolvedRightTireName)
-    assertEquals(5, low.model.totalFaces) // 1 body0 + 4 * 1 low tires
+    assertEquals(5, low.model.subMeshes.filterNot { it.name.startsWith("susp_") }.sumOf { it.faces.size })
+  }
+
+  @Test
+  fun `handle frontSuspType rearSuspType axlef axler centering and spring types 0 through 3`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val trkBytes =
+      """
+      version
+      6
+      truckName
+      Suspension Test Xterra
+      truckModelBaseName
+      xterray
+      tireModelBaseName
+      xtire
+      faxle.rtire.static_bpos
+      +2.500000,-0.700000,+4.490000
+      faxle.ltire.static_bpos
+      -2.500000,-0.700000,+4.490000
+      raxle.rtire.static_bpos
+      +2.470000,-0.700000,-4.140000
+      raxle.ltire.static_bpos
+      -2.470000,-0.700000,-4.140000
+      frontSuspType
+      0
+      rearSuspType
+      1
+      frontSuspSpringType
+      1
+      rearSuspSpringType
+      2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    // Body SMF includes embedded named `axlef` (off-center at 10, 5, 2) and `axler` (off-center at 20, 10, 30)
+    val bodyWithAxlesSmf =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      body
+      3,1,1,0
+      1.0,1.0,32.0,0,0,xterray.raw
+      -1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0
+      1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+      0.0,2.0,0.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      axlef
+      3,1,1,0
+      9.0,5.0,2.0,0.0,1.0,0.0,0.0,0.0
+      11.0,5.0,2.0,0.0,1.0,0.0,1.0,0.0
+      10.0,7.0,2.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      axler
+      3,1,1,0
+      18.0,9.0,29.0,0.0,1.0,0.0,0.0,0.0
+      22.0,11.0,31.0,0.0,1.0,0.0,1.0,0.0
+      20.0,10.0,30.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      zos.putNextEntry(ZipEntry("trucks/xtrkb1.trk"))
+      zos.write(trkBytes)
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("models/xterray.smf"))
+      zos.write(bodyWithAxlesSmf)
+      zos.closeEntry()
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "susp_pack.zip", "susppack", items, pods)
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    // 1. Default .TRK values: front=0 (IFS) + spring=1 (shock only); rear=1 (Live axle with axler centered) + spring=2 (leaf)
+    val defaultAsm = repo.loadTruckAssembly(trkItem, items)
+    assertEquals(SuspensionType.INDEPENDENT, defaultAsm.activeFrontSuspType)
+    assertEquals(SuspensionType.LIVE_AXLE, defaultAsm.activeRearSuspType)
+    assertEquals(SpringType.TORSION_BAR_SHOCK_ONLY, defaultAsm.activeFrontSpringType)
+    assertEquals(SpringType.LEAF_SPRING, defaultAsm.activeRearSpringType)
+
+    val meshNames = defaultAsm.model.subMeshes.map { it.name }
+    assertTrue(meshNames.contains("susp_front_independent"))
+    assertTrue(meshNames.contains("susp_front_shock_only"))
+    assertTrue(!meshNames.contains("susp_front_coil"))
+    assertTrue(meshNames.none { it.startsWith("susp_axlef") }) // frontSuspType=0 omits axlef
+    assertTrue(meshNames.contains("susp_axler_0")) // rearSuspType=1 centers & repositions axler
+    assertTrue(meshNames.contains("susp_rear_leaf"))
+    assertTrue(meshNames.contains("susp_rear_leaf_shock"))
+
+    // Verify axler was centered (bounds 18..22 -> center 20, 9..11 -> 10, 29..31 -> 30) and moved to rear wheel mid (0, -0.7, -4.14)
+    val axlerMesh = defaultAsm.model.subMeshes.first { it.name == "susp_axler_0" }
+    val avgX = axlerMesh.vertices.map { it.x }.average().toFloat()
+    val minY = axlerMesh.vertices.minOf { it.y }
+    val maxY = axlerMesh.vertices.maxOf { it.y }
+    val minZ = axlerMesh.vertices.minOf { it.z }
+    val maxZ = axlerMesh.vertices.maxOf { it.z }
+    assertEquals(0.0f, avgX, 0.01f)
+    assertEquals(-0.7f, (minY + maxY) * 0.5f, 0.01f)
+    assertEquals(-4.14f, (minZ + maxZ) * 0.5f, 0.01f)
+
+    // 2. Test SuspType 2 (live axle minus pre-generated model) + SpringType 0 (coil+shock) & 3 (none)
+    val overrideAsm =
+      repo.loadTruckAssembly(
+        trkItem,
+        items,
+        frontSuspOverride = SuspensionType.LIVE_AXLE,
+        rearSuspOverride = SuspensionType.LIVE_AXLE_NO_MODEL,
+        frontSpringOverride = SpringType.COIL_OVER_SHOCK,
+        rearSpringOverride = SpringType.NONE,
+      )
+    val overrideNames = overrideAsm.model.subMeshes.map { it.name }
+    assertTrue(overrideNames.contains("susp_axlef_0")) // front=1 centers axlef at front wheel midpoint (+4.49 Z)
+    assertTrue(overrideNames.contains("susp_front_coil"))
+    assertTrue(overrideNames.contains("susp_front_shock"))
+    assertTrue(overrideNames.none { it.startsWith("susp_axler") }) // rear=2 omits axler
+    assertTrue(overrideNames.none { it.startsWith("susp_rear_") }) // rear=2 + spring=3 produces no axle or springs/shocks
+  }
+
+  @Test
+  fun `assemble Build 5 driver helmet torso arms and steering wheel from driverHead initBPos and animate steering`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    fun loadDemoBytes(name: String): ByteArray {
+      val candidates = listOf(java.io.File("../DemoData/$name"), java.io.File("DemoData/$name"))
+      val file = candidates.firstOrNull { it.exists() }
+      assertTrue("Missing DemoData/$name", file != null)
+      return file!!.readBytes()
+    }
+
+    val minimalBodySmf =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      body
+      3,1,1,0
+      1.0,1.0,32.0,0,0,xterray.raw
+      -1.0,0.0,-2.0,0.0,1.0,0.0,0.0,0.0
+      1.0,0.0,-2.0,0.0,1.0,0.0,1.0,0.0
+      0.0,2.0,2.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("trucks/XTRKB1.TRK", loadDemoBytes("XTRKB1.TRK"))
+      put("models/xterray.smf", minimalBodySmf)
+      put("models/HELMET.SMF", loadDemoBytes("HELMET.SMF"))
+      put("models/TORSO.SMF", loadDemoBytes("TORSO.SMF"))
+      put("models/LARMST.SMF", loadDemoBytes("LARMST.SMF"))
+      put("models/RARMST.SMF", loadDemoBytes("RARMST.SMF"))
+      put("models/STWHEEL.SMF", loadDemoBytes("STWHEEL.SMF"))
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "driver_pack.zip", "drvpack", items, pods)
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    val centerAsm = repo.loadTruckAssembly(trkItem, items, steeringAngle = 0f)
+    val headPos = centerAsm.spec.driverHeadPos
+    assertTrue("Expected driverHead.initBPos parsed", headPos != null)
+    assertEquals(-1.431249f, headPos!!.x, 0.001f)
+    assertEquals(3.005085f, headPos.y, 0.001f)
+    assertEquals(-0.152231f, headPos.z, 0.001f)
+
+    assertEquals(5, centerAsm.driverPartsFound.size)
+    val centerMeshes = centerAsm.model.subMeshes
+    val helmet = centerMeshes.first { it.name == "driver_helmet" }
+    val torso = centerMeshes.first { it.name == "driver_torso" }
+    val larmCenter = centerMeshes.first { it.name == "driver_larm" }
+    val rarmCenter = centerMeshes.first { it.name == "driver_rarm" }
+    val stwheelCenter = centerMeshes.first { it.name == "driver_stwheel" }
+
+    // Helmet base rests near driverHead.initBPos.y and torso neck collar meets helmet base
+    assertEquals(headPos.y, helmet.vertices.minOf { it.y }, 0.08f)
+    assertEquals(headPos.x, helmet.vertices.map { it.x }.average().toFloat(), 0.1f)
+    assertTrue("Expected torso neck near helmet base", torso.vertices.maxOf { it.y } in (headPos.y - 0.15f)..(headPos.y + 0.15f))
+    // Steering wheel sits forward (+Z) of the torso
+    assertTrue(stwheelCenter.vertices.map { it.z }.average() > torso.vertices.map { it.z }.average())
+
+    // Left and right steering angles drive 38-frame animation on wheel & arms while keeping helmet static
+    val leftAsm = repo.loadTruckAssembly(trkItem, items, steeringAngle = -1.0f)
+    val rightAsm = repo.loadTruckAssembly(trkItem, items, steeringAngle = +1.0f)
+
+    val wheelLeft = leftAsm.model.subMeshes.first { it.name == "driver_stwheel" }
+    val wheelRight = rightAsm.model.subMeshes.first { it.name == "driver_stwheel" }
+    val larmLeft = leftAsm.model.subMeshes.first { it.name == "driver_larm" }
+    val rarmRight = rightAsm.model.subMeshes.first { it.name == "driver_rarm" }
+
+    val wheelDeltaLeft =
+      stwheelCenter.vertices.indices.maxOf { idx ->
+        kotlin.math.abs(wheelLeft.vertices[idx].x - stwheelCenter.vertices[idx].x) +
+          kotlin.math.abs(wheelLeft.vertices[idx].y - stwheelCenter.vertices[idx].y)
+      }
+    val wheelDeltaRight =
+      stwheelCenter.vertices.indices.maxOf { idx ->
+        kotlin.math.abs(wheelRight.vertices[idx].x - stwheelCenter.vertices[idx].x) +
+          kotlin.math.abs(wheelRight.vertices[idx].y - stwheelCenter.vertices[idx].y)
+      }
+    val larmDelta =
+      larmCenter.vertices.indices.maxOf { idx ->
+        kotlin.math.abs(larmLeft.vertices[idx].x - larmCenter.vertices[idx].x) +
+          kotlin.math.abs(larmLeft.vertices[idx].y - larmCenter.vertices[idx].y)
+      }
+    val rarmDelta =
+      rarmCenter.vertices.indices.maxOf { idx ->
+        kotlin.math.abs(rarmRight.vertices[idx].x - rarmCenter.vertices[idx].x) +
+          kotlin.math.abs(rarmRight.vertices[idx].y - rarmCenter.vertices[idx].y)
+      }
+    assertTrue("Expected steering wheel to animate left (delta=$wheelDeltaLeft)", wheelDeltaLeft > 0.25f)
+    assertTrue("Expected steering wheel to animate right (delta=$wheelDeltaRight)", wheelDeltaRight > 0.25f)
+    assertTrue("Expected left arm to pivot with steering (delta=$larmDelta)", larmDelta > 0.1f)
+    assertTrue("Expected right arm to pivot with steering (delta=$rarmDelta)", rarmDelta > 0.1f)
+  }
+
+  @Test
+  fun `resolve ramrst alias for right arm and toggle part visibility checkboxes in ViewModel`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = EvoContentRepository(context)
+
+    val smfBytes =
+      """
+      C3DModel
+      3
+      1
+      OPAQUE
+      1
+      1
+      part0
+      3,1,1,0
+      1.0,1.0,32.0,0,0,x.raw
+      0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0
+      1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0
+      0.0,1.0,0.0,0.0,1.0,0.0,0.5,1.0
+      0,1,2
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val trkBytes =
+      """
+      version
+      6
+      truckName
+      Alias Test
+      truckModelBaseName
+      xbody
+      driverHead.initBPos
+      -1.0,3.0,0.0
+      """.trimIndent().toByteArray(Charsets.US_ASCII)
+
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      fun put(path: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      put("trucks/alias.trk", trkBytes)
+      put("models/xbody.smf", smfBytes)
+      put("models/ramrst.smf", smfBytes)
+    }
+
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "alias.zip", "aliaszip", items, pods)
+    val trkItem = items.first { it.type == EvoAssetType.TRUCK_DEF }
+
+    val asm = repo.loadTruckAssembly(trkItem, items)
+    assertTrue(asm.driverPartsFound.any { it.equals("ramrst.smf", ignoreCase = true) })
+    assertTrue(asm.model.subMeshes.any { it.name == "driver_rarm" })
+
+    // Verify ViewModel part visibility checkbox toggling
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+    val deadline = System.currentTimeMillis() + 3000L
+    while (vm.uiState.value.activeModel == null && System.currentTimeMillis() < deadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(20)
+    }
+    vm.toggleModelPartVisibility(0)
+    assertTrue(0 in vm.uiState.value.hiddenModelPartIndices)
+    vm.toggleModelPartVisibility(0)
+    assertTrue(0 !in vm.uiState.value.hiddenModelPartIndices)
+
+    vm.setAllModelPartsVisible(false)
+    val partCount = vm.uiState.value.activeModel?.subMeshes?.size ?: 0
+    assertTrue("Expected demo activeModel to have submeshes", partCount > 0)
+    assertEquals(partCount, vm.uiState.value.hiddenModelPartIndices.size)
+    vm.setAllModelPartsVisible(true)
+    assertTrue(vm.uiState.value.hiddenModelPartIndices.isEmpty())
   }
 }

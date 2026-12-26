@@ -19,6 +19,8 @@ import com.example.model.EvoVertex
 import com.example.model.EvoFace
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TruckDetailLevel
 import com.example.model.Vec3
 import com.example.parser.BinModelParser
@@ -54,12 +56,19 @@ data class TruckAssemblyResult(
   val texturesByName: Map<String, DecodedTexture>,
   val primaryTexture: DecodedTexture?,
   val detailLevel: TruckDetailLevel,
+  val activeFrontSuspType: SuspensionType,
+  val activeRearSuspType: SuspensionType,
+  val activeFrontSpringType: SpringType,
+  val activeRearSpringType: SpringType,
+  val frontAxleSourceLabel: String,
+  val rearAxleSourceLabel: String,
   val bodyAssetFound: Boolean,
   val leftTireAssetFound: Boolean,
   val rightTireAssetFound: Boolean,
   val resolvedBodyName: String?,
   val resolvedLeftTireName: String?,
   val resolvedRightTireName: String?,
+  val driverPartsFound: List<String> = emptyList(),
 ) {
   val tireAssetFound: Boolean
     get() = leftTireAssetFound || rightTireAssetFound
@@ -535,9 +544,19 @@ class EvoContentRepository(private val context: Context) {
     applyPaintTint: Boolean = true,
     opaAsPaintMask: Boolean = true,
     detailLevel: TruckDetailLevel = TruckDetailLevel.HIGH,
+    frontSuspOverride: SuspensionType? = null,
+    rearSuspOverride: SuspensionType? = null,
+    frontSpringOverride: SpringType? = null,
+    rearSpringOverride: SpringType? = null,
+    steeringAngle: Float = 0f,
   ): TruckAssemblyResult =
     withContext(Dispatchers.IO) {
       val spec = TrackAndTruckParser.parseTruckSpec(truckItem.name, readAssetText(truckItem.source))
+      val activeFrontSusp = frontSuspOverride ?: spec.frontSuspType
+      val activeRearSusp = rearSuspOverride ?: spec.rearSuspType
+      val activeFrontSpring = frontSpringOverride ?: spec.frontSuspSpringType
+      val activeRearSpring = rearSpringOverride ?: spec.rearSuspSpringType
+
       val activePaint =
         if (applyPaintTint && spec.paintColors.isNotEmpty()) {
           spec.paintColors.getOrElse(paintIndex) { spec.paintColors.first() }
@@ -549,33 +568,57 @@ class EvoContentRepository(private val context: Context) {
       val leftTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'L', detailLevel, truckItem, catalog) }
       val rightTireItem = spec.tireModelRef?.let { findTruckTireAsset(it, 'R', detailLevel, truckItem, catalog) }
       val axleItem = spec.axleModelRef?.let { findModelAssetByBaseOrRef(it, truckItem, catalog) }
+      val frontAxleFileItem = findModelAssetByBaseOrRef("axlef", truckItem, catalog)
+      val rearAxleFileItem = findModelAssetByBaseOrRef("axler", truckItem, catalog)
 
       val texturesByName = LinkedHashMap<String, DecodedTexture>()
-      val combinedSubMeshes = mutableListOf<EvoSubMesh>()
+      val rawBodySubMeshes = mutableListOf<EvoSubMesh>()
+      val wheelSubMeshes = mutableListOf<EvoSubMesh>()
       val textureRefs = mutableListOf<String>()
 
-      if (bodyItem != null) {
-        val bodyModel = parseModelAsset(bodyItem)
-        for (mesh in bodyModel.subMeshes) {
-          combinedSubMeshes += mesh
-        }
-        val bodyTexRefs =
-          (listOfNotNull(activePaint?.altTextureName) + bodyModel.textureRefs + bodyModel.subMeshes.mapNotNull { it.textureName })
-            .distinctBy { it.lowercase() }
-        for (ref in bodyTexRefs) {
-          val texItem = findMatchingAsset(ref, bodyItem, catalog) ?: continue
+      suspend fun loadModelTextures(modelAsset: EvoAssetItem, model: EvoModel3D, withPaint: Boolean) {
+        val refs =
+          (
+            (if (withPaint) listOfNotNull(activePaint?.altTextureName) else emptyList()) +
+              model.textureRefs +
+              model.subMeshes.mapNotNull { it.textureName }
+          ).distinctBy { it.lowercase() }
+        for (ref in refs) {
+          if (texturesByName.containsKey(ref.lowercase())) continue
+          val texItem = findMatchingAsset(ref, modelAsset, catalog) ?: continue
           val decoded =
             decodeTextureAuto(
               item = texItem,
               catalog = catalog,
               applyOpa = true,
-              opaAsPaintMask = opaAsPaintMask && activePaint != null,
-              paintHsvShift = activePaint?.let { Triple(it.hueShift, it.satShift, it.valShift) },
-              paintPreviewRgb = activePaint?.let { Triple(it.r, it.g, it.b) },
+              opaAsPaintMask = withPaint && opaAsPaintMask && activePaint != null,
+              paintHsvShift = if (withPaint) activePaint?.let { Triple(it.hueShift, it.satShift, it.valShift) } else null,
+              paintPreviewRgb = if (withPaint) activePaint?.let { Triple(it.r, it.g, it.b) } else null,
             ) ?: continue
           texturesByName[ref.lowercase()] = decoded
           texturesByName[texItem.name.lowercase()] = decoded
           if (texItem.name !in textureRefs) textureRefs += texItem.name
+        }
+      }
+
+      if (bodyItem != null) {
+        val bodyModel = parseModelAsset(bodyItem)
+        rawBodySubMeshes += bodyModel.subMeshes
+        loadModelTextures(bodyItem, bodyModel, withPaint = true)
+      }
+
+      // Load optional shock texture (e.g. susp.raw)
+      var shockTextureLoaded = false
+      spec.shockTextureRef?.let { shockRef ->
+        val shockTexItem = findMatchingAsset(shockRef, truckItem, catalog)
+        if (shockTexItem != null) {
+          val decoded = decodeTextureAuto(shockTexItem, catalog, applyOpa = true)
+          if (decoded != null) {
+            texturesByName[shockRef.lowercase()] = decoded
+            texturesByName[shockTexItem.name.lowercase()] = decoded
+            if (shockTexItem.name !in textureRefs) textureRefs += shockTexItem.name
+            shockTextureLoaded = true
+          }
         }
       }
 
@@ -587,39 +630,26 @@ class EvoContentRepository(private val context: Context) {
           else -> parseModelAsset(rightTireItem)
         }
 
-      suspend fun loadTireTextures(tireAsset: EvoAssetItem, tireModel: EvoModel3D) {
-        val tireTexRefs =
-          (tireModel.textureRefs + tireModel.subMeshes.mapNotNull { it.textureName })
-            .distinctBy { it.lowercase() }
-        for (ref in tireTexRefs) {
-          if (texturesByName.containsKey(ref.lowercase())) continue
-          val texItem = findMatchingAsset(ref, tireAsset, catalog) ?: continue
-          val decoded = decodeTextureAuto(texItem, catalog, applyOpa = true) ?: continue
-          texturesByName[ref.lowercase()] = decoded
-          texturesByName[texItem.name.lowercase()] = decoded
-          if (texItem.name !in textureRefs) textureRefs += texItem.name
-        }
-      }
-
       if (leftTireItem != null && leftTireModel != null) {
-        loadTireTextures(leftTireItem, leftTireModel)
+        loadModelTextures(leftTireItem, leftTireModel, withPaint = false)
       }
       if (rightTireItem != null && rightTireModel != null && rightTireItem.id != leftTireItem?.id) {
-        loadTireTextures(rightTireItem, rightTireModel)
+        loadModelTextures(rightTireItem, rightTireModel, withPaint = false)
       }
 
+      val mounts =
+        spec.wheelMounts.ifEmpty {
+          val halfTrack = (spec.widthFt * 0.42f)
+          val halfWb = (spec.lengthFt * 0.30f)
+          listOf(
+            com.example.model.TruckWheelMount("Front Right", halfTrack, -0.7f, halfWb),
+            com.example.model.TruckWheelMount("Front Left", -halfTrack, -0.7f, halfWb),
+            com.example.model.TruckWheelMount("Rear Right", halfTrack, -0.7f, -halfWb),
+            com.example.model.TruckWheelMount("Rear Left", -halfTrack, -0.7f, -halfWb),
+          )
+        }
+
       if (leftTireModel != null || rightTireModel != null) {
-        val mounts =
-          spec.wheelMounts.ifEmpty {
-            val halfTrack = (spec.widthFt * 0.42f)
-            val halfWb = (spec.lengthFt * 0.30f)
-            listOf(
-              com.example.model.TruckWheelMount("Front Right", halfTrack, -0.7f, halfWb),
-              com.example.model.TruckWheelMount("Front Left", -halfTrack, -0.7f, halfWb),
-              com.example.model.TruckWheelMount("Rear Right", halfTrack, -0.7f, -halfWb),
-              com.example.model.TruckWheelMount("Rear Left", -halfTrack, -0.7f, -halfWb),
-            )
-          }
         for (mount in mounts) {
           val isLeftMount =
             mount.x < 0f || (mount.x == 0f && mount.label.contains("Left", ignoreCase = true))
@@ -652,7 +682,7 @@ class EvoContentRepository(private val context: Context) {
               } else {
                 tireMesh.faces
               }
-            combinedSubMeshes +=
+            wheelSubMeshes +=
               EvoSubMesh(
                 name = "${tireMesh.name}_${mount.label}",
                 textureName = tireMesh.textureName,
@@ -663,14 +693,63 @@ class EvoContentRepository(private val context: Context) {
         }
       }
 
-      if (axleItem != null) {
-        val axleModel = parseModelAsset(axleItem)
-        combinedSubMeshes += axleModel.subMeshes
-      }
+      val externalFrontAxleModel =
+        frontAxleFileItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val externalRearAxleModel =
+        rearAxleFileItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val externalSharedAxleModel =
+        axleItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+
+      val suspensionOutput =
+        TruckSuspensionBuilder.buildSuspensionAndAxles(
+          spec = spec,
+          bodySubMeshes = rawBodySubMeshes,
+          externalFrontAxleModel = externalFrontAxleModel,
+          externalRearAxleModel = externalRearAxleModel,
+          externalSharedAxleModel = externalSharedAxleModel,
+          mounts = mounts,
+          frontSuspType = activeFrontSusp,
+          rearSuspType = activeRearSusp,
+          frontSpringType = activeFrontSpring,
+          rearSpringType = activeRearSpring,
+          hasShockTextureLoaded = shockTextureLoaded,
+        )
+
+      val helmetItem = findModelAssetByBaseOrRef("helmet", truckItem, catalog)
+      val torsoItem = findModelAssetByBaseOrRef("torso", truckItem, catalog)
+      val leftArmItem = findModelAssetByBaseOrRef("larmst", truckItem, catalog)
+      val rightArmItem =
+        findModelAssetByBaseOrRef("rarmst", truckItem, catalog)
+          ?: findModelAssetByBaseOrRef("ramrst", truckItem, catalog)
+      val stWheelItem = findModelAssetByBaseOrRef("stwheel", truckItem, catalog)
+
+      val helmetModel = helmetItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val torsoModel = torsoItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val leftArmModel = leftArmItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val rightArmModel = rightArmItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+      val stWheelModel = stWheelItem?.let { item -> parseModelAsset(item).also { loadModelTextures(item, it, false) } }
+
+      val driverOutput =
+        TruckDriverBuilder.buildDriverAndWheel(
+          spec = spec,
+          helmetModel = helmetModel,
+          torsoModel = torsoModel,
+          leftArmModel = leftArmModel,
+          rightArmModel = rightArmModel,
+          steeringWheelModel = stWheelModel,
+          steeringAngle = steeringAngle,
+        )
+
+      val combinedSubMeshes = mutableListOf<EvoSubMesh>()
+      combinedSubMeshes += suspensionOutput.bodySubMeshesWithoutMovedAxles
+      combinedSubMeshes += wheelSubMeshes
+      combinedSubMeshes += suspensionOutput.generatedSubMeshes
+      combinedSubMeshes += driverOutput.subMeshes
 
       // If no .SMF/.BIN models are loaded yet, build a clean 3D silhouette/wheel cage from the .TRK geometry
+      // and attach the active suspension & spring geometry so users can inspect suspension setups immediately.
       val assembledModel =
-        if (combinedSubMeshes.isNotEmpty()) {
+        if (rawBodySubMeshes.isNotEmpty() || wheelSubMeshes.isNotEmpty() || driverOutput.subMeshes.isNotEmpty()) {
           computeBoundsModel(
             name = spec.name,
             formatLabel = "Assembled 4x4 (${detailLevel.label} LOD • ${combinedSubMeshes.size} parts)",
@@ -680,10 +759,25 @@ class EvoContentRepository(private val context: Context) {
               "${spec.make} ${spec.model} [${detailLevel.label}] • " +
                 "Body: ${bodyItem?.name ?: "missing"} • " +
                 "L Tire: ${leftTireItem?.name ?: "missing"} • " +
-                "R Tire: ${rightTireItem?.name ?: "missing"}",
+                "R Tire: ${rightTireItem?.name ?: "missing"} • " +
+                "Front: ${activeFrontSusp.label}/${activeFrontSpring.label} • " +
+                "Rear: ${activeRearSusp.label}/${activeRearSpring.label}" +
+                if (driverOutput.resolvedPartNames.isNotEmpty()) {
+                  " • Driver: ${driverOutput.resolvedPartNames.joinToString(", ")}"
+                } else {
+                  ""
+                },
           )
         } else {
-          buildTrkWirePreviewModel(spec)
+          val wirePreview = buildTrkWirePreviewModel(spec)
+          val mergedPreviewMeshes = wirePreview.subMeshes + suspensionOutput.generatedSubMeshes + driverOutput.subMeshes
+          computeBoundsModel(
+            name = wirePreview.name,
+            formatLabel = wirePreview.formatLabel,
+            subMeshes = mergedPreviewMeshes,
+            textureRefs = textureRefs,
+            summary = wirePreview.rawSummary,
+          )
         }
 
       TruckAssemblyResult(
@@ -692,12 +786,19 @@ class EvoContentRepository(private val context: Context) {
         texturesByName = texturesByName,
         primaryTexture = texturesByName.values.firstOrNull(),
         detailLevel = detailLevel,
+        activeFrontSuspType = activeFrontSusp,
+        activeRearSuspType = activeRearSusp,
+        activeFrontSpringType = activeFrontSpring,
+        activeRearSpringType = activeRearSpring,
+        frontAxleSourceLabel = suspensionOutput.frontAxleSourceLabel,
+        rearAxleSourceLabel = suspensionOutput.rearAxleSourceLabel,
         bodyAssetFound = bodyItem != null,
         leftTireAssetFound = leftTireItem != null,
         rightTireAssetFound = rightTireItem != null,
         resolvedBodyName = bodyItem?.name,
         resolvedLeftTireName = leftTireItem?.name,
         resolvedRightTireName = rightTireItem?.name,
+        driverPartsFound = driverOutput.resolvedPartNames,
       )
     }
 

@@ -67,6 +67,8 @@ data class EvoSubMesh(
   val textureName: String?,
   val vertices: List<EvoVertex>,
   val faces: List<EvoFace>,
+  val solidColorRgb: Triple<Float, Float, Float>? = null,
+  val animationFrames: List<List<EvoVertex>> = emptyList(),
 )
 
 data class EvoModel3D(
@@ -162,8 +164,36 @@ data class EvoTruckSpec(
   val stockParts: List<String> = emptyList(),
   val paintColors: List<TruckPaintColor> = emptyList(),
   val collisionPoints: List<Vec3> = emptyList(),
+  val frontSuspType: SuspensionType = SuspensionType.INDEPENDENT,
+  val rearSuspType: SuspensionType = SuspensionType.INDEPENDENT,
+  val frontSuspSpringType: SpringType = SpringType.COIL_OVER_SHOCK,
+  val rearSuspSpringType: SpringType = SpringType.COIL_OVER_SHOCK,
+  val axlebarOffset: Vec3 = Vec3(0f, 0f, 0f),
+  val driveshaftPos: Vec3 = Vec3(0f, 0f, 0f),
+  val driverHeadPos: Vec3? = null,
   val specs: List<Pair<String, String>>,
 )
+
+enum class SuspensionType(val code: Int, val label: String) {
+  INDEPENDENT(0, "0: Independent"),
+  LIVE_AXLE(1, "1: Live Axle"),
+  LIVE_AXLE_NO_MODEL(2, "2: Live Axle (No Model)");
+
+  companion object {
+    fun fromCode(code: Int?): SuspensionType = entries.firstOrNull { it.code == code } ?: INDEPENDENT
+  }
+}
+
+enum class SpringType(val code: Int, val label: String) {
+  COIL_OVER_SHOCK(0, "0: Coil + Shock"),
+  TORSION_BAR_SHOCK_ONLY(1, "1: Torsion (Shock)"),
+  LEAF_SPRING(2, "2: Leaf Spring"),
+  NONE(3, "3: No Spring/Shock");
+
+  companion object {
+    fun fromCode(code: Int?): SpringType = entries.firstOrNull { it.code == code } ?: COIL_OVER_SHOCK
+  }
+}
 
 enum class TruckDetailLevel(
   val label: String,

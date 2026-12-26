@@ -93,31 +93,45 @@ object SmfModelParser {
     var expectedLodParts = -1
     var totalAnimFrames = 1
 
+    var currentPartName: String? = null
     var currentTexture: String? = null
     var expectedVerts = 0
     var expectedFrames = 1
     var vertexLinesRemaining = 0
     var facesRemaining = 0
     var currentVerts = mutableListOf<EvoVertex>()
+    var currentFrameVerts = mutableListOf<MutableList<EvoVertex>>()
     var currentFaces = mutableListOf<EvoFace>()
     var partIndex = 0
+    val blendKeywords = setOf("OPAQUE", "TRANSPARENT", "TRANSLUCENT", "GLOSS", "ALPHA", "ADDITIVE", "CHROME", "NORMAL")
 
     fun flushPart() {
-      if (currentVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
+      val baseVerts = currentFrameVerts.firstOrNull() ?: currentVerts
+      if (baseVerts.isNotEmpty() && currentFaces.isNotEmpty()) {
         partIndex++
         val partTitle =
-          if (partIndex == 1) fileName.substringBeforeLast('.') else "${fileName.substringBeforeLast('.')}_$partIndex"
-        val normalizedFaces = normalizeFaceIndexBase(currentFaces, currentVerts.size)
+          currentPartName?.takeIf { it.isNotBlank() }
+            ?: if (partIndex == 1) fileName.substringBeforeLast('.') else "${fileName.substringBeforeLast('.')}_$partIndex"
+        val normalizedFaces = normalizeFaceIndexBase(currentFaces, baseVerts.size)
+        val completedFrames =
+          if (currentFrameVerts.size > 1) {
+            currentFrameVerts.filter { it.size == baseVerts.size }
+          } else {
+            emptyList()
+          }
         subMeshes +=
           EvoSubMesh(
             name = partTitle,
             textureName = currentTexture ?: textureRefs.firstOrNull(),
-            vertices = currentVerts,
+            vertices = baseVerts,
             faces = normalizedFaces,
+            animationFrames = completedFrames,
           )
       }
       currentVerts = mutableListOf()
+      currentFrameVerts = mutableListOf()
       currentFaces = mutableListOf()
+      currentPartName = null
       vertexLinesRemaining = 0
       facesRemaining = 0
     }
@@ -152,6 +166,14 @@ object SmfModelParser {
             if (currentVerts.size < expectedVerts) {
               currentVerts += v
             }
+            if (expectedVerts > 0) {
+              val activeFrame = currentFrameVerts.lastOrNull()
+              if (activeFrame == null || activeFrame.size >= expectedVerts) {
+                currentFrameVerts += mutableListOf(v)
+              } else {
+                activeFrame += v
+              }
+            }
             vertexLinesRemaining--
             continue
           }
@@ -181,6 +203,13 @@ object SmfModelParser {
       }
 
       // Between parts / inside C3DModel headers:
+      val firstLower = tokens[0].lowercase().trimEnd(':', '=')
+      if (firstLower in setOf("part", "submesh", "submodel", "object", "group", "mesh") && tokens.size >= 2) {
+        flushPart()
+        currentPartName = tokens.drop(1).joinToString(" ").trim('"', '\'')
+        continue
+      }
+
       // 1) LOD header in v4+ e.g. "0,50.000000" -> stop after LOD 0 is complete so LOD 1 doesn't overlap
       if (tokens.size == 2 && tokens[0].toIntOrNull() != null && tokens[1].toFloatOrNull() != null && tokens[1].contains('.')) {
         if (seenFirstLodRange && subMeshes.isNotEmpty() && (expectedLodParts <= 0 || subMeshes.size >= expectedLodParts)) {
@@ -191,15 +220,23 @@ object SmfModelParser {
         continue
       }
 
-      // 2) Render/blend mode keyword (OPAQUE, TRANSPARENT, GLOSS, etc.)
+      // 2) Render/blend mode keyword (OPAQUE, TRANSPARENT, GLOSS, etc.) or explicit named part token (e.g. axlef / axler)
       if (tokens.size == 1 && tokens[0].toFloatOrNull() == null && tokens[0].toIntOrNull() == null) {
-        blendMode = tokens[0].uppercase()
+        val upper = tokens[0].uppercase()
+        if (upper in blendKeywords) {
+          blendMode = upper
+        } else {
+          flushPart()
+          currentPartName = tokens[0].trim('"', '\'')
+        }
         continue
       }
 
       // 3) 4-integer part descriptor: "<numVerts>,<numFrames>,<numFaces>,<flags>"
       if (tokens.size == 4 && tokens.all { !it.contains('.') && it.toIntOrNull() != null }) {
+        val savedName = currentPartName
         flushPart()
+        currentPartName = savedName
         expectedVerts = tokens[0].toInt().coerceAtLeast(0)
         expectedFrames = tokens[1].toInt().coerceAtLeast(1)
         facesRemaining = tokens[2].toInt().coerceAtLeast(0)
@@ -217,7 +254,7 @@ object SmfModelParser {
 
     flushPart()
 
-    val frameNote = if (totalAnimFrames > 1) "$totalAnimFrames anim frames (Frame 0 shown)" else "Static mesh"
+    val frameNote = if (totalAnimFrames > 1) "$totalAnimFrames anim frames" else "Static mesh"
     val formatLabel =
       if (subMeshes.isNotEmpty()) {
         "TRI C3DModel v$version (${subMeshes.size} mesh${if (subMeshes.size > 1) "es" else ""})"
