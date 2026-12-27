@@ -1283,6 +1283,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     if (programId == 0) return
     GLES20.glUseProgram(programId)
+    GLES20.glUniform1i(texSamplerHandle, 0)
+    GLES20.glUniform1i(detailTexSamplerHandle, 1)
     GLES20.glUniform1i(useDetailTextureHandle, 0)
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
@@ -1577,6 +1579,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, meshVertexCount)
         if (bindDetail) {
           GLES20.glUniform1i(useDetailTextureHandle, 0)
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
           GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         }
       }
@@ -3108,12 +3112,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glDeleteTextures(1, intArrayOf(terrainDetailGlTexId), 0)
       terrainDetailGlTexId = 0
     }
-    if (detailTex == null || detailTex.width <= 0 || detailTex.height <= 0 || detailTex.argbPixels.isEmpty()) {
-      hasTerrainDetailTexture = false
-      return
-    }
-    val bmp = UncompressedImageDecoder.toBitmapOrNull(detailTex, forceOpaque = true)
-    if (bmp == null) {
+    val w = detailTex?.width ?: 0
+    val h = detailTex?.height ?: 0
+    val totalPixels = w * h
+    if (detailTex == null || w <= 0 || h <= 0 || detailTex.argbPixels.size < totalPixels) {
       hasTerrainDetailTexture = false
       return
     }
@@ -3121,54 +3123,69 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glGenTextures(1, ids, 0)
     val id = ids[0]
     if (id == 0) {
-      if (!bmp.isRecycled) bmp.recycle()
       hasTerrainDetailTexture = false
       return
     }
     try {
-      var sumLum = 0.0
+      var sumAlpha = 0.0
       var count = 0
-      val step = max(1, detailTex.argbPixels.size / 4096)
+      val step = max(1, totalPixels / 4096)
       var idx = 0
-      while (idx < detailTex.argbPixels.size) {
-        val px = detailTex.argbPixels[idx]
-        val r = (px ushr 16) and 0xFF
-        val g = (px ushr 8) and 0xFF
-        val b = px and 0xFF
-        sumLum += (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+      while (idx < totalPixels) {
+        val a = (detailTex.argbPixels[idx] ushr 24) and 0xFF
+        sumAlpha += a / 255.0
         count++
         idx += step
       }
-      val avgLum = if (count > 0) (sumLum / count).toFloat() else 0.5f
+      val avgAlpha = if (count > 0) (sumAlpha / count).toFloat() else 1.0f
       terrainDetailModulateScale =
-        if (avgLum in 0.35f..0.65f) {
-          2.0f
-        } else {
-          (1.0f / avgLum.coerceAtLeast(0.20f)).coerceIn(0.85f, 2.2f)
+        when {
+          !detailTex.hasAlphaChannel -> 0.25f
+          avgAlpha >= 0.92f -> 0.30f
+          else -> 1.0f
         }
 
-      val isPot = (bmp.width and (bmp.width - 1)) == 0 && (bmp.height and (bmp.height - 1)) == 0
+      val rgbaBytes = ByteArray(totalPixels * 4)
+      for (i in 0 until totalPixels) {
+        val px = detailTex.argbPixels[i]
+        val o = i * 4
+        rgbaBytes[o] = ((px ushr 16) and 0xFF).toByte()
+        rgbaBytes[o + 1] = ((px ushr 8) and 0xFF).toByte()
+        rgbaBytes[o + 2] = (px and 0xFF).toByte()
+        rgbaBytes[o + 3] = ((px ushr 24) and 0xFF).toByte()
+      }
+      val rgbaBuffer =
+        ByteBuffer.allocateDirect(rgbaBytes.size)
+          .order(ByteOrder.nativeOrder())
+          .apply {
+            put(rgbaBytes)
+            position(0)
+          }
+
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
-      GLES20.glTexParameteri(
-        GLES20.GL_TEXTURE_2D,
-        GLES20.GL_TEXTURE_MIN_FILTER,
-        if (isPot) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR,
-      )
+      GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
       GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
       GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
       GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
-      GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-      if (isPot) {
-        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
-      }
+      GLES20.glTexImage2D(
+        GLES20.GL_TEXTURE_2D,
+        0,
+        GLES20.GL_RGBA,
+        w,
+        h,
+        0,
+        GLES20.GL_RGBA,
+        GLES20.GL_UNSIGNED_BYTE,
+        rgbaBuffer,
+      )
       terrainDetailGlTexId = id
       hasTerrainDetailTexture = true
     } catch (_: Throwable) {
       GLES20.glDeleteTextures(1, intArrayOf(id), 0)
       terrainDetailGlTexId = 0
       hasTerrainDetailTexture = false
-    } finally {
-      if (!bmp.isRecycled) bmp.recycle()
     }
   }
 
@@ -3392,8 +3409,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         baseColor *= uColorTint;
         if (uUseDetailTexture == 1) {
           vec2 detailUv = vLocalPos.xz / max(uDetailTileSize, 0.0001);
-          vec3 detailCol = texture2D(uDetailTexture, detailUv).rgb * uDetailScale;
-          baseColor.rgb = clamp(baseColor.rgb * detailCol, 0.0, 1.0);
+          vec4 detailCol = texture2D(uDetailTexture, detailUv);
+          float detailAlpha = clamp(detailCol.a * uDetailScale, 0.0, 1.0);
+          baseColor.rgb = mix(baseColor.rgb, detailCol.rgb, detailAlpha);
         }
 
         if (uIsEmissive == 1) {

@@ -305,6 +305,7 @@ class EvoStudioViewModel @JvmOverloads constructor(
           if (_uiState.value.activeTrack != null ||
             imported.any {
               it.name.equals("detail.raw", ignoreCase = true) ||
+                it.name.equals("detail.opa", ignoreCase = true) ||
                 it.name.equals("detail.act", ignoreCase = true)
             }
           ) {

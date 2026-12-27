@@ -106,7 +106,74 @@ class DetailTextureAndSnowTest {
       assertEquals(256, indexedDetail.width)
       assertEquals(0xFF14B428.toInt(), indexedDetail.argbPixels[0])
 
-      // 3. Missing or malformed detail.raw returns null safely
+      // 3. When DETAIL.OPA accompanies 8-bit DETAIL.RAW, its per-pixel alpha is applied without losing RGB
+      val zipWithDetailOpa8 = ByteArrayOutputStream()
+      ZipOutputStream(zipWithDetailOpa8).use { zos ->
+        fun put(path: String, data: ByteArray) {
+          zos.putNextEntry(ZipEntry(path))
+          zos.write(data)
+          zos.closeEntry()
+        }
+        val rawBytes = ByteArray(256 * 256) { idx -> if (idx % 2 == 0) 0 else 200.toByte() }
+        val opaBytes = ByteArray(256 * 256) { idx -> ((idx * 13) and 0xFF).toByte() }
+        put("art/DETAIL.RAW", rawBytes)
+        put("art/DETAIL.OPA", opaBytes)
+      }
+      val itemsWithOpa8 = mutableListOf<EvoAssetItem>()
+      repo.mountZipStream(ByteArrayInputStream(zipWithDetailOpa8.toByteArray()), "pack3.zip", "pack3", itemsWithOpa8, mutableListOf())
+      val detailWithOpa8 = repo.loadTerrainDetailTexture(itemsWithOpa8)
+      assertNotNull(detailWithOpa8)
+      assertTrue("detail.opa must mark hasAlphaChannel = true", detailWithOpa8!!.hasAlphaChannel)
+      assertEquals("DETAIL.OPA", detailWithOpa8.opaName)
+      assertEquals(0, (detailWithOpa8.argbPixels[0] ushr 24) and 0xFF)
+      assertEquals(13, (detailWithOpa8.argbPixels[1] ushr 24) and 0xFF)
+      assertEquals(200, (detailWithOpa8.argbPixels[1] ushr 16) and 0xFF)
+
+      // 4. When 16-bit RGB565 DETAIL.RAW is paired with DETAIL.OPA, alpha matches detail.opa bytes
+      val zipWithDetailOpa16 = ByteArrayOutputStream()
+      ZipOutputStream(zipWithDetailOpa16).use { zos ->
+        fun put(path: String, data: ByteArray) {
+          zos.putNextEntry(ZipEntry(path))
+          zos.write(data)
+          zos.closeEntry()
+        }
+        val raw565 = ByteArray(256 * 256 * 2)
+        for (i in 0 until 256 * 256) {
+          val rgb565 = (31 shl 11) or (32 shl 5) or 10 // orange-ish tint
+          raw565[i * 2] = (rgb565 and 0xFF).toByte()
+          raw565[i * 2 + 1] = ((rgb565 ushr 8) and 0xFF).toByte()
+        }
+        val opaBytes = ByteArray(256 * 256) { idx -> if (idx % 5 == 0) 0 else 96 }
+        put("art/DETAIL.RAW", raw565)
+        put("art/DETAIL.OPA", opaBytes)
+      }
+      val itemsWithOpa16 = mutableListOf<EvoAssetItem>()
+      repo.mountZipStream(ByteArrayInputStream(zipWithDetailOpa16.toByteArray()), "pack4.zip", "pack4", itemsWithOpa16, mutableListOf())
+      val detailWithOpa16 = repo.loadTerrainDetailTexture(itemsWithOpa16)
+      assertNotNull(detailWithOpa16)
+      assertEquals(256, detailWithOpa16!!.width)
+      assertTrue(detailWithOpa16.hasAlphaChannel)
+      assertEquals(0, (detailWithOpa16.argbPixels[0] ushr 24) and 0xFF)
+      assertEquals(96, (detailWithOpa16.argbPixels[1] ushr 24) and 0xFF)
+
+      // 5. Truncated DETAIL.OPA degrades gracefully (detail.raw still loads with hasAlphaChannel = false)
+      val zipTruncOpa = ByteArrayOutputStream()
+      ZipOutputStream(zipTruncOpa).use { zos ->
+        zos.putNextEntry(ZipEntry("art/DETAIL.RAW"))
+        zos.write(ByteArray(256 * 256) { 110.toByte() })
+        zos.closeEntry()
+        zos.putNextEntry(ZipEntry("art/DETAIL.OPA"))
+        zos.write(byteArrayOf(50, 60, 70))
+        zos.closeEntry()
+      }
+      val itemsTruncOpa = mutableListOf<EvoAssetItem>()
+      repo.mountZipStream(ByteArrayInputStream(zipTruncOpa.toByteArray()), "pack5.zip", "pack5", itemsTruncOpa, mutableListOf())
+      val detailTruncOpa = repo.loadTerrainDetailTexture(itemsTruncOpa)
+      assertNotNull(detailTruncOpa)
+      assertFalse(detailTruncOpa!!.hasAlphaChannel)
+      assertNull(detailTruncOpa.opaName)
+
+      // 6. Missing or malformed detail.raw returns null safely
       assertNull(repo.loadTerrainDetailTexture(emptyList()))
       val zipCorrupt = ByteArrayOutputStream()
       ZipOutputStream(zipCorrupt).use { zos ->
@@ -115,7 +182,7 @@ class DetailTextureAndSnowTest {
         zos.closeEntry()
       }
       val itemsCorrupt = mutableListOf<EvoAssetItem>()
-      repo.mountZipStream(ByteArrayInputStream(zipCorrupt.toByteArray()), "pack3.zip", "pack3", itemsCorrupt, mutableListOf())
+      repo.mountZipStream(ByteArrayInputStream(zipCorrupt.toByteArray()), "pack6.zip", "pack6", itemsCorrupt, mutableListOf())
       assertNull(repo.loadTerrainDetailTexture(itemsCorrupt))
     }
 

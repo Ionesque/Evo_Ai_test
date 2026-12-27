@@ -1513,11 +1513,28 @@ class EvoContentRepository(private val context: Context) {
             it.type == EvoAssetType.PALETTE_ACT && it.name.equals("detail.act", ignoreCase = true)
           }
 
+        // Pair detail.raw with detail.opa (prefer same POD/archive, then preferred dirs/catalog).
+        val detailOpa =
+          findMatchingOpa(candidate, catalog)
+            ?: preferredDirs.firstNotNullOfOrNull { dir ->
+              catalog.firstOrNull {
+                val norm = it.relativePath.replace('\\', '/')
+                norm.endsWith("/$dir/detail.opa", ignoreCase = true) ||
+                  norm.equals("$dir/detail.opa", ignoreCase = true)
+              }
+            }
+            ?: catalog.firstOrNull { it.name.equals("detail.opa", ignoreCase = true) }
+
         val paletteBytes = detailAct?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
         val detailPalette = paletteBytes?.let { UncompressedImageDecoder.parseActPalette(it) }
         val (fmt, w, h) =
           UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = detailPalette != null)
         if (w < 16 || h < 16 || bytes.size < w * h) return@runCatching null
+
+        val totalPixels = w * h
+        val opaBytes =
+          detailOpa?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
+            ?.takeIf { it.size >= totalPixels }
 
         val decoded =
           UncompressedImageDecoder.decodeRaw(
@@ -1528,6 +1545,9 @@ class EvoContentRepository(private val context: Context) {
             format = fmt,
             palette = detailPalette,
             paletteName = detailAct?.name,
+            opaBytes = opaBytes,
+            opaName = if (opaBytes != null) detailOpa?.name else null,
+            opaAsPaintMask = false,
           )
         if (decoded.width > 0 &&
           decoded.height > 0 &&
