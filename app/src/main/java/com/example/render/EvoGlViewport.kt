@@ -140,6 +140,7 @@ fun Evo3DViewport(
   model: EvoModel3D?,
   track: EvoTrackData?,
   texture: DecodedTexture?,
+  terrainDetailTexture: DecodedTexture? = null,
   subMeshTextures: Map<String, DecodedTexture> = emptyMap(),
   hiddenPartIndices: Set<Int> = emptySet(),
   wireframe: Boolean,
@@ -216,6 +217,7 @@ fun Evo3DViewport(
     model = model,
     track = track,
     texture = texture,
+    terrainDetailTexture = terrainDetailTexture,
     subMeshTextures = subMeshTextures,
     hiddenPartIndices = hiddenPartIndices,
     wireframe = wireframe,
@@ -326,9 +328,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var pendingModel: EvoModel3D? = null
   private var pendingTrack: EvoTrackData? = null
   private var pendingTexture: DecodedTexture? = null
+  private var pendingTerrainDetailTexture: DecodedTexture? = null
   private var pendingSubMeshTextures: Map<String, DecodedTexture> = emptyMap()
   private var sceneDirty = false
   private var textureDirty = false
+  private var terrainDetailTexDirty = false
 
   @Volatile private var wireframeEnabled = false
   @Volatile private var autoRotateEnabled = true
@@ -502,6 +506,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var camPosHandle = 0
   private var skyboxFogMixHandle = 0
   private var texSamplerHandle = 0
+  private var useDetailTextureHandle = 0
+  private var detailTexSamplerHandle = 0
+  private var detailTileSizeHandle = 0
+  private var detailScaleHandle = 0
   private var rearLightIntensityHandle = 0
   private var rearLightPosHandle = 0
   private var rearLightDirHandle = 0
@@ -513,6 +521,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var headLightColorHandle = 0
 
   private var glTextureId = 0
+  private var terrainDetailGlTexId = 0
+  private var hasTerrainDetailTexture = false
+  private var terrainDetailModulateScale = 2.0f
   private var distantGlTextureId = 0
   private var rainbowGlTextureId = 0
   private var hasActiveTexture = false
@@ -720,6 +731,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     model: EvoModel3D?,
     track: EvoTrackData?,
     texture: DecodedTexture?,
+    terrainDetailTexture: DecodedTexture? = null,
     subMeshTextures: Map<String, DecodedTexture>,
     hiddenPartIndices: Set<Int>,
     wireframe: Boolean,
@@ -879,6 +891,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingSubMeshTextures = subMeshTextures
         textureDirty = true
       }
+      if (terrainDetailTexture !== pendingTerrainDetailTexture) {
+        pendingTerrainDetailTexture = terrainDetailTexture
+        terrainDetailTexDirty = true
+      }
       if (playerModel !== pendingPlayerModel) {
         pendingPlayerModel = playerModel
         playerSceneDirty = true
@@ -922,6 +938,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     camPosHandle = GLES20.glGetUniformLocation(programId, "uCamPos")
     skyboxFogMixHandle = GLES20.glGetUniformLocation(programId, "uSkyboxFogMix")
     texSamplerHandle = GLES20.glGetUniformLocation(programId, "uTexture")
+    useDetailTextureHandle = GLES20.glGetUniformLocation(programId, "uUseDetailTexture")
+    detailTexSamplerHandle = GLES20.glGetUniformLocation(programId, "uDetailTexture")
+    detailTileSizeHandle = GLES20.glGetUniformLocation(programId, "uDetailTileSize")
+    detailScaleHandle = GLES20.glGetUniformLocation(programId, "uDetailScale")
     rearLightIntensityHandle = GLES20.glGetUniformLocation(programId, "uRearLightIntensity")
     rearLightPosHandle = GLES20.glGetUniformLocation(programId, "uRearLightPos")
     rearLightDirHandle = GLES20.glGetUniformLocation(programId, "uRearLightDir")
@@ -937,6 +957,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     synchronized(lock) {
       sceneDirty = true
       textureDirty = true
+      terrainDetailTexDirty = true
       distantTexDirty = true
       propTexturesDirty = true
       playerSceneDirty = true
@@ -957,10 +978,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val modelToUpload: EvoModel3D?
     val trackToUpload: EvoTrackData?
     val texToUpload: DecodedTexture?
+    val detailTexToUpload: DecodedTexture?
     val texMapToUpload: Map<String, DecodedTexture>
     val distantBmpToUpload: Bitmap?
     var rebuildScene: Boolean
     val rebuildTex: Boolean
+    val rebuildDetailTex: Boolean
     val rebuildDistantTex: Boolean
 
     val anchorX: Int
@@ -994,11 +1017,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
+      rebuildDetailTex = terrainDetailTexDirty
       rebuildDistantTex = distantTexDirty
       rebuildPropTex = propTexturesDirty
       modelToUpload = pendingModel
       trackToUpload = pendingTrack
       texToUpload = pendingTexture
+      detailTexToUpload = pendingTerrainDetailTexture
       texMapToUpload = pendingSubMeshTextures
       distantBmpToUpload = pendingDistantBitmap
       anchorX = pendingTerrainAnchorX
@@ -1027,6 +1052,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       rebuildWeatherTex = weatherTexturesDirty
       sceneDirty = false
       textureDirty = false
+      terrainDetailTexDirty = false
       distantTexDirty = false
       propTexturesDirty = false
       playerSceneDirty = false
@@ -1225,6 +1251,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     if (rebuildTex) {
       uploadTextures(texToUpload, texMapToUpload)
     }
+    if (rebuildDetailTex) {
+      uploadTerrainDetailTexture(detailTexToUpload)
+    }
     if (rebuildDistantTex) {
       uploadDistantTexture(distantBmpToUpload)
     }
@@ -1254,6 +1283,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     if (programId == 0) return
     GLES20.glUseProgram(programId)
+    GLES20.glUniform1i(useDetailTextureHandle, 0)
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
 
@@ -1533,7 +1563,22 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         } else {
           GLES20.glUniform1i(useTextureHandle, 0)
         }
+        val bindDetail = isTrackScene && isEndlessTerrain && hasTerrainDetailTexture && terrainDetailGlTexId != 0
+        if (bindDetail) {
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, terrainDetailGlTexId)
+          GLES20.glUniform1i(detailTexSamplerHandle, 1)
+          GLES20.glUniform1f(detailTileSizeHandle, EndlessTerrainBuilder.TILE_WORLD_SIZE)
+          GLES20.glUniform1f(detailScaleHandle, terrainDetailModulateScale)
+          GLES20.glUniform1i(useDetailTextureHandle, 1)
+        } else {
+          GLES20.glUniform1i(useDetailTextureHandle, 0)
+        }
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, meshVertexCount)
+        if (bindDetail) {
+          GLES20.glUniform1i(useDetailTextureHandle, 0)
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
       }
     }
 
@@ -1780,6 +1825,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         camX = camX,
         camY = camY,
         camZ = camZ,
+        lookDirX = lookDirX,
+        lookDirY = lookDirY,
+        lookDirZ = lookDirZ,
+        centerGroundWorldY = centerGroundWorldY,
+        isLowFollowCam = (chaseCamEnabled || freeCamEnabled),
         terrainCenterX = curCenterX,
         terrainCenterZ = curCenterZ,
         track = trackToUpload,
@@ -3053,6 +3103,75 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
   }
 
+  private fun uploadTerrainDetailTexture(detailTex: DecodedTexture?) {
+    if (terrainDetailGlTexId != 0) {
+      GLES20.glDeleteTextures(1, intArrayOf(terrainDetailGlTexId), 0)
+      terrainDetailGlTexId = 0
+    }
+    if (detailTex == null || detailTex.width <= 0 || detailTex.height <= 0 || detailTex.argbPixels.isEmpty()) {
+      hasTerrainDetailTexture = false
+      return
+    }
+    val bmp = UncompressedImageDecoder.toBitmapOrNull(detailTex, forceOpaque = true)
+    if (bmp == null) {
+      hasTerrainDetailTexture = false
+      return
+    }
+    val ids = IntArray(1)
+    GLES20.glGenTextures(1, ids, 0)
+    val id = ids[0]
+    if (id == 0) {
+      if (!bmp.isRecycled) bmp.recycle()
+      hasTerrainDetailTexture = false
+      return
+    }
+    try {
+      var sumLum = 0.0
+      var count = 0
+      val step = max(1, detailTex.argbPixels.size / 4096)
+      var idx = 0
+      while (idx < detailTex.argbPixels.size) {
+        val px = detailTex.argbPixels[idx]
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        sumLum += (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+        count++
+        idx += step
+      }
+      val avgLum = if (count > 0) (sumLum / count).toFloat() else 0.5f
+      terrainDetailModulateScale =
+        if (avgLum in 0.35f..0.65f) {
+          2.0f
+        } else {
+          (1.0f / avgLum.coerceAtLeast(0.20f)).coerceIn(0.85f, 2.2f)
+        }
+
+      val isPot = (bmp.width and (bmp.width - 1)) == 0 && (bmp.height and (bmp.height - 1)) == 0
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+      GLES20.glTexParameteri(
+        GLES20.GL_TEXTURE_2D,
+        GLES20.GL_TEXTURE_MIN_FILTER,
+        if (isPot) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR,
+      )
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+      GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+      if (isPot) {
+        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+      }
+      terrainDetailGlTexId = id
+      hasTerrainDetailTexture = true
+    } catch (_: Throwable) {
+      GLES20.glDeleteTextures(1, intArrayOf(id), 0)
+      terrainDetailGlTexId = 0
+      hasTerrainDetailTexture = false
+    } finally {
+      if (!bmp.isRecycled) bmp.recycle()
+    }
+  }
+
   private fun uploadDistantTexture(bmp: Bitmap?) {
     if (distantGlTextureId != 0) {
       GLES20.glDeleteTextures(1, intArrayOf(distantGlTextureId), 0)
@@ -3208,10 +3327,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       varying vec2 vTexCoord;
       varying vec3 vColor;
       varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
       void main() {
         vec4 worldPos = uModelMatrix * vec4(aPosition, 1.0);
         gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
         vWorldPos = worldPos.xyz;
+        vLocalPos = aPosition;
         vNormal = normalize((uModelMatrix * vec4(aNormal, 0.0)).xyz);
         vTexCoord = aTexCoord;
         vColor = aColor;
@@ -3224,6 +3345,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       uniform int uUseTexture;
       uniform int uUseVertexColor;
       uniform int uIsEmissive;
+      uniform int uUseDetailTexture;
       uniform vec4 uFlatColor;
       uniform vec4 uColorTint;
       uniform vec3 uLightDir;
@@ -3237,6 +3359,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       uniform vec3 uCamPos;
       uniform float uSkyboxFogMix;
       uniform sampler2D uTexture;
+      uniform sampler2D uDetailTexture;
+      uniform float uDetailTileSize;
+      uniform float uDetailScale;
       uniform float uRearLightIntensity;
       uniform vec3 uRearLightPos;
       uniform vec3 uRearLightDir;
@@ -3250,6 +3375,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       varying vec2 vTexCoord;
       varying vec3 vColor;
       varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
       void main() {
         vec4 baseColor = uFlatColor;
         if (uUseTexture == 1) {
@@ -3264,6 +3390,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           baseColor = vec4(vColor, 1.0);
         }
         baseColor *= uColorTint;
+        if (uUseDetailTexture == 1) {
+          vec2 detailUv = vLocalPos.xz / max(uDetailTileSize, 0.0001);
+          vec3 detailCol = texture2D(uDetailTexture, detailUv).rgb * uDetailScale;
+          baseColor.rgb = clamp(baseColor.rgb * detailCol, 0.0, 1.0);
+        }
 
         if (uIsEmissive == 1) {
           vec3 emRgb = (uSkyboxFogMix > 0.001) ? mix(baseColor.rgb, uFogColor, uSkyboxFogMix) : baseColor.rgb;

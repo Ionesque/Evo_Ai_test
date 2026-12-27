@@ -1475,6 +1475,71 @@ class EvoContentRepository(private val context: Context) {
       )
     }
 
+  suspend fun loadTerrainDetailTexture(
+    catalog: List<EvoAssetItem>,
+    originItem: EvoAssetItem? = null,
+  ): DecodedTexture? =
+    withContext(Dispatchers.IO) {
+      val preferredDirs = listOf("art", "data", "levels")
+      val candidate =
+        if (originItem != null) {
+          findTrackCompanion("detail.raw", preferredDirs, originItem, catalog)
+        } else {
+          preferredDirs.firstNotNullOfOrNull { dir ->
+            catalog.firstOrNull {
+              val norm = it.relativePath.replace('\\', '/')
+              norm.endsWith("/$dir/detail.raw", ignoreCase = true) ||
+                norm.equals("$dir/detail.raw", ignoreCase = true)
+            }
+          } ?: catalog.firstOrNull { it.name.equals("detail.raw", ignoreCase = true) }
+        } ?: return@withContext null
+
+      runCatching {
+        val bytes = readAssetBytes(candidate.source)
+        if (bytes.isEmpty()) return@runCatching null
+
+        // Pair detail.raw only with an explicit detail.act (prefer same POD/archive); never grab unrelated track .ACT palettes.
+        val originPod = podContainerPrefix(candidate)
+        val detailAct =
+          (if (originPod != null) {
+            catalog.firstOrNull {
+              it.type == EvoAssetType.PALETTE_ACT &&
+                podContainerPrefix(it) == originPod &&
+                it.name.equals("detail.act", ignoreCase = true)
+            }
+          } else {
+            null
+          }) ?: catalog.firstOrNull {
+            it.type == EvoAssetType.PALETTE_ACT && it.name.equals("detail.act", ignoreCase = true)
+          }
+
+        val paletteBytes = detailAct?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
+        val detailPalette = paletteBytes?.let { UncompressedImageDecoder.parseActPalette(it) }
+        val (fmt, w, h) =
+          UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = detailPalette != null)
+        if (w < 16 || h < 16 || bytes.size < w * h) return@runCatching null
+
+        val decoded =
+          UncompressedImageDecoder.decodeRaw(
+            name = candidate.name,
+            bytes = bytes,
+            width = w,
+            height = h,
+            format = fmt,
+            palette = detailPalette,
+            paletteName = detailAct?.name,
+          )
+        if (decoded.width > 0 &&
+          decoded.height > 0 &&
+          decoded.argbPixels.size >= decoded.width * decoded.height
+        ) {
+          decoded
+        } else {
+          null
+        }
+      }.getOrNull()
+    }
+
   private fun convertDarkKeyToAlphaIfOpaque(tex: DecodedTexture): DecodedTexture {
     if (tex.hasAlphaChannel) return tex
     // Check if any pixel already has alpha < 255

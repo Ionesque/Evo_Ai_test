@@ -89,6 +89,7 @@ data class EvoStudioUiState(
   val activeTrackItem: EvoAssetItem? = null,
   val activeTrack: EvoTrackData? = null,
   val activeTrackTexture: DecodedTexture? = null,
+  val activeTerrainDetailTexture: DecodedTexture? = null,
   val activeTrackDistantBitmap: Bitmap? = null,
   val activeTrackDistantVersion: Long = 0L,
   val activeTrackPropAssets: TrackPropAssets = TrackPropAssets(),
@@ -301,6 +302,18 @@ class EvoStudioViewModel @JvmOverloads constructor(
           }
           imported.firstOrNull { it.type != EvoAssetType.ARCHIVE_POD }?.let { openAsset(it) }
           refreshPartsCatalogs(merged, announceIfFound = true)
+          if (_uiState.value.activeTrack != null ||
+            imported.any {
+              it.name.equals("detail.raw", ignoreCase = true) ||
+                it.name.equals("detail.act", ignoreCase = true)
+            }
+          ) {
+            val detailTex =
+              runCatching { repository.loadTerrainDetailTexture(merged, _uiState.value.activeTrackItem) }.getOrNull()
+            if (detailTex != null) {
+              _uiState.update { it.copy(activeTerrainDetailTexture = detailTex) }
+            }
+          }
         }
         .onFailure { err ->
           _uiState.update {
@@ -750,11 +763,14 @@ class EvoStudioViewModel @JvmOverloads constructor(
           val initX = initialDrive.tileX
           val initZ = initialDrive.tileZ
 
+          val detailTex =
+            runCatching { repository.loadTerrainDetailTexture(_uiState.value.catalog, item) }.getOrNull()
           _uiState.update {
             it.copy(
               activeTrackItem = item,
               activeTrack = track,
               activeTrackTexture = tex,
+              activeTerrainDetailTexture = detailTex,
               activeTrackDistantBitmap = distantBmp,
               activeTrackDistantVersion = distantVer,
               activeTrackPropAssets = propAssets,
@@ -1464,11 +1480,14 @@ class EvoStudioViewModel @JvmOverloads constructor(
             surfaceMode = _uiState.value.terrainSurfaceMode,
             weather = _uiState.value.weather,
           )
+        val detailTex =
+          runCatching { repository.loadTerrainDetailTexture(items, initialTrackItem) }.getOrNull()
         _uiState.update {
           it.copy(
             activeTrackItem = initialTrackItem,
             activeTrack = track,
             activeTrackTexture = tex,
+            activeTerrainDetailTexture = detailTex,
             activeTrackDistantBitmap = distantBmp,
             activeTrackDistantVersion = distantVer,
             activeTrackPropAssets = propAssets,

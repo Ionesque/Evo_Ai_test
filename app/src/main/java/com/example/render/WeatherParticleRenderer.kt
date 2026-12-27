@@ -149,6 +149,11 @@ class WeatherParticleSystem {
     camX: Float,
     camY: Float,
     camZ: Float,
+    lookDirX: Float = 0f,
+    lookDirY: Float = 0f,
+    lookDirZ: Float = -1f,
+    centerGroundWorldY: Float = camY - 0.8f,
+    isLowFollowCam: Boolean = true,
     terrainCenterX: Float,
     terrainCenterZ: Float,
     track: EvoTrackData?,
@@ -176,12 +181,8 @@ class WeatherParticleSystem {
         null
       }
 
-    // Offset to convert world space (where camera sits) to terrain anchor tile space
-    val fracX = wrappedFrac(terrainCenterX, anchorTileX.toFloat(), terrain?.gridSize ?: 256)
-    val fracZ = wrappedFrac(terrainCenterZ, anchorTileZ.toFloat(), terrain?.gridSize ?: 256)
-
     fun sampleSurfaceAtWorld(wx: Float, wz: Float): Pair<Float, Boolean> {
-      if (terrain == null || track == null) return (camY - 0.8f) to false
+      if (terrain == null) return centerGroundWorldY to false
       val tileOffsetX = wx / EndlessTerrainBuilder.TILE_WORLD_SIZE
       val tileOffsetZ = wz / EndlessTerrainBuilder.TILE_WORLD_SIZE
       val tx = terrainCenterX + tileOffsetX
@@ -194,25 +195,48 @@ class WeatherParticleSystem {
       return groundY to false
     }
 
-    // Camera horizontal forward/right vectors for camera-facing vertical billboards
-    val toCamX = -camX
-    val toCamZ = -camZ
-    val len = sqrt(toCamX * toCamX + toCamZ * toCamZ).coerceAtLeast(0.001f)
-    val rightX = (-toCamZ / len)
-    val rightZ = (toCamX / len)
+    // Camera-facing horizontal basis derived directly from lookDir (works identically in Free Cam where camX=camZ=0)
+    val horizLen = sqrt(lookDirX * lookDirX + lookDirZ * lookDirZ)
+    val fwdX: Float
+    val fwdZ: Float
+    if (horizLen >= 1e-4f) {
+      fwdX = lookDirX / horizLen
+      fwdZ = lookDirZ / horizLen
+    } else {
+      fwdX = 0f
+      fwdZ = -1f
+    }
+    val rightX = -fwdZ
+    val rightZ = fwdX
+
+    // Full 3D camera basis for crisp pitched snow billboards
+    val lookLen = sqrt(lookDirX * lookDirX + lookDirY * lookDirY + lookDirZ * lookDirZ).coerceAtLeast(1e-4f)
+    val lx = lookDirX / lookLen
+    val ly = lookDirY / lookLen
+    val lz = lookDirZ / lookLen
+    val camUpX = -lz * 0f - rightZ * ly // right=(rightX, 0, rightZ) => right x look
+    val camUpY = rightZ * lx - rightX * lz
+    val camUpZ = rightX * ly
 
     if (weather == WeatherType.RAIN) {
       snowVertexCount = 0
       val targetDrops = rainCount.coerceIn(20, 800)
-      val spreadRadius = 19f * EndlessTerrainBuilder.TILE_WORLD_SIZE // ~1.71 world units (~19 tiles around camera)
-      val topHeight = 1.65f
+      val spreadRadius = 0.85f
+      val volCenterX = camX + fwdX * 0.45f
+      val volCenterZ = camZ + fwdZ * 0.45f
+      val topHeight = 1.25f
 
       while (drops.size < targetDrops) {
+        val rx = (nextRand() * 2f - 1f) * spreadRadius
+        val rz = (nextRand() * 2f - 1f) * spreadRadius
+        val (hitY, _) = sampleSurfaceAtWorld(volCenterX + rx, volCenterZ + rz)
+        val minY = hitY + 0.02f
+        val span = maxOf(0.55f, (camY + topHeight) - minY)
         drops +=
           RainDrop(
-            relX = (nextRand() * 2f - 1f) * spreadRadius,
-            relZ = (nextRand() * 2f - 1f) * spreadRadius,
-            worldY = camY + (nextRand() * topHeight) - 0.25f,
+            relX = rx,
+            relZ = rz,
+            worldY = minY + nextRand() * span,
             speedY = 2.6f + nextRand() * 1.4f,
             rightHalf = nextRand() >= 0.5f,
             scale = 0.78f + nextRand() * 0.45f,
@@ -231,8 +255,8 @@ class WeatherParticleSystem {
       for (i in 0 until targetDrops) {
         val d = drops[i]
         d.worldY -= d.speedY * dt
-        val wx = camX + d.relX
-        val wz = camZ + d.relZ
+        val wx = volCenterX + d.relX
+        val wz = volCenterZ + d.relZ
         val (hitY, isWater) = sampleSurfaceAtWorld(wx, wz)
 
         if (d.worldY <= hitY) {
@@ -261,21 +285,25 @@ class WeatherParticleSystem {
                 )
             }
           }
-          // Respawn raindrop above camera
+          // Respawn raindrop above ground within visible canopy
           d.relX = (nextRand() * 2f - 1f) * spreadRadius
           d.relZ = (nextRand() * 2f - 1f) * spreadRadius
-          d.worldY = camY + topHeight * (0.65f + nextRand() * 0.55f)
+          val (newHitY, _) = sampleSurfaceAtWorld(volCenterX + d.relX, volCenterZ + d.relZ)
+          val canopyTop = maxOf(newHitY + 0.85f, camY + topHeight * (0.65f + nextRand() * 0.45f))
+          d.worldY = canopyTop
           d.rightHalf = nextRand() >= 0.5f
-        } else if (d.worldY > camY + topHeight + 0.5f) {
-          d.worldY = camY + nextRand() * topHeight
+        } else if (d.worldY > maxOf(hitY + 1.25f, camY + topHeight + 0.5f)) {
+          val minY = hitY + 0.02f
+          val span = maxOf(0.55f, (camY + topHeight) - minY)
+          d.worldY = minY + nextRand() * span
         }
 
         // raindrp1.raw scaled way down into crisp slender vertical streaks
         val halfW = 0.0038f * d.scale
         val streakH = 0.048f * d.scale
         val (u0, u1) = WeatherSpriteUvs.rainDropU(d.rightHalf)
-        val drawX = camX + d.relX
-        val drawZ = camZ + d.relZ
+        val drawX = volCenterX + d.relX
+        val drawZ = volCenterZ + d.relZ
         val rx = rightX * halfW
         val rz = rightZ * halfW
         rIdx =
@@ -361,21 +389,49 @@ class WeatherParticleSystem {
       groundSplashVertexCount = 0
       waterSplashVertexCount = 0
       val targetFlakes = snowCount.coerceIn(20, 800)
-      val spreadRadius = 18.5f * EndlessTerrainBuilder.TILE_WORLD_SIZE
-      val topHeight = 1.45f
+
+      // Anchor snow volume forward inside the fog-clear visual frustum (fogStart=0.90, fogEnd=1.80)
+      val spreadRadius = if (isLowFollowCam) 0.56f else 0.64f
+      val focusDist = if (isLowFollowCam) 0.44f else 0.72f
+      val volCenterX = camX + lx * focusDist
+      val volCenterZ = camZ + lz * focusDist
+      val focusY = camY + ly * focusDist
+
+      fun verticalBandForHit(hitY: Float, hw: Float): Pair<Float, Float> {
+        // Keep bottom quad edge strictly above ground/water surface (zero flakes below terrain)
+        val minBottomY = hitY + maxOf(0.004f, hw * 1.15f)
+        val bandBottomY =
+          if (isLowFollowCam) {
+            minBottomY
+          } else {
+            maxOf(minBottomY, focusY - 0.28f)
+          }
+        val bandTopY =
+          if (isLowFollowCam) {
+            maxOf(bandBottomY + 0.34f, camY + 0.34f)
+          } else {
+            maxOf(bandBottomY + 0.42f, focusY + 0.26f)
+          }
+        return bandBottomY to bandTopY
+      }
 
       while (flakes.size < targetFlakes) {
+        val rx = (nextRand() * 2f - 1f) * spreadRadius
+        val rz = (nextRand() * 2f - 1f) * spreadRadius
+        val flakeHw = 0.0014f + nextRand() * 0.0011f
+        val (hitY, _) = sampleSurfaceAtWorld(volCenterX + rx, volCenterZ + rz)
+        val (minY, maxY) = verticalBandForHit(hitY, flakeHw)
         flakes +=
           SnowFlake(
-            relX = (nextRand() * 2f - 1f) * spreadRadius,
-            relZ = (nextRand() * 2f - 1f) * spreadRadius,
-            worldY = camY + (nextRand() * topHeight) - 0.25f,
-            fallSpeed = 0.22f + nextRand() * 0.22f,
+            relX = rx,
+            relZ = rz,
+            worldY = minY + nextRand() * (maxY - minY),
+            fallSpeed = 0.16f + nextRand() * 0.16f,
             driftPhase = nextRand() * 6.283f,
             driftFreq = 0.85f + nextRand() * 1.15f,
-            driftAmp = 0.14f + nextRand() * 0.16f,
+            driftAmp = 0.08f + nextRand() * 0.10f,
             spriteIndex = (nextRand() * 16f).toInt().coerceIn(0, 15),
-            size = 0.011f + nextRand() * 0.009f,
+            size = flakeHw,
           )
       }
       if (flakes.size > targetFlakes) {
@@ -396,53 +452,58 @@ class WeatherParticleSystem {
         f.relZ += breezeZ * dt
         f.worldY -= f.fallSpeed * dt
 
-        // Wrap horizontally around camera volume
+        // Wrap horizontally around visible forward volume
         if (f.relX > spreadRadius) f.relX -= spreadRadius * 2f
         if (f.relX < -spreadRadius) f.relX += spreadRadius * 2f
         if (f.relZ > spreadRadius) f.relZ -= spreadRadius * 2f
         if (f.relZ < -spreadRadius) f.relZ += spreadRadius * 2f
 
-        val wx = camX + f.relX
-        val wz = camZ + f.relZ
-        val (hitY, _) = sampleSurfaceAtWorld(wx, wz)
-        if (f.worldY <= hitY) {
+        var wx = volCenterX + f.relX
+        var wz = volCenterZ + f.relZ
+        var (hitY, _) = sampleSurfaceAtWorld(wx, wz)
+        var (minY, maxY) = verticalBandForHit(hitY, f.size)
+
+        if (f.worldY < minY) {
+          // Hit ground/water or drifted over higher terrain: respawn inside upper visible band above terrain
           f.relX = (nextRand() * 2f - 1f) * spreadRadius
           f.relZ = (nextRand() * 2f - 1f) * spreadRadius
-          f.worldY = camY + topHeight * (0.70f + nextRand() * 0.5f)
+          wx = volCenterX + f.relX
+          wz = volCenterZ + f.relZ
+          hitY = sampleSurfaceAtWorld(wx, wz).first
+          val band = verticalBandForHit(hitY, f.size)
+          minY = band.first
+          maxY = band.second
+          f.worldY = minY + (0.60f + nextRand() * 0.40f) * (maxY - minY)
           f.spriteIndex = (nextRand() * 16f).toInt().coerceIn(0, 15)
-        } else if (f.worldY > camY + topHeight + 0.5f) {
-          f.worldY = camY + nextRand() * topHeight
+        } else if (f.worldY > maxY + 0.14f) {
+          f.worldY = minY + nextRand() * (maxY - minY)
         }
 
         val uv = WeatherSpriteUvs.snowFlakeUvRect(f.spriteIndex, snowTexWidth, snowTexHeight)
+        val uPad = (uv[2] - uv[0]) * 0.015f
+        val vPad = (uv[3] - uv[1]) * 0.015f
         val hw = f.size
+        val centerX = wx
+        val centerY = f.worldY + hw
+        val centerZ = wz
         val rx = rightX * hw
         val rz = rightZ * hw
-        val drawX = camX + f.relX
-        val drawZ = camZ + f.relZ
+        val ux = camUpX * hw
+        val uy = camUpY * hw
+        val uz = camUpZ * hw
         sIdx =
           writeQuad(
             arr = snowFloats,
             start = sIdx,
-            x0 = drawX - rx, y0 = f.worldY + hw * 2f, z0 = drawZ - rz, u0 = uv[0], v0 = uv[1],
-            x1 = drawX + rx, y1 = f.worldY + hw * 2f, z1 = drawZ + rz, u1 = uv[2], v1 = uv[1],
-            x2 = drawX - rx, y2 = f.worldY, z2 = drawZ - rz, u2 = uv[0], v2 = uv[3],
-            x3 = drawX + rx, y3 = f.worldY, z3 = drawZ + rz, u3 = uv[2], v3 = uv[3],
+            x0 = centerX - rx + ux, y0 = centerY + uy, z0 = centerZ - rz + uz, u0 = uv[0] + uPad, v0 = uv[1] + vPad,
+            x1 = centerX + rx + ux, y1 = centerY + uy, z1 = centerZ + rz + uz, u1 = uv[2] - uPad, v1 = uv[1] + vPad,
+            x2 = centerX - rx - ux, y2 = centerY - uy, z2 = centerZ - rz - uz, u2 = uv[0] + uPad, v2 = uv[3] - vPad,
+            x3 = centerX + rx - ux, y3 = centerY - uy, z3 = centerZ + rz - uz, u3 = uv[2] - uPad, v3 = uv[3] - vPad,
             alpha = 0.92f,
           )
       }
       snowVertexCount = sIdx / 11
     }
-    // Keep unused variable warning suppressed smoothly
-    if (fracX > 999f && fracZ > 999f) Unit
-  }
-
-  private fun wrappedFrac(center: Float, anchor: Float, gridSize: Int): Float {
-    var d = center - anchor
-    val half = gridSize * 0.5f
-    while (d > half) d -= gridSize
-    while (d < -half) d += gridSize
-    return d
   }
 
   private fun writeQuad(

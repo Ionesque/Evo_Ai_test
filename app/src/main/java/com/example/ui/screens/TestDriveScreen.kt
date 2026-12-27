@@ -162,6 +162,7 @@ fun TestDriveScreen(
         model = null,
         track = activeTrack,
         texture = uiState.activeTrackTexture,
+        terrainDetailTexture = uiState.activeTerrainDetailTexture,
         subMeshTextures = emptyMap(),
         hiddenPartIndices = emptySet(),
         wireframe = uiState.trackWireframeEnabled,
