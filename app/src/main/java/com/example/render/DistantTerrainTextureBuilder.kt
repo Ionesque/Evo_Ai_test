@@ -40,58 +40,70 @@ object DistantTerrainTextureBuilder {
     if (grid < 2) return null
 
     val size = sanitizeResolution(requestedSize)
-    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
-    val maxTilePx = ((size + grid - 1) / grid).coerceAtLeast(1)
-    val tileBuf = IntArray(maxTilePx * maxTilePx)
+    var bitmap: Bitmap? = null
+    return runCatching {
+      val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+      bitmap = bmp
+      val maxTilePx = ((size + grid - 1) / grid).coerceAtLeast(1)
+      val tileBuf = IntArray(maxTilePx * maxTilePx)
 
-    val atlasCols = track.atlasColumns
-    val atlasRows = track.atlasRows
-    val tileToSlot = track.atlasTileToSlot
-    val hasAtlas =
-      atlasTexture != null && atlasCols > 0 && atlasRows > 0 && tileToSlot.isNotEmpty()
-    val cellW = if (hasAtlas) (atlasTexture!!.width / atlasCols).coerceAtLeast(1) else 0
-    val cellH = if (hasAtlas) (atlasTexture!!.height / atlasRows).coerceAtLeast(1) else 0
-    val heightRange = (terrain.maxHeightFt - terrain.minHeightFt).coerceAtLeast(1f)
-    val uvCorners = FloatArray(8)
-    val reportStep = (grid / 16).coerceAtLeast(1)
+      val atlasCols = track.atlasColumns
+      val atlasRows = track.atlasRows
+      val tileToSlot = track.atlasTileToSlot
+      val hasAtlas =
+        atlasTexture != null &&
+          atlasCols > 0 &&
+          atlasRows > 0 &&
+          atlasTexture.width >= atlasCols &&
+          atlasTexture.height >= atlasRows &&
+          atlasTexture.argbPixels.size >= atlasTexture.width * atlasTexture.height &&
+          tileToSlot.isNotEmpty()
+      val cellW = if (hasAtlas) (atlasTexture!!.width / atlasCols).coerceAtLeast(1) else 0
+      val cellH = if (hasAtlas) (atlasTexture!!.height / atlasRows).coerceAtLeast(1) else 0
+      val heightRange = (terrain.maxHeightFt - terrain.minHeightFt).coerceAtLeast(1f)
+      val uvCorners = FloatArray(8)
+      val reportStep = (grid / 16).coerceAtLeast(1)
 
-    for (tz in 0 until grid) {
-      val dstY0 = (tz * size) / grid
-      val dstY1 = ((tz + 1) * size) / grid
-      val tileH = (dstY1 - dstY0).coerceAtLeast(1)
-      if (dstY0 >= size) continue
-      val clampedH = tileH.coerceAtMost(size - dstY0)
+      for (tz in 0 until grid) {
+        val dstY0 = (tz * size) / grid
+        val dstY1 = ((tz + 1) * size) / grid
+        val tileH = (dstY1 - dstY0).coerceAtLeast(1)
+        if (dstY0 >= size) continue
+        val clampedH = tileH.coerceAtMost(size - dstY0)
 
-      for (tx in 0 until grid) {
-        val dstX0 = (tx * size) / grid
-        val dstX1 = ((tx + 1) * size) / grid
-        val tileW = (dstX1 - dstX0).coerceAtLeast(1)
-        if (dstX0 >= size) continue
-        val clampedW = tileW.coerceAtMost(size - dstX0)
+        for (tx in 0 until grid) {
+          val dstX0 = (tx * size) / grid
+          val dstX1 = ((tx + 1) * size) / grid
+          val tileW = (dstX1 - dstX0).coerceAtLeast(1)
+          if (dstX0 >= size) continue
+          val clampedW = tileW.coerceAtMost(size - dstX0)
 
-        bakeSingleTile(
-          terrain = terrain,
-          tx = tx,
-          tz = tz,
-          heightRange = heightRange,
-          applyShadows = applyShadows,
-          atlasTexture = if (hasAtlas) atlasTexture else null,
-          atlasCols = atlasCols,
-          cellW = cellW,
-          cellH = cellH,
-          tileToSlot = tileToSlot,
-          uvCorners = uvCorners,
-          outBuf = tileBuf,
-          dstW = clampedW,
-          dstH = clampedH,
-        )
-        bitmap.setPixels(tileBuf, 0, clampedW, dstX0, dstY0, clampedW, clampedH)
+          bakeSingleTile(
+            terrain = terrain,
+            tx = tx,
+            tz = tz,
+            heightRange = heightRange,
+            applyShadows = applyShadows,
+            atlasTexture = if (hasAtlas) atlasTexture else null,
+            atlasCols = atlasCols,
+            cellW = cellW,
+            cellH = cellH,
+            tileToSlot = tileToSlot,
+            uvCorners = uvCorners,
+            outBuf = tileBuf,
+            dstW = clampedW,
+            dstH = clampedH,
+          )
+          bmp.setPixels(tileBuf, 0, clampedW, dstX0, dstY0, clampedW, clampedH)
+        }
+        if (tz % reportStep == 0 || tz == grid - 1) {
+          onProgress((tz + 1).toFloat() / grid.toFloat())
+        }
       }
-      if (tz % reportStep == 0 || tz == grid - 1) {
-        onProgress((tz + 1).toFloat() / grid.toFloat())
-      }
-    }
-    return bitmap
+      bmp
+    }.onFailure {
+      bitmap?.let { if (!it.isRecycled) it.recycle() }
+    }.getOrNull()
   }
 
   /**
@@ -116,7 +128,13 @@ object DistantTerrainTextureBuilder {
     val atlasRows = track.atlasRows
     val tileToSlot = track.atlasTileToSlot
     val hasAtlas =
-      atlasTexture != null && atlasCols > 0 && atlasRows > 0 && tileToSlot.isNotEmpty()
+      atlasTexture != null &&
+        atlasCols > 0 &&
+        atlasRows > 0 &&
+        atlasTexture.width >= atlasCols &&
+        atlasTexture.height >= atlasRows &&
+        atlasTexture.argbPixels.size >= atlasTexture.width * atlasTexture.height &&
+        tileToSlot.isNotEmpty()
     val cellW = if (hasAtlas) (atlasTexture!!.width / atlasCols).coerceAtLeast(1) else 0
     val cellH = if (hasAtlas) (atlasTexture!!.height / atlasRows).coerceAtLeast(1) else 0
     val heightRange = (terrain.maxHeightFt - terrain.minHeightFt).coerceAtLeast(1f)

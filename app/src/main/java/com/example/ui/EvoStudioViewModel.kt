@@ -31,6 +31,7 @@ import com.example.model.SuspensionType
 import com.example.model.TerrainGraphicsSettings
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.data.WeatherAssetsHelper
 import com.example.data.WeatherSpriteTextures
 import com.example.model.TimeOfDay
 import com.example.model.TrackPropAssets
@@ -179,7 +180,10 @@ data class EvoStudioUiState(
     get() = partsCatalogs.getOrNull(activePartsCatalogIndex) ?: partsCatalogs.firstOrNull()
 }
 
-class EvoStudioViewModel(application: Application) : AndroidViewModel(application) {
+class EvoStudioViewModel @JvmOverloads constructor(
+  application: Application,
+  autoLoadDemo: Boolean = true,
+) : AndroidViewModel(application) {
 
   private val repository = EvoContentRepository(application)
   private val audioPlayer = PcmAudioPlayer()
@@ -196,7 +200,9 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   private var distantVersionCounter = 0L
 
   init {
-    loadHeritageDemo()
+    if (autoLoadDemo) {
+      loadHeritageDemo()
+    }
   }
 
   fun loadHeritageDemo() {
@@ -323,117 +329,125 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
       return
     }
     viewModelScope.launch {
-      when (item.type) {
-        EvoAssetType.MODEL_3D -> {
-          val (model, texMap) = repository.loadModel3DWithTextures(item, _uiState.value.catalog)
-          val text =
-            if (item.extension == "bin") {
-              model.rawSummary
-            } else {
-              repository.readAssetText(item.source)
-            }
-          _uiState.update {
-            it.copy(
-              activeModelItem = item,
-              activeModel = model,
-              stageTexture = texMap.values.firstOrNull(),
-              stageSubMeshTextures = texMap,
-              hiddenModelPartIndices = emptySet(),
-              activeTextItem = item,
-              activeTextContent = text,
-              activeTruckSpec = null,
-            )
-          }
-          onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
-        }
-        EvoAssetType.TRACK_DEF -> Unit
-        EvoAssetType.TEXTURE_RAW,
-        EvoAssetType.TEXTURE_OPA,
-        EvoAssetType.TEXTURE_IMAGE,
-        EvoAssetType.PALETTE_ACT -> {
-          if (isTrackTerrainRawAsset(item, _uiState.value.catalog)) {
-            val stem = item.name.substringBeforeLast('.')
-            val matchingTrack =
-              _uiState.value.catalog.firstOrNull {
-                it.type == EvoAssetType.TRACK_DEF &&
-                  it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+      runCatching {
+        when (item.type) {
+          EvoAssetType.MODEL_3D -> {
+            val (model, texMap) = repository.loadModel3DWithTextures(item, _uiState.value.catalog)
+            val text =
+              if (item.extension == "bin") {
+                model.rawSummary
+              } else {
+                repository.readAssetText(item.source)
               }
-            if (matchingTrack != null) {
-              openAsset(matchingTrack, onNavigateRoute)
+            _uiState.update {
+              it.copy(
+                activeModelItem = item,
+                activeModel = model,
+                stageTexture = texMap.values.firstOrNull(),
+                stageSubMeshTextures = texMap,
+                hiddenModelPartIndices = emptySet(),
+                activeTextItem = item,
+                activeTextContent = text,
+                activeTruckSpec = null,
+              )
+            }
+            onNavigateRoute?.invoke(EvoRoute.VIEWPORT)
+          }
+          EvoAssetType.TRACK_DEF -> Unit
+          EvoAssetType.TEXTURE_RAW,
+          EvoAssetType.TEXTURE_OPA,
+          EvoAssetType.TEXTURE_IMAGE,
+          EvoAssetType.PALETTE_ACT -> {
+            if (isTrackTerrainRawAsset(item, _uiState.value.catalog)) {
+              val stem = item.name.substringBeforeLast('.')
+              val matchingTrack =
+                _uiState.value.catalog.firstOrNull {
+                  it.type == EvoAssetType.TRACK_DEF &&
+                    it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+                }
+              if (matchingTrack != null) {
+                openAsset(matchingTrack, onNavigateRoute)
+              } else {
+                _uiState.update {
+                  it.copy(
+                    statusBanner = "${item.name} is track terrain heightmap data — open its .SIT/.LVL in Tracks",
+                  )
+                }
+              }
+              return@runCatching
+            }
+            val applyOpa = _uiState.value.applyOpaInWorkbench
+            val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog, applyOpa = applyOpa)
+            _uiState.update {
+              it.copy(
+                activeTextureItem = item,
+                decodedTexture = decoded,
+                rawWidthOverride = decoded?.width,
+                rawHeightOverride = decoded?.height,
+                rawFormatOverride = null,
+                selectedActPaletteItem =
+                  if (item.type == EvoAssetType.PALETTE_ACT) item else it.selectedActPaletteItem,
+                errorMessage = if (decoded == null) "Could not decode texture ${item.name}" else null,
+              )
+            }
+            onNavigateRoute?.invoke(EvoRoute.TEXTURES)
+          }
+          EvoAssetType.AUDIO_WAV,
+          EvoAssetType.AUDIO_PCM -> {
+            val st = _uiState.value
+            val decoded =
+              repository.decodeAudio(
+                item,
+                sampleRate = st.rawPcmSampleRate,
+                channels = st.rawPcmChannels,
+                bitsPerSample = st.rawPcmBits,
+              )
+            audioPlayer.stop()
+            _uiState.update {
+              it.copy(
+                activeAudioItem = item,
+                decodedAudio = decoded,
+                errorMessage = if (decoded == null) "Could not decode audio ${item.name}" else null,
+              )
+            }
+            onNavigateRoute?.invoke(EvoRoute.AUDIO)
+          }
+          EvoAssetType.TRUCK_DEF -> {
+            previewTruckInternal(item, onNavigateRoute = onNavigateRoute)
+          }
+          EvoAssetType.PLAIN_TEXT -> {
+            val text = repository.readAssetText(item.source)
+            _uiState.update {
+              it.copy(
+                activeTextItem = item,
+                activeTextContent = text,
+                activeTruckSpec = null,
+              )
+            }
+            onNavigateRoute?.invoke(EvoRoute.INSPECTOR)
+          }
+          EvoAssetType.ARCHIVE_POD -> {
+            val matchingPod =
+              _uiState.value.mountedPods.firstOrNull {
+                it.archive.name.equals(item.name, ignoreCase = true) ||
+                  it.sourceLabel.equals(item.relativePath, ignoreCase = true)
+              }
+            if (matchingPod != null) {
+              _uiState.update { it.copy(selectedPodDetail = matchingPod) }
             } else {
               _uiState.update {
                 it.copy(
-                  statusBanner = "${item.name} is track terrain heightmap data — open its .SIT/.LVL in Tracks",
+                  statusBanner = "${item.name} contents are listed in the archive browser",
+                  selectedCategory = AssetFilterCategory.ALL,
+                  searchQuery = item.name,
                 )
               }
             }
-            return@launch
           }
-          val applyOpa = _uiState.value.applyOpaInWorkbench
-          val decoded = repository.decodeTextureAuto(item, _uiState.value.catalog, applyOpa = applyOpa)
-          _uiState.update {
-            it.copy(
-              activeTextureItem = item,
-              decodedTexture = decoded,
-              rawWidthOverride = decoded?.width,
-              rawHeightOverride = decoded?.height,
-              rawFormatOverride = null,
-              selectedActPaletteItem =
-                if (item.type == EvoAssetType.PALETTE_ACT) item else it.selectedActPaletteItem,
-            )
-          }
-          onNavigateRoute?.invoke(EvoRoute.TEXTURES)
         }
-        EvoAssetType.AUDIO_WAV,
-        EvoAssetType.AUDIO_PCM -> {
-          val st = _uiState.value
-          val decoded =
-            repository.decodeAudio(
-              item,
-              sampleRate = st.rawPcmSampleRate,
-              channels = st.rawPcmChannels,
-              bitsPerSample = st.rawPcmBits,
-            )
-          audioPlayer.stop()
-          _uiState.update {
-            it.copy(
-              activeAudioItem = item,
-              decodedAudio = decoded,
-            )
-          }
-          onNavigateRoute?.invoke(EvoRoute.AUDIO)
-        }
-        EvoAssetType.TRUCK_DEF -> {
-          previewTruckInternal(item, onNavigateRoute = onNavigateRoute)
-        }
-        EvoAssetType.PLAIN_TEXT -> {
-          val text = repository.readAssetText(item.source)
-          _uiState.update {
-            it.copy(
-              activeTextItem = item,
-              activeTextContent = text,
-              activeTruckSpec = null,
-            )
-          }
-          onNavigateRoute?.invoke(EvoRoute.INSPECTOR)
-        }
-        EvoAssetType.ARCHIVE_POD -> {
-          val matchingPod =
-            _uiState.value.mountedPods.firstOrNull {
-              it.archive.name.equals(item.name, ignoreCase = true) ||
-                it.sourceLabel.equals(item.relativePath, ignoreCase = true)
-            }
-          if (matchingPod != null) {
-            _uiState.update { it.copy(selectedPodDetail = matchingPod) }
-          } else {
-            _uiState.update {
-              it.copy(
-                statusBanner = "${item.name} contents are listed in the archive browser",
-                selectedCategory = AssetFilterCategory.ALL,
-                searchQuery = item.name,
-              )
-            }
-          }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(errorMessage = err.localizedMessage ?: "Failed to open ${item.name}")
         }
       }
     }
@@ -915,26 +929,35 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     terrainTextureJob =
       viewModelScope.launch {
         _uiState.update { it.copy(isRebuildingTerrainTextures = true) }
-        val (updatedTrack, newAtlas) =
-          repository.rebuildTrackDetailAtlas(track, trackItem, _uiState.value.catalog, safeSize)
-        val newDistant =
-          withContext(Dispatchers.Default) {
-            DistantTerrainTextureBuilder.buildMergedBitmap(
-              track = updatedTrack,
-              atlasTexture = newAtlas,
-              requestedSize = _uiState.value.terrainDistantTexSize,
-              applyShadows = _uiState.value.showTerrainShadows,
+        runCatching {
+          val (updatedTrack, newAtlas) =
+            repository.rebuildTrackDetailAtlas(track, trackItem, _uiState.value.catalog, safeSize)
+          val newDistant =
+            withContext(Dispatchers.Default) {
+              DistantTerrainTextureBuilder.buildMergedBitmap(
+                track = updatedTrack,
+                atlasTexture = newAtlas,
+                requestedSize = _uiState.value.terrainDistantTexSize,
+                applyShadows = _uiState.value.showTerrainShadows,
+              )
+            }
+          val ver = ++distantVersionCounter
+          _uiState.update {
+            it.copy(
+              activeTrack = updatedTrack,
+              activeTrackTexture = newAtlas,
+              activeTrackDistantBitmap = newDistant,
+              activeTrackDistantVersion = ver,
+              isRebuildingTerrainTextures = false,
             )
           }
-        val ver = ++distantVersionCounter
-        _uiState.update {
-          it.copy(
-            activeTrack = updatedTrack,
-            activeTrackTexture = newAtlas,
-            activeTrackDistantBitmap = newDistant,
-            activeTrackDistantVersion = ver,
-            isRebuildingTerrainTextures = false,
-          )
+        }.onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isRebuildingTerrainTextures = false,
+              errorMessage = err.localizedMessage ?: "Failed to rebuild terrain textures",
+            )
+          }
         }
       }
   }
@@ -1263,49 +1286,55 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   private suspend fun previewTruckInternal(item: EvoAssetItem, onNavigateRoute: ((String) -> Unit)?) {
-    val st = _uiState.value
-    val assembly =
-      repository.loadTruckAssembly(
-        truckItem = item,
-        catalog = st.catalog,
-        paintIndex = st.selectedPaintIndex,
-        applyPaintTint = st.applyTruckPaintTint,
-        opaAsPaintMask = st.opaAsPaintMask,
-        detailLevel = st.truckDetailLevel,
-        frontSuspOverride = st.frontSuspOverride,
-        rearSuspOverride = st.rearSuspOverride,
-        frontSpringOverride = st.frontSpringOverride,
-        rearSpringOverride = st.rearSpringOverride,
-        steeringAngle = st.truckSteeringAngle,
-        partsCatalog = st.activePartsCatalog,
-        equippedPartIds = st.equippedTruckPartIds,
-      )
-    val text = repository.readAssetText(item.source)
-    val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
-    _uiState.update { cur ->
-      val sameTruck = cur.activeTruckItem?.id == item.id
-      val stageModel = assembly.unrestrictedModel
-      val preservedHidden =
-        if (sameTruck) {
-          cur.hiddenModelPartIndices.filter { it in stageModel.subMeshes.indices }.toSet()
-        } else {
-          emptySet()
-        }
-      cur.copy(
-        activeTruckItem = item,
-        truckAssembly = assembly,
-        drivePhysicsProfile = physicsProfile,
-        activeModelItem = item,
-        activeModel = stageModel,
-        stageTexture = assembly.primaryTexture,
-        stageSubMeshTextures = assembly.texturesByName,
-        hiddenModelPartIndices = preservedHidden,
-        activeTextItem = item,
-        activeTextContent = text,
-        activeTruckSpec = assembly.spec,
-      )
+    runCatching {
+      val st = _uiState.value
+      val assembly =
+        repository.loadTruckAssembly(
+          truckItem = item,
+          catalog = st.catalog,
+          paintIndex = st.selectedPaintIndex,
+          applyPaintTint = st.applyTruckPaintTint,
+          opaAsPaintMask = st.opaAsPaintMask,
+          detailLevel = st.truckDetailLevel,
+          frontSuspOverride = st.frontSuspOverride,
+          rearSuspOverride = st.rearSuspOverride,
+          frontSpringOverride = st.frontSpringOverride,
+          rearSpringOverride = st.rearSpringOverride,
+          steeringAngle = st.truckSteeringAngle,
+          partsCatalog = st.activePartsCatalog,
+          equippedPartIds = st.equippedTruckPartIds,
+        )
+      val text = repository.readAssetText(item.source)
+      val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
+      _uiState.update { cur ->
+        val sameTruck = cur.activeTruckItem?.id == item.id
+        val stageModel = assembly.unrestrictedModel
+        val preservedHidden =
+          if (sameTruck) {
+            cur.hiddenModelPartIndices.filter { it in stageModel.subMeshes.indices }.toSet()
+          } else {
+            emptySet()
+          }
+        cur.copy(
+          activeTruckItem = item,
+          truckAssembly = assembly,
+          drivePhysicsProfile = physicsProfile,
+          activeModelItem = item,
+          activeModel = stageModel,
+          stageTexture = assembly.primaryTexture,
+          stageSubMeshTextures = assembly.texturesByName,
+          hiddenModelPartIndices = preservedHidden,
+          activeTextItem = item,
+          activeTextContent = text,
+          activeTruckSpec = assembly.spec,
+        )
+      }
+      onNavigateRoute?.invoke(EvoRoute.TRUCKS)
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(errorMessage = err.localizedMessage ?: "Failed to load truck ${item.name}")
+      }
     }
-    onNavigateRoute?.invoke(EvoRoute.TRUCKS)
   }
 
   fun updateRawDecoding(
@@ -1317,25 +1346,31 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   ) {
     val item = _uiState.value.activeTextureItem ?: return
     viewModelScope.launch {
-      val decoded =
-        repository.decodeTextureAuto(
-          item = item,
-          catalog = _uiState.value.catalog,
-          overrideWidth = width,
-          overrideHeight = height,
-          overrideFormat = format,
-          overridePaletteItem = paletteItem,
-          applyOpa = applyOpa,
-        )
-      _uiState.update {
-        it.copy(
-          decodedTexture = decoded,
-          rawWidthOverride = width,
-          rawHeightOverride = height,
-          rawFormatOverride = format,
-          selectedActPaletteItem = paletteItem,
-          applyOpaInWorkbench = applyOpa,
-        )
+      runCatching {
+        val decoded =
+          repository.decodeTextureAuto(
+            item = item,
+            catalog = _uiState.value.catalog,
+            overrideWidth = width,
+            overrideHeight = height,
+            overrideFormat = format,
+            overridePaletteItem = paletteItem,
+            applyOpa = applyOpa,
+          )
+        _uiState.update {
+          it.copy(
+            decodedTexture = decoded,
+            rawWidthOverride = width,
+            rawHeightOverride = height,
+            rawFormatOverride = format,
+            selectedActPaletteItem = paletteItem,
+            applyOpaInWorkbench = applyOpa,
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(errorMessage = err.localizedMessage ?: "Failed to decode texture ${item.name}")
+        }
       }
     }
   }
@@ -1351,15 +1386,21 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   fun updateRawPcmConfig(sampleRate: Int, channels: Int, bitsPerSample: Int) {
     val item = _uiState.value.activeAudioItem ?: return
     viewModelScope.launch {
-      audioPlayer.stop()
-      val decoded = repository.decodeAudio(item, sampleRate, channels, bitsPerSample)
-      _uiState.update {
-        it.copy(
-          rawPcmSampleRate = sampleRate,
-          rawPcmChannels = channels,
-          rawPcmBits = bitsPerSample,
-          decodedAudio = decoded,
-        )
+      runCatching {
+        audioPlayer.stop()
+        val decoded = repository.decodeAudio(item, sampleRate, channels, bitsPerSample)
+        _uiState.update {
+          it.copy(
+            rawPcmSampleRate = sampleRate,
+            rawPcmChannels = channels,
+            rawPcmBits = bitsPerSample,
+            decodedAudio = decoded,
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(errorMessage = err.localizedMessage ?: "Failed to decode audio ${item.name}")
+        }
       }
     }
   }
@@ -1379,119 +1420,120 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   private suspend fun preloadInitialItems(items: List<EvoAssetItem>) {
     items.firstOrNull { it.type == EvoAssetType.MODEL_3D }?.let { modelItem ->
-      val (model, texMap) = repository.loadModel3DWithTextures(modelItem, items)
-      val text =
-        if (modelItem.extension == "bin") model.rawSummary else repository.readAssetText(modelItem.source)
-      _uiState.update {
-        it.copy(
-          activeModelItem = modelItem,
-          activeModel = model,
-          stageTexture = texMap.values.firstOrNull(),
-          stageSubMeshTextures = texMap,
-          activeTextItem = modelItem,
-          activeTextContent = text,
-        )
+      runCatching {
+        val (model, texMap) = repository.loadModel3DWithTextures(modelItem, items)
+        val text =
+          if (modelItem.extension == "bin") model.rawSummary else repository.readAssetText(modelItem.source)
+        _uiState.update {
+          it.copy(
+            activeModelItem = modelItem,
+            activeModel = model,
+            stageTexture = texMap.values.firstOrNull(),
+            stageSubMeshTextures = texMap,
+            activeTextItem = modelItem,
+            activeTextContent = text,
+          )
+        }
       }
     }
     val initialTrackItem =
       items.firstOrNull { it.type == EvoAssetType.TRACK_DEF && it.extension.equals("sit", ignoreCase = true) }
         ?: items.firstOrNull { it.type == EvoAssetType.TRACK_DEF }
     if (initialTrackItem != null) {
-      val st = _uiState.value
-      val (rawTrack, tex) =
-        repository.loadTrackData(initialTrackItem, items, detailTileTexSize = st.terrainDetailTexSize)
-      val propAssets = repository.loadTrackPropAssets(rawTrack, initialTrackItem, items)
-      val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
-      val distantBmp =
-        withContext(Dispatchers.Default) {
-          DistantTerrainTextureBuilder.buildMergedBitmap(
+      runCatching {
+        val st = _uiState.value
+        val (rawTrack, tex) =
+          repository.loadTrackData(initialTrackItem, items, detailTileTexSize = st.terrainDetailTexSize)
+        val propAssets =
+          runCatching { repository.loadTrackPropAssets(rawTrack, initialTrackItem, items) }
+            .getOrDefault(com.example.model.TrackPropAssets())
+        val track = rawTrack.copy(loadedPropModelCount = propAssets.modelsByName.size)
+        val distantBmp =
+          withContext(Dispatchers.Default) {
+            DistantTerrainTextureBuilder.buildMergedBitmap(
+              track = track,
+              atlasTexture = tex,
+              requestedSize = st.terrainDistantTexSize,
+              applyShadows = st.showTerrainShadows,
+            )
+          }
+        val distantVer = ++distantVersionCounter
+        val initialDrive =
+          TruckDrivePhysics.initialStateForTrack(
             track = track,
-            atlasTexture = tex,
-            requestedSize = st.terrainDistantTexSize,
-            applyShadows = st.showTerrainShadows,
+            surfaceMode = _uiState.value.terrainSurfaceMode,
+            weather = _uiState.value.weather,
+          )
+        _uiState.update {
+          it.copy(
+            activeTrackItem = initialTrackItem,
+            activeTrack = track,
+            activeTrackTexture = tex,
+            activeTrackDistantBitmap = distantBmp,
+            activeTrackDistantVersion = distantVer,
+            activeTrackPropAssets = propAssets,
+            terrainCenterX = initialDrive.tileX,
+            terrainCenterZ = initialDrive.tileZ,
+            driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
           )
         }
-      val distantVer = ++distantVersionCounter
-      val terrain = track.terrainData
-      val initX =
-        if (terrain != null) {
-          track.startWorldPos?.let { terrain.wrapCoord((it.x / terrain.tileSizeFt).toInt()).toFloat() }
-            ?: (terrain.gridSize * 0.5f)
-        } else {
-          0f
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(errorMessage = err.localizedMessage ?: "Failed to preload track ${initialTrackItem.name}")
         }
-      val initZ =
-        if (terrain != null) {
-          track.startWorldPos?.let { terrain.wrapCoord((it.z / terrain.tileSizeFt).toInt()).toFloat() }
-            ?: (terrain.gridSize * 0.5f)
-        } else {
-          0f
-        }
-      val initialDrive =
-        TruckDrivePhysics.initialStateForTrack(
-          track = track,
-          surfaceMode = _uiState.value.terrainSurfaceMode,
-          weather = _uiState.value.weather,
-        )
-      _uiState.update {
-        it.copy(
-          activeTrackItem = initialTrackItem,
-          activeTrack = track,
-          activeTrackTexture = tex,
-          activeTrackDistantBitmap = distantBmp,
-          activeTrackDistantVersion = distantVer,
-          activeTrackPropAssets = propAssets,
-          terrainCenterX = initialDrive.tileX,
-          terrainCenterZ = initialDrive.tileZ,
-          driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
-        )
       }
       refreshAtmosphereSkyAndAudio(announce = false)
     }
     items.firstOrNull { it.type == EvoAssetType.TRUCK_DEF }?.let { trkItem ->
-      val st = _uiState.value
-      val assembly =
-        repository.loadTruckAssembly(
-          truckItem = trkItem,
-          catalog = items,
-          paintIndex = st.selectedPaintIndex,
-          applyPaintTint = st.applyTruckPaintTint,
-          opaAsPaintMask = st.opaAsPaintMask,
-          detailLevel = st.truckDetailLevel,
-          partsCatalog = st.activePartsCatalog,
-          equippedPartIds = st.equippedTruckPartIds,
-        )
-      val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
-      _uiState.update {
-        it.copy(
-          activeTruckItem = trkItem,
-          truckAssembly = assembly,
-          drivePhysicsProfile = physicsProfile,
-          activeTruckSpec = assembly.spec,
-        )
+      runCatching {
+        val st = _uiState.value
+        val assembly =
+          repository.loadTruckAssembly(
+            truckItem = trkItem,
+            catalog = items,
+            paintIndex = st.selectedPaintIndex,
+            applyPaintTint = st.applyTruckPaintTint,
+            opaAsPaintMask = st.opaAsPaintMask,
+            detailLevel = st.truckDetailLevel,
+            partsCatalog = st.activePartsCatalog,
+            equippedPartIds = st.equippedTruckPartIds,
+          )
+        val physicsProfile = TruckPhysicsProfile.fromSpec(assembly.spec, assembly)
+        _uiState.update {
+          it.copy(
+            activeTruckItem = trkItem,
+            truckAssembly = assembly,
+            drivePhysicsProfile = physicsProfile,
+            activeTruckSpec = assembly.spec,
+          )
+        }
       }
     }
     items.firstOrNull {
       (it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE) &&
         !isTrackTerrainRawAsset(it, items)
     }?.let { texItem ->
-      val decoded = repository.decodeTextureAuto(texItem, items)
-      _uiState.update {
-        it.copy(
-          activeTextureItem = texItem,
-          decodedTexture = decoded,
-          rawWidthOverride = decoded?.width,
-          rawHeightOverride = decoded?.height,
-        )
+      runCatching {
+        val decoded = repository.decodeTextureAuto(texItem, items)
+        _uiState.update {
+          it.copy(
+            activeTextureItem = texItem,
+            decodedTexture = decoded,
+            rawWidthOverride = decoded?.width,
+            rawHeightOverride = decoded?.height,
+          )
+        }
       }
     }
     items.firstOrNull { it.type == EvoAssetType.AUDIO_WAV || it.type == EvoAssetType.AUDIO_PCM }?.let { audioItem ->
-      val decoded = repository.decodeAudio(audioItem)
-      _uiState.update {
-        it.copy(
-          activeAudioItem = audioItem,
-          decodedAudio = decoded,
-        )
+      runCatching {
+        val decoded = repository.decodeAudio(audioItem)
+        _uiState.update {
+          it.copy(
+            activeAudioItem = audioItem,
+            decodedAudio = decoded,
+          )
+        }
       }
     }
   }
@@ -1648,22 +1690,40 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
       viewModelScope.launch {
         val st = _uiState.value
         val skyTex =
-          repository.loadSkyTextureForAtmosphere(
-            catalog = st.catalog,
-            track = st.activeTrack,
-            timeOfDay = st.timeOfDay,
-            weather = st.weather,
-          )
-        val sprites =
-          st.weatherSpriteTextures ?: repository.loadWeatherSpriteTextures(st.catalog)
-        if (st.weather == WeatherType.RAIN) {
-          val rainAudio = repository.loadRainAmbientAudio(st.catalog)
-          if (rainAudio != null) {
-            ambientRainPlayer.setLooping(true)
-            ambientRainPlayer.play(rainAudio)
+          runCatching {
+            repository.loadSkyTextureForAtmosphere(
+              catalog = st.catalog,
+              track = st.activeTrack,
+              timeOfDay = st.timeOfDay,
+              weather = st.weather,
+            )
+          }.getOrElse {
+            WeatherAssetsHelper.createProceduralSkyTexture(
+              timeOfDay = st.timeOfDay,
+              weather = st.weather,
+              displayName = st.weather.skyTextureOverride ?: st.timeOfDay.skyTextureName,
+            )
           }
-        } else {
-          ambientRainPlayer.stop()
+        val sprites =
+          st.weatherSpriteTextures
+            ?: runCatching { repository.loadWeatherSpriteTextures(st.catalog) }.getOrElse {
+              WeatherSpriteTextures(
+                rainDropTex = WeatherAssetsHelper.createProceduralRainDropTexture(),
+                rainSplashGroundTex = WeatherAssetsHelper.createProceduralRainGroundSplashTexture(),
+                rainSplashWaterTex = WeatherAssetsHelper.createProceduralRainWaterSplashTexture(),
+                snowFlakeTex = WeatherAssetsHelper.createProceduralSnowFlakeTexture(),
+              )
+            }
+        runCatching {
+          if (st.weather == WeatherType.RAIN) {
+            val rainAudio = repository.loadRainAmbientAudio(st.catalog)
+            if (rainAudio != null) {
+              ambientRainPlayer.setLooping(true)
+              ambientRainPlayer.play(rainAudio)
+            }
+          } else {
+            ambientRainPlayer.stop()
+          }
         }
         _uiState.update { cur ->
           cur.copy(

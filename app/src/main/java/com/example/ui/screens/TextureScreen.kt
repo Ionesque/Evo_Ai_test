@@ -82,7 +82,7 @@ fun TextureScreen(
 
   val imageBitmap =
     remember(decoded) {
-      decoded?.let { UncompressedImageDecoder.toBitmap(it).asImageBitmap() }
+      decoded?.let { UncompressedImageDecoder.toBitmapOrNull(it)?.asImageBitmap() }
     }
 
   LazyColumn(

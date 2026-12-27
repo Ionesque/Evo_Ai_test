@@ -1252,6 +1252,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
 
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+    if (programId == 0) return
     GLES20.glUseProgram(programId)
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
@@ -3057,7 +3058,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glDeleteTextures(1, intArrayOf(distantGlTextureId), 0)
       distantGlTextureId = 0
     }
-    if (bmp == null || bmp.isRecycled) {
+    if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
       hasDistantTexture = false
       return
     }
@@ -3068,14 +3069,20 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       hasDistantTexture = false
       return
     }
-    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
-    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-    distantGlTextureId = id
-    hasDistantTexture = true
+    try {
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+      GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+      distantGlTextureId = id
+      hasDistantTexture = true
+    } catch (_: Throwable) {
+      GLES20.glDeleteTextures(1, intArrayOf(id), 0)
+      distantGlTextureId = 0
+      hasDistantTexture = false
+    }
   }
 
   private fun uploadPropTextures(propTexMap: Map<String, DecodedTexture>) {
@@ -3151,31 +3158,31 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     clampToEdge: Boolean = false,
     forceOpaque: Boolean = false,
   ): Int {
+    val bmp = UncompressedImageDecoder.toBitmapOrNull(texture, forceOpaque = forceOpaque) ?: return 0
     val ids = IntArray(1)
     GLES20.glGenTextures(1, ids, 0)
     val id = ids[0]
-    if (id == 0) return 0
-
-    val bmp = UncompressedImageDecoder.toBitmap(texture)
-    if (forceOpaque) {
-      val w = bmp.width
-      val h = bmp.height
-      val pixels = IntArray(w * h)
-      bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-      for (i in pixels.indices) {
-        pixels[i] = pixels[i] or 0xFF000000.toInt()
-      }
-      bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+    if (id == 0) {
+      if (!bmp.isRecycled) bmp.recycle()
+      return 0
     }
-    val wrap = if (clampToEdge) GLES20.GL_CLAMP_TO_EDGE else GLES20.GL_REPEAT
-    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, wrap)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, wrap)
-    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-    bmp.recycle()
-    return id
+    return try {
+      val wrap = if (clampToEdge) GLES20.GL_CLAMP_TO_EDGE else GLES20.GL_REPEAT
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, wrap)
+      GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, wrap)
+      GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+      id
+    } catch (_: Throwable) {
+      GLES20.glDeleteTextures(1, intArrayOf(id), 0)
+      0
+    } finally {
+      if (!bmp.isRecycled) {
+        bmp.recycle()
+      }
+    }
   }
 
   private fun allocateFloatBuffer(data: FloatArray): FloatBuffer {

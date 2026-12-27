@@ -17,13 +17,15 @@ object UncompressedImageDecoder {
 
   fun parseActPalette(bytes: ByteArray): IntArray? {
     if (bytes.size < 768) return null
-    return IntArray(256) { idx ->
-      val offset = idx * 3
-      val r = bytes[offset].toInt() and 0xFF
-      val g = bytes[offset + 1].toInt() and 0xFF
-      val b = bytes[offset + 2].toInt() and 0xFF
-      (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-    }
+    return runCatching {
+      IntArray(256) { idx ->
+        val offset = idx * 3
+        val r = bytes[offset].toInt() and 0xFF
+        val g = bytes[offset + 1].toInt() and 0xFF
+        val b = bytes[offset + 2].toInt() and 0xFF
+        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+      }
+    }.getOrNull()
   }
 
   fun inferRawFormatAndSize(byteCount: Int, hasPalette: Boolean): Triple<RawPixelFormat, Int, Int> {
@@ -203,19 +205,24 @@ object UncompressedImageDecoder {
   }
 
   fun applyOpaAlpha(texture: DecodedTexture, opaBytes: ByteArray, opaName: String): DecodedTexture {
-    val total = texture.width * texture.height
-    if (opaBytes.size < total) return texture
-    val out = texture.argbPixels.copyOf()
-    for (i in 0 until total) {
-      val a = opaBytes[i].toInt() and 0xFF
-      out[i] = (a shl 24) or (out[i] and 0x00FFFFFF)
-    }
-    return texture.copy(
-      formatLabel = "${texture.formatLabel} + .OPA Alpha",
-      argbPixels = out,
-      opaName = opaName,
-      hasAlphaChannel = true,
-    )
+    if (texture.width <= 0 || texture.height <= 0) return texture
+    val totalLong = texture.width.toLong() * texture.height.toLong()
+    if (totalLong <= 0L || totalLong > Int.MAX_VALUE) return texture
+    val total = totalLong.toInt()
+    if (texture.argbPixels.size < total || opaBytes.size < total) return texture
+    return runCatching {
+      val out = texture.argbPixels.copyOf()
+      for (i in 0 until total) {
+        val a = opaBytes[i].toInt() and 0xFF
+        out[i] = (a shl 24) or (out[i] and 0x00FFFFFF)
+      }
+      texture.copy(
+        formatLabel = "${texture.formatLabel} + .OPA Alpha",
+        argbPixels = out,
+        opaName = opaName,
+        hasAlphaChannel = true,
+      )
+    }.getOrDefault(texture)
   }
 
   /**
@@ -302,147 +309,218 @@ object UncompressedImageDecoder {
 
   fun decodeTga(name: String, bytes: ByteArray): DecodedTexture? {
     if (bytes.size < 18) return null
-    val idLength = bytes[0].toInt() and 0xFF
-    val colorMapType = bytes[1].toInt() and 0xFF
-    val imageType = bytes[2].toInt() and 0xFF
+    return runCatching {
+      val idLength = bytes[0].toInt() and 0xFF
+      val colorMapType = bytes[1].toInt() and 0xFF
+      val imageType = bytes[2].toInt() and 0xFF
 
-    val colorMapFirst = u16(bytes, 3)
-    val colorMapLength = u16(bytes, 5)
-    val colorMapDepth = bytes[7].toInt() and 0xFF
+      val colorMapFirst = u16(bytes, 3)
+      val colorMapLength = u16(bytes, 5)
+      val colorMapDepth = bytes[7].toInt() and 0xFF
 
-    val width = u16(bytes, 12)
-    val height = u16(bytes, 14)
-    val bpp = bytes[16].toInt() and 0xFF
-    val descriptor = bytes[17].toInt() and 0xFF
-    val topDown = (descriptor and 0x20) != 0
+      val width = u16(bytes, 12)
+      val height = u16(bytes, 14)
+      val bpp = bytes[16].toInt() and 0xFF
+      val descriptor = bytes[17].toInt() and 0xFF
+      val topDown = (descriptor and 0x20) != 0
 
-    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null
+      if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return@runCatching null
+      val totalLong = width.toLong() * height.toLong()
+      if (totalLong <= 0L || totalLong > 4096L * 4096L) return@runCatching null
 
-    var cursor = 18 + idLength
-    val colorMapBytesPerEntry = (colorMapDepth + 7) / 8
-    val palette: IntArray? =
-      if (colorMapType == 1 && colorMapLength > 0) {
-        val pal = IntArray(colorMapFirst + colorMapLength)
-        for (i in 0 until colorMapLength) {
-          if (cursor + colorMapBytesPerEntry <= bytes.size) {
-            pal[colorMapFirst + i] = readTgaPixel(bytes, cursor, colorMapDepth)
+      var cursor = 18 + idLength
+      if (cursor > bytes.size) return@runCatching null
+      val colorMapBytesPerEntry = ((colorMapDepth + 7) / 8).coerceAtLeast(1)
+      val palette: IntArray? =
+        if (colorMapType == 1 && colorMapLength > 0 && colorMapFirst + colorMapLength <= 65536) {
+          val pal = IntArray(colorMapFirst + colorMapLength)
+          for (i in 0 until colorMapLength) {
+            if (cursor + colorMapBytesPerEntry <= bytes.size) {
+              pal[colorMapFirst + i] = readTgaPixel(bytes, cursor, colorMapDepth)
+            }
+            cursor += colorMapBytesPerEntry
           }
-          cursor += colorMapBytesPerEntry
-        }
-        pal
-      } else {
-        null
-      }
-
-    val totalPixels = width * height
-    val rawPixels = IntArray(totalPixels)
-    val bytesPerPixel = (bpp + 7) / 8
-    val isRle = imageType == 9 || imageType == 10 || imageType == 11
-    val baseType =
-      when (imageType) {
-        9 -> 1
-        10 -> 2
-        11 -> 3
-        else -> imageType
-      }
-
-    fun readNextPixel(): Int {
-      if (cursor >= bytes.size) return 0xFF000000.toInt()
-      return when (baseType) {
-        1 -> {
-          val idx = bytes[cursor++].toInt() and 0xFF
-          palette?.getOrElse(idx) { 0xFF000000.toInt() } ?: ((0xFF shl 24) or (idx shl 16) or (idx shl 8) or idx)
-        }
-        2 -> {
-          val px = readTgaPixel(bytes, cursor, bpp)
-          cursor += bytesPerPixel
-          px
-        }
-        3 -> {
-          val g = bytes[cursor++].toInt() and 0xFF
-          (0xFF shl 24) or (g shl 16) or (g shl 8) or g
-        }
-        else -> {
-          cursor += bytesPerPixel
-          0xFF000000.toInt()
-        }
-      }
-    }
-
-    if (!isRle) {
-      for (i in 0 until totalPixels) {
-        rawPixels[i] = readNextPixel()
-      }
-    } else {
-      var pIdx = 0
-      while (pIdx < totalPixels && cursor < bytes.size) {
-        val header = bytes[cursor++].toInt() and 0xFF
-        val count = (header and 0x7F) + 1
-        if ((header and 0x80) != 0) {
-          val px = readNextPixel()
-          for (k in 0 until count) {
-            if (pIdx < totalPixels) rawPixels[pIdx++] = px
-          }
+          pal
         } else {
-          for (k in 0 until count) {
-            if (pIdx < totalPixels) rawPixels[pIdx++] = readNextPixel()
+          null
+        }
+
+      if (cursor >= bytes.size) return@runCatching null
+      val totalPixels = totalLong.toInt()
+      val rawPixels = IntArray(totalPixels)
+      val bytesPerPixel = ((bpp + 7) / 8).coerceAtLeast(1)
+      val isRle = imageType == 9 || imageType == 10 || imageType == 11
+      val baseType =
+        when (imageType) {
+          9 -> 1
+          10 -> 2
+          11 -> 3
+          else -> imageType
+        }
+      if (baseType !in 1..3) return@runCatching null
+
+      fun readNextPixel(): Int {
+        if (cursor >= bytes.size) return 0xFF000000.toInt()
+        return when (baseType) {
+          1 -> {
+            val idx = bytes[cursor++].toInt() and 0xFF
+            palette?.getOrElse(idx) { 0xFF000000.toInt() } ?: ((0xFF shl 24) or (idx shl 16) or (idx shl 8) or idx)
+          }
+          2 -> {
+            val px = readTgaPixel(bytes, cursor, bpp)
+            cursor += bytesPerPixel
+            px
+          }
+          3 -> {
+            val g = bytes[cursor++].toInt() and 0xFF
+            (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+          }
+          else -> {
+            cursor += bytesPerPixel
+            0xFF000000.toInt()
           }
         }
       }
-    }
 
-    val orientedPixels =
-      if (topDown) {
-        rawPixels
+      if (!isRle) {
+        for (i in 0 until totalPixels) {
+          rawPixels[i] = readNextPixel()
+        }
       } else {
-        IntArray(totalPixels).also { out ->
-          for (y in 0 until height) {
-            val srcRow = (height - 1 - y) * width
-            val dstRow = y * width
-            System.arraycopy(rawPixels, srcRow, out, dstRow, width)
+        var pIdx = 0
+        while (pIdx < totalPixels && cursor < bytes.size) {
+          val header = bytes[cursor++].toInt() and 0xFF
+          val count = (header and 0x7F) + 1
+          if ((header and 0x80) != 0) {
+            val px = readNextPixel()
+            for (k in 0 until count) {
+              if (pIdx < totalPixels) rawPixels[pIdx++] = px
+            }
+          } else {
+            for (k in 0 until count) {
+              if (pIdx < totalPixels) rawPixels[pIdx++] = readNextPixel()
+            }
           }
         }
       }
 
-    val compressionStr = if (isRle) "RLE" else "Uncompressed"
-    return DecodedTexture(
-      name = name,
-      formatLabel = "TGA $compressionStr (${bpp}bpp)",
-      width = width,
-      height = height,
-      argbPixels = orientedPixels,
-      hasPalette = palette != null,
-      paletteName = if (palette != null) "Embedded TGA ColorMap" else null,
-      paletteColors = palette,
-    )
+      val orientedPixels =
+        if (topDown) {
+          rawPixels
+        } else {
+          IntArray(totalPixels).also { out ->
+            for (y in 0 until height) {
+              val srcRow = (height - 1 - y) * width
+              val dstRow = y * width
+              System.arraycopy(rawPixels, srcRow, out, dstRow, width)
+            }
+          }
+        }
+
+      val compressionStr = if (isRle) "RLE" else "Uncompressed"
+      DecodedTexture(
+        name = name,
+        formatLabel = "TGA $compressionStr (${bpp}bpp)",
+        width = width,
+        height = height,
+        argbPixels = orientedPixels,
+        hasPalette = palette != null,
+        paletteName = if (palette != null) "Embedded TGA ColorMap" else null,
+        paletteColors = palette,
+      )
+    }.getOrNull()
   }
 
   fun decodeBmpOrStandardImage(name: String, bytes: ByteArray): DecodedTexture? {
-    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-    val w = bmp.width
-    val h = bmp.height
-    val pixels = IntArray(w * h)
-    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-    bmp.recycle()
-    return DecodedTexture(
-      name = name,
-      formatLabel = "Uncompressed ${name.substringAfterLast('.', "BMP").uppercase()}",
-      width = w,
-      height = h,
-      argbPixels = pixels,
-      hasPalette = false,
-      paletteName = null,
-      paletteColors = null,
-    )
+    if (bytes.size < 4 || !hasKnownImageSignature(bytes)) return null
+    return runCatching {
+      val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+      try {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return@runCatching null
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        DecodedTexture(
+          name = name,
+          formatLabel = "Uncompressed ${name.substringAfterLast('.', "BMP").uppercase()}",
+          width = w,
+          height = h,
+          argbPixels = pixels,
+          hasPalette = false,
+          paletteName = null,
+          paletteColors = null,
+        )
+      } finally {
+        if (!bmp.isRecycled) {
+          bmp.recycle()
+        }
+      }
+    }.getOrNull()
   }
 
-  fun toBitmap(texture: DecodedTexture): Bitmap {
-    return Bitmap.createBitmap(
-      texture.argbPixels,
-      texture.width,
-      texture.height,
-      Bitmap.Config.ARGB_8888,
-    )
+  private fun hasKnownImageSignature(bytes: ByteArray): Boolean {
+    if (bytes.size < 4) return false
+    val b0 = bytes[0].toInt() and 0xFF
+    val b1 = bytes[1].toInt() and 0xFF
+    val b2 = bytes[2].toInt() and 0xFF
+    val b3 = bytes[3].toInt() and 0xFF
+    // BMP / OS2 DIB headers
+    val isBmp =
+      bytes.size >= 14 &&
+        ((b0 == 0x42 && b1 == 0x4D) || // BM
+          (b0 == 0x42 && b1 == 0x41) || // BA
+          (b0 == 0x43 && b1 == 0x49) || // CI
+          (b0 == 0x43 && b1 == 0x50) || // CP
+          (b0 == 0x49 && b1 == 0x43) || // IC
+          (b0 == 0x50 && b1 == 0x54)) // PT
+    if (isBmp) return true
+    // PNG
+    if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true
+    // JPEG
+    if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true
+    // GIF
+    if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true
+    // WebP (RIFF....WEBP)
+    if (
+      bytes.size >= 12 &&
+        b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+        bytes[8].toInt() == 0x57 && bytes[9].toInt() == 0x45 &&
+        bytes[10].toInt() == 0x42 && bytes[11].toInt() == 0x50
+    ) {
+      return true
+    }
+    return false
+  }
+
+  fun toBitmapOrNull(texture: DecodedTexture, forceOpaque: Boolean = false): Bitmap? {
+    val w = texture.width
+    val h = texture.height
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return null
+    val totalLong = w.toLong() * h.toLong()
+    if (totalLong <= 0L || totalLong > Int.MAX_VALUE) return null
+    val needed = totalLong.toInt()
+    if (texture.argbPixels.size < needed) return null
+
+    return runCatching {
+      val colors =
+        if (forceOpaque) {
+          IntArray(needed) { idx -> texture.argbPixels[idx] or 0xFF000000.toInt() }
+        } else {
+          texture.argbPixels
+        }
+      Bitmap.createBitmap(
+        colors,
+        w,
+        h,
+        Bitmap.Config.ARGB_8888,
+      )
+    }.getOrNull()
+  }
+
+  fun toBitmap(texture: DecodedTexture, forceOpaque: Boolean = false): Bitmap {
+    return toBitmapOrNull(texture, forceOpaque = forceOpaque)
+      ?: Bitmap.createBitmap(intArrayOf(0xFF808080.toInt()), 1, 1, Bitmap.Config.ARGB_8888)
   }
 
   private fun readTgaPixel(bytes: ByteArray, offset: Int, bpp: Int): Int {

@@ -562,14 +562,14 @@ class EvoContentRepository(private val context: Context) {
           findTrackCompanion(lvlRefName, listOf("levels", "level"), sitItem, catalog)
         val lvlRefs =
           lvlItem?.let {
-            com.example.parser.EvoSitTrackParser.parseLvl(readAssetText(it.source))
+            runCatching { com.example.parser.EvoSitTrackParser.parseLvl(readAssetText(it.source)) }.getOrNull()
           }
 
         val descRef = sitInfo.descriptionFileName ?: lvlRefs?.descriptionFileName
         val descText =
           descRef?.let { ref ->
             findTrackCompanion(ref, listOf("world", "levels", "data"), sitItem, catalog)
-              ?.let { readAssetText(it.source) }
+              ?.let { runCatching { readAssetText(it.source) }.getOrNull() }
           }
 
         val rawRef = lvlRefs?.heightmapRawName ?: "${sitInfo.trackStem}.raw"
@@ -579,14 +579,17 @@ class EvoContentRepository(private val context: Context) {
 
         onProgress(0.24f, "Loading terrain heightmap & tile tables")
         val rawBytes =
-          findTrackCompanion(rawRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+          findTrackCompanion(rawRef, listOf("data"), sitItem, catalog)
+            ?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
         val clrBytes =
-          findTrackCompanion(clrRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+          findTrackCompanion(clrRef, listOf("data"), sitItem, catalog)
+            ?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
         val sdwBytes =
-          findTrackCompanion(sdwRef, listOf("data"), sitItem, catalog)?.let { readAssetBytes(it.source) }
+          findTrackCompanion(sdwRef, listOf("data"), sitItem, catalog)
+            ?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
         val texTable =
           findTrackCompanion(texRef, listOf("data"), sitItem, catalog)?.let {
-            com.example.parser.EvoSitTrackParser.parseTexTable(readAssetText(it.source))
+            runCatching { com.example.parser.EvoSitTrackParser.parseTexTable(readAssetText(it.source)) }.getOrNull()
           }
 
         onProgress(0.36f, "Building 256×256 terrain grid")
@@ -603,9 +606,11 @@ class EvoContentRepository(private val context: Context) {
           )
 
         val atlasRes =
-          buildTrackTileAtlas(baseTrack, sitItem, catalog, detailTileTexSize) { p ->
-            onProgress(0.40f + p * 0.60f, "Baking terrain tile atlas (${(p * 100).toInt()}%)")
-          }
+          runCatching {
+            buildTrackTileAtlas(baseTrack, sitItem, catalog, detailTileTexSize) { p ->
+              onProgress(0.40f + p * 0.60f, "Baking terrain tile atlas (${(p * 100).toInt()}%)")
+            }
+          }.getOrNull()
         val finalTrack =
           if (atlasRes != null) {
             baseTrack.copy(
@@ -626,7 +631,7 @@ class EvoContentRepository(private val context: Context) {
       val initialTrack = TrackAndTruckParser.parseTrack(item.name, text, null)
       val hmBytes =
         initialTrack.heightmapName?.let { hmRef ->
-          findMatchingAsset(hmRef, item, catalog)?.let { readAssetBytes(it.source) }
+          findMatchingAsset(hmRef, item, catalog)?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
         }
       onProgress(0.70f, "Decoding ground texture")
       val finalTrack =
@@ -637,7 +642,9 @@ class EvoContentRepository(private val context: Context) {
         }
       val groundTex =
         finalTrack.groundTextureName?.let { texRef ->
-          findMatchingAsset(texRef, item, catalog)?.let { decodeTextureAuto(it, catalog) }
+          findMatchingAsset(texRef, item, catalog)?.let {
+            runCatching { decodeTextureAuto(it, catalog) }.getOrNull()
+          }
         }
       onProgress(1f, "Terrain data ready")
       finalTrack to groundTex
@@ -776,20 +783,26 @@ class EvoContentRepository(private val context: Context) {
     resolvedEntries.forEachIndexed { idx, (texIndex, asset) ->
       val tex =
         decodedCache.getOrPut(asset.id) {
-          val direct = decodeTextureAuto(asset, catalog, applyOpa = false)
-          if (direct != null && !direct.hasPalette && trackPaletteItem != null) {
-            decodeTextureAuto(asset, catalog, overridePaletteItem = trackPaletteItem, applyOpa = false) ?: direct
-          } else {
-            direct
-          }
+          runCatching {
+            val direct = decodeTextureAuto(asset, catalog, applyOpa = false)
+            if (direct != null && !direct.hasPalette && trackPaletteItem != null) {
+              decodeTextureAuto(asset, catalog, overridePaletteItem = trackPaletteItem, applyOpa = false) ?: direct
+            } else {
+              direct
+            }
+          }.getOrNull()
         }
-      if (tex != null) {
+      if (tex != null &&
+        tex.width > 0 &&
+        tex.height > 0 &&
+        tex.argbPixels.size >= tex.width * tex.height
+      ) {
         val col = slot % cols
         val row = slot / cols
         val dstBaseX = col * tilePx
         val dstBaseY = row * tilePx
-        val srcW = tex.width.coerceAtLeast(1)
-        val srcH = tex.height.coerceAtLeast(1)
+        val srcW = tex.width
+        val srcH = tex.height
         for (dy in 0 until tilePx) {
           val sy = (dy * srcH) / tilePx
           val srcRowOff = sy * srcW
@@ -1234,94 +1247,96 @@ class EvoContentRepository(private val context: Context) {
     paintPreviewRgb: Triple<Int, Int, Int>? = null,
   ): DecodedTexture? =
     withContext(Dispatchers.IO) {
-      val bytes = readAssetBytes(item.source)
-      if (bytes.isEmpty()) return@withContext null
+      runCatching {
+        val bytes = readAssetBytes(item.source)
+        if (bytes.isEmpty()) return@runCatching null
 
-      val opaItem = if (applyOpa && item.extension != "opa" && item.extension != "act") findMatchingOpa(item, catalog) else null
-      val opaBytes = opaItem?.let { readAssetBytes(it.source) }
+        val opaItem = if (applyOpa && item.extension != "opa" && item.extension != "act") findMatchingOpa(item, catalog) else null
+        val opaBytes = opaItem?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
 
-      when (item.extension) {
-        "tga" -> {
-          val tga = UncompressedImageDecoder.decodeTga(item.name, bytes) ?: return@withContext null
-          if (opaBytes != null && !opaAsPaintMask) {
-            UncompressedImageDecoder.applyOpaAlpha(tga, opaBytes, opaItem.name)
-          } else {
-            tga
-          }
-        }
-        "bmp",
-        "png",
-        "jpg",
-        "jpeg" -> {
-          val img = UncompressedImageDecoder.decodeBmpOrStandardImage(item.name, bytes) ?: return@withContext null
-          if (opaBytes != null && !opaAsPaintMask) {
-            UncompressedImageDecoder.applyOpaAlpha(img, opaBytes, opaItem.name)
-          } else {
-            img
-          }
-        }
-        "opa" -> {
-          val (_, inferredW, inferredH) =
-            UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = false)
-          UncompressedImageDecoder.decodeRaw(
-            name = item.name,
-            bytes = bytes,
-            width = overrideWidth ?: inferredW,
-            height = overrideHeight ?: inferredH,
-            format = overrideFormat ?: RawPixelFormat.GRAYSCALE_8,
-            palette = null,
-            paletteName = null,
-          )
-        }
-        "act" -> {
-          val pal = UncompressedImageDecoder.parseActPalette(bytes) ?: return@withContext null
-          val swatchW = 256
-          val swatchH = 256
-          val pixels = IntArray(swatchW * swatchH)
-          for (y in 0 until swatchH) {
-            val row = y / 16
-            for (x in 0 until swatchW) {
-              val col = x / 16
-              pixels[y * swatchW + x] = pal[row * 16 + col]
+        when (item.extension) {
+          "tga" -> {
+            val tga = UncompressedImageDecoder.decodeTga(item.name, bytes) ?: return@runCatching null
+            if (opaBytes != null && !opaAsPaintMask) {
+              UncompressedImageDecoder.applyOpaAlpha(tga, opaBytes, opaItem.name)
+            } else {
+              tga
             }
           }
-          DecodedTexture(
-            name = item.name,
-            formatLabel = "Adobe Color Table (.ACT 256-color palette)",
-            width = swatchW,
-            height = swatchH,
-            argbPixels = pixels,
-            hasPalette = true,
-            paletteName = item.name,
-            paletteColors = pal,
-          )
-        }
-        else -> {
-          val paletteItem = overridePaletteItem ?: findMatchingPalette(item, catalog)
-          val paletteBytes = paletteItem?.let { readAssetBytes(it.source) }
-          val palette = paletteBytes?.let { UncompressedImageDecoder.parseActPalette(it) }
-          val (inferredFmt, inferredW, inferredH) =
-            UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = palette != null)
+          "bmp",
+          "png",
+          "jpg",
+          "jpeg" -> {
+            val img = UncompressedImageDecoder.decodeBmpOrStandardImage(item.name, bytes) ?: return@runCatching null
+            if (opaBytes != null && !opaAsPaintMask) {
+              UncompressedImageDecoder.applyOpaAlpha(img, opaBytes, opaItem.name)
+            } else {
+              img
+            }
+          }
+          "opa" -> {
+            val (_, inferredW, inferredH) =
+              UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = false)
+            UncompressedImageDecoder.decodeRaw(
+              name = item.name,
+              bytes = bytes,
+              width = overrideWidth ?: inferredW,
+              height = overrideHeight ?: inferredH,
+              format = overrideFormat ?: RawPixelFormat.GRAYSCALE_8,
+              palette = null,
+              paletteName = null,
+            )
+          }
+          "act" -> {
+            val pal = UncompressedImageDecoder.parseActPalette(bytes) ?: return@runCatching null
+            val swatchW = 256
+            val swatchH = 256
+            val pixels = IntArray(swatchW * swatchH)
+            for (y in 0 until swatchH) {
+              val row = y / 16
+              for (x in 0 until swatchW) {
+                val col = x / 16
+                pixels[y * swatchW + x] = pal[row * 16 + col]
+              }
+            }
+            DecodedTexture(
+              name = item.name,
+              formatLabel = "Adobe Color Table (.ACT 256-color palette)",
+              width = swatchW,
+              height = swatchH,
+              argbPixels = pixels,
+              hasPalette = true,
+              paletteName = item.name,
+              paletteColors = pal,
+            )
+          }
+          else -> {
+            val paletteItem = overridePaletteItem ?: findMatchingPalette(item, catalog)
+            val paletteBytes = paletteItem?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
+            val palette = paletteBytes?.let { UncompressedImageDecoder.parseActPalette(it) }
+            val (inferredFmt, inferredW, inferredH) =
+              UncompressedImageDecoder.inferRawFormatAndSize(bytes.size, hasPalette = palette != null)
 
-          val w = overrideWidth ?: inferredW
-          val h = overrideHeight ?: inferredH
-          val fmt = overrideFormat ?: inferredFmt
-          UncompressedImageDecoder.decodeRaw(
-            name = item.name,
-            bytes = bytes,
-            width = w,
-            height = h,
-            format = fmt,
-            palette = palette,
-            paletteName = paletteItem?.name,
-            opaBytes = opaBytes,
-            opaName = opaItem?.name,
-            opaAsPaintMask = opaAsPaintMask,
-            paintHsvShift = paintHsvShift,
-            paintPreviewRgb = paintPreviewRgb,
-          )
+            val w = overrideWidth ?: inferredW
+            val h = overrideHeight ?: inferredH
+            val fmt = overrideFormat ?: inferredFmt
+            UncompressedImageDecoder.decodeRaw(
+              name = item.name,
+              bytes = bytes,
+              width = w,
+              height = h,
+              format = fmt,
+              palette = palette,
+              paletteName = paletteItem?.name,
+              opaBytes = opaBytes,
+              opaName = opaItem?.name,
+              opaAsPaintMask = opaAsPaintMask,
+              paintHsvShift = paintHsvShift,
+              paintPreviewRgb = paintPreviewRgb,
+            )
+          }
         }
-      }
+      }.getOrNull()
     }
 
   suspend fun decodeAudio(
@@ -1387,13 +1402,19 @@ class EvoContentRepository(private val context: Context) {
             catalog.firstOrNull { it.type == EvoAssetType.PALETTE_ACT && it.name.equals(palName, ignoreCase = true) }
           }
         val decoded =
-          decodeTextureAuto(
-            item = texItem,
-            catalog = catalog,
-            overridePaletteItem = palItem,
-            applyOpa = false,
-          )
-        if (decoded != null) {
+          runCatching {
+            decodeTextureAuto(
+              item = texItem,
+              catalog = catalog,
+              overridePaletteItem = palItem,
+              applyOpa = false,
+            )
+          }.getOrNull()
+        if (decoded != null &&
+          decoded.width > 0 &&
+          decoded.height > 0 &&
+          decoded.argbPixels.size >= decoded.width * decoded.height
+        ) {
           return@withContext applyTimeTintIfNeeded(decoded, timeOfDay)
         }
       }
@@ -1431,11 +1452,19 @@ class EvoContentRepository(private val context: Context) {
             }
         val decoded =
           if (asset != null) {
-            decodeTextureAuto(asset, catalog, applyOpa = true)
+            runCatching { decodeTextureAuto(asset, catalog, applyOpa = true) }.getOrNull()
           } else {
             null
           }
-        return if (decoded != null) convertDarkKeyToAlphaIfOpaque(decoded) else fallback()
+        return if (decoded != null &&
+          decoded.width > 0 &&
+          decoded.height > 0 &&
+          decoded.argbPixels.size >= decoded.width * decoded.height
+        ) {
+          convertDarkKeyToAlphaIfOpaque(decoded)
+        } else {
+          fallback()
+        }
       }
 
       WeatherSpriteTextures(
@@ -1473,7 +1502,7 @@ class EvoContentRepository(private val context: Context) {
             it.type == EvoAssetType.AUDIO_WAV && it.name.contains("rain4", ignoreCase = true)
           }
           ?: return@withContext null
-      decodeAudio(item)
+      runCatching { decodeAudio(item) }.getOrNull()
     }
 
   private fun findMatchingPalette(rawItem: EvoAssetItem, catalog: List<EvoAssetItem>): EvoAssetItem? {
