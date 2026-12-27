@@ -346,6 +346,8 @@ fun Evo4x4StudioApp(
                 },
                 onChangeSurfaceMode = { mode -> viewModel.setTerrainSurfaceMode(mode) },
                 onChangeSubdivision = { sub -> viewModel.setTerrainSubdivision(sub) },
+                onChangeSkyboxProjection = { proj -> viewModel.setSkyboxProjection(proj) },
+                onChangeSkyboxPreset = { preset -> viewModel.setSkyboxWeatherPreset(preset) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
               )
             }

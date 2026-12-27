@@ -112,6 +112,9 @@ data class EvoStudioUiState(
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
   val freeCameraHeightOffset: Float = 1.6f,
+  val skyboxProjection: com.example.model.SkyboxProjection = com.example.model.SkyboxProjection.CYLINDER,
+  val skyboxWeatherPreset: com.example.model.SkyboxWeatherPreset = com.example.model.SkyboxWeatherPreset.DAY,
+  val activeSkyboxTexture: DecodedTexture? = null,
 
   // Test Drive State (.TRK physics simulation on active track)
   val drivePhysicsProfile: TruckPhysicsProfile = TruckPhysicsProfile.fromSpec(null),
@@ -1558,6 +1561,65 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           it.name.equals(catalog.sourceFileName, ignoreCase = true)
       } ?: return
     openAsset(item, onNavigateRoute)
+  }
+
+  fun setSkyboxWeatherPreset(preset: com.example.model.SkyboxWeatherPreset) {
+    viewModelScope.launch {
+      val st = _uiState.value
+      val catalog = st.catalog
+      val item = catalog.firstOrNull { it.name.equals(preset.textureName, ignoreCase = true) }
+      val decoded = if (item != null) {
+        repository.decodeTextureAuto(item, catalog, applyOpa = false)
+      } else {
+        null
+      }
+      val finalTex = decoded ?: createProceduralSkyboxTexture(preset)
+      _uiState.update {
+        it.copy(
+          skyboxWeatherPreset = preset,
+          activeSkyboxTexture = finalTex,
+          statusBanner = "Applied skybox preset: ${preset.label} (${preset.textureName})",
+        )
+      }
+    }
+  }
+
+  fun setSkyboxProjection(projection: com.example.model.SkyboxProjection) {
+    _uiState.update { it.copy(skyboxProjection = projection) }
+  }
+
+  private fun createProceduralSkyboxTexture(preset: com.example.model.SkyboxWeatherPreset): DecodedTexture {
+    val w = 512
+    val h = 256
+    val pixels = IntArray(w * h)
+    val (topR, topG, topB, botR, botG, botB) = when (preset) {
+      com.example.model.SkyboxWeatherPreset.DAY -> listOf(0.25f, 0.52f, 0.88f, 0.75f, 0.85f, 0.95f)
+      com.example.model.SkyboxWeatherPreset.DUSK -> listOf(0.42f, 0.22f, 0.55f, 0.95f, 0.55f, 0.28f)
+      com.example.model.SkyboxWeatherPreset.NIGHT -> listOf(0.02f, 0.03f, 0.08f, 0.12f, 0.15f, 0.25f)
+      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> listOf(0.35f, 0.40f, 0.48f, 0.65f, 0.70f, 0.75f)
+      com.example.model.SkyboxWeatherPreset.FOG -> listOf(0.60f, 0.65f, 0.70f, 0.82f, 0.85f, 0.88f)
+    }
+    for (y in 0 until h) {
+      val v = y.toFloat() / (h - 1)
+      val r = (topR + (botR - topR) * v).coerceIn(0f, 1f)
+      val g = (topG + (botG - topG) * v).coerceIn(0f, 1f)
+      val b = (topB + (botB - topB) * v).coerceIn(0f, 1f)
+      val color = (0xFF shl 24) or ((r * 255).toInt() shl 16) or ((g * 255).toInt() shl 8) or (b * 255).toInt()
+      for (x in 0 until w) {
+        pixels[y * w + x] = color
+      }
+    }
+    return DecodedTexture(
+      name = preset.textureName,
+      formatLabel = "Procedural Skybox (${preset.label})",
+      width = w,
+      height = h,
+      argbPixels = pixels,
+      hasPalette = false,
+      paletteName = null,
+      paletteColors = null,
+      hasAlphaChannel = false,
+    )
   }
 
   override fun onCleared() {

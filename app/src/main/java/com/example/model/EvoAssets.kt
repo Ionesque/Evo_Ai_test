@@ -603,3 +603,18 @@ data class EvoPartsCatalog(
   val rawNotes: String = "",
 )
 
+enum class SkyboxProjection(val label: String) {
+  CUBE("Cube"),
+  CYLINDER("Cylinder"),
+  SPHERE("Sphere"),
+}
+
+enum class SkyboxWeatherPreset(val label: String, val textureName: String) {
+  DAY("Day", "Cloudsky.raw"),
+  DUSK("Dusk", "dusksky.raw"),
+  NIGHT("Night", "nitesky.raw"),
+  RAIN("Rain", "rainsky.raw"),
+  SNOW("Snow", "rainsky.raw"),
+  FOG("Fog", "defsky.raw"),
+}
+

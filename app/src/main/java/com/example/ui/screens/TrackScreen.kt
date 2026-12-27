@@ -78,6 +78,8 @@ fun TrackScreen(
   onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
+  onChangeSkyboxProjection: (com.example.model.SkyboxProjection) -> Unit,
+  onChangeSkyboxPreset: (com.example.model.SkyboxWeatherPreset) -> Unit,
   onOpenSource: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -122,6 +124,8 @@ fun TrackScreen(
         freeCameraYawDeg = uiState.freeCameraYawDeg,
         freeCameraPitchDeg = uiState.freeCameraPitchDeg,
         freeCameraHeightOffset = uiState.freeCameraHeightOffset,
+        skyboxProjection = uiState.skyboxProjection,
+        skyboxTexture = uiState.activeSkyboxTexture,
         modifier = Modifier.fillMaxSize().testTag("track_gl_viewport"),
       )
     }
@@ -399,6 +403,8 @@ fun TrackScreen(
             onChangeDistantTexSize = onChangeDistantTexSize,
             onChangeSubdivision = onChangeSubdivision,
             onChangeSurfaceMode = onChangeSurfaceMode,
+            onChangeSkyboxProjection = onChangeSkyboxProjection,
+            onChangeSkyboxPreset = onChangeSkyboxPreset,
             onToggleCameraCulling = onToggleCameraCulling,
             onResetDefaults = onResetGraphicsDefaults,
             onClose = { showGraphicsSheet = false },

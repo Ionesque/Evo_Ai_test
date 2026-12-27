@@ -312,16 +312,21 @@ object EndlessTerrainBuilder {
             val u11 = bilerp(uvCorners[0], uvCorners[2], uvCorners[4], uvCorners[6], fx1, fz1)
             val v11 = bilerp(uvCorners[1], uvCorners[3], uvCorners[5], uvCorners[7], fx1, fz1)
 
+            val n00 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+            val n10 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+            val n01 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+            val n11 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+
             if (useDiag00To11) {
-              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx0, wy01, wz1, u01, v01, wx1, wy11, wz1, u11, v11, colR, colG, colB)
-              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx1, wy11, wz1, u11, v11, wx1, wy10, wz0, u10, v10, colR, colG, colB)
+              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, colR, colG, colB)
+              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, colR, colG, colB)
 
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy11, wz1)
             } else {
-              tIdx = writeTriFlat(triFloats, tIdx, wx0, wy00, wz0, u00, v00, wx0, wy01, wz1, u01, v01, wx1, wy10, wz0, u10, v10, colR, colG, colB)
-              tIdx = writeTriFlat(triFloats, tIdx, wx1, wy10, wz0, u10, v10, wx0, wy01, wz1, u01, v01, wx1, wy11, wz1, u11, v11, colR, colG, colB)
+              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, colR, colG, colB)
+              tIdx = writeTriSmooth(triFloats, tIdx, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, colR, colG, colB)
 
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
@@ -353,17 +358,22 @@ object EndlessTerrainBuilder {
           val u0 = worldTx * invGrid
           val u1 = (worldTx + 1) * invGrid
 
+          val n00 = computeVertexNormal(terrain, worldTx, worldTz)
+          val n10 = computeVertexNormal(terrain, worldTx + 1, worldTz)
+          val n01 = computeVertexNormal(terrain, worldTx, worldTz + 1)
+          val n11 = computeVertexNormal(terrain, worldTx + 1, worldTz + 1)
+
           val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
           if (useDiag00To11) {
-            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx0, y01, wz1, u0, v1, wx1, y11, wz1, u1, v1, 1f, 1f, 1f)
-            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx1, y11, wz1, u1, v1, wx1, y10, wz0, u1, v0, 1f, 1f, 1f)
+            dtIdx = writeTriSmooth(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, n00.first, n00.second, n00.third, wx0, y01, wz1, u0, v1, n01.first, n01.second, n01.third, wx1, y11, wz1, u1, v1, n11.first, n11.second, n11.third, 1f, 1f, 1f)
+            dtIdx = writeTriSmooth(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, n00.first, n00.second, n00.third, wx1, y11, wz1, u1, v1, n11.first, n11.second, n11.third, wx1, y10, wz0, u1, v0, n10.first, n10.second, n10.third, 1f, 1f, 1f)
 
             dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y10, wz0)
             dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx0, y01, wz1)
             dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y11, wz1)
           } else {
-            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, wx0, y01, wz1, u0, v1, wx1, y10, wz0, u1, v0, 1f, 1f, 1f)
-            dtIdx = writeTriFlat(distantTriFloats, dtIdx, wx1, y10, wz0, u1, v0, wx0, y01, wz1, u0, v1, wx1, y11, wz1, u1, v1, 1f, 1f, 1f)
+            dtIdx = writeTriSmooth(distantTriFloats, dtIdx, wx0, y00, wz0, u0, v0, n00.first, n00.second, n00.third, wx0, y01, wz1, u0, v1, n01.first, n01.second, n01.third, wx1, y10, wz0, u1, v0, n10.first, n10.second, n10.third, 1f, 1f, 1f)
+            dtIdx = writeTriSmooth(distantTriFloats, dtIdx, wx1, y10, wz0, u1, v0, n10.first, n10.second, n10.third, wx0, y01, wz1, u0, v1, n01.first, n01.second, n01.third, wx1, y11, wz1, u1, v1, n11.first, n11.second, n11.third, 1f, 1f, 1f)
 
             dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx1, y10, wz0)
             dwIdx = writeEdgeRaw(distantWireFloats, dwIdx, wx0, y00, wz0, wx0, y01, wz1)
@@ -459,32 +469,36 @@ object EndlessTerrainBuilder {
     )
   }
 
-  private fun writeTriFlat(
+  private fun computeVertexNormal(
+    terrain: TrackTerrainData,
+    worldTx: Int,
+    worldTz: Int,
+  ): Triple<Float, Float, Float> {
+    val hL = terrain.heightAt(worldTx - 1, worldTz)
+    val hR = terrain.heightAt(worldTx + 1, worldTz)
+    val hD = terrain.heightAt(worldTx, worldTz - 1)
+    val hU = terrain.heightAt(worldTx, worldTz + 1)
+    val dhdx = (hR - hL) * 0.5f * HEIGHT_WORLD_SCALE
+    val dhdz = (hU - hD) * 0.5f * HEIGHT_WORLD_SCALE
+    val nx = -dhdx
+    val ny = TILE_WORLD_SIZE * 1.6f
+    val nz = -dhdz
+    val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-4f)
+    return Triple(nx / len, ny / len, nz / len)
+  }
+
+  private fun writeTriSmooth(
     arr: FloatArray,
     startIdx: Int,
-    ax: Float, ay: Float, az: Float, au: Float, av: Float,
-    bx: Float, by: Float, bz: Float, bu: Float, bv: Float,
-    cx: Float, cy: Float, cz: Float, cu: Float, cv: Float,
+    ax: Float, ay: Float, az: Float, au: Float, av: Float, anx: Float, any: Float, anz: Float,
+    bx: Float, by: Float, bz: Float, bu: Float, bv: Float, bnx: Float, bny: Float, bnz: Float,
+    cx: Float, cy: Float, cz: Float, cu: Float, cv: Float, cnx: Float, cny: Float, cnz: Float,
     colR: Float, colG: Float, colB: Float,
   ): Int {
-    val ux = bx - ax
-    val uy = by - ay
-    val uz = bz - az
-    val vx = cx - ax
-    val vy = cy - ay
-    val vz = cz - az
-    val rnx = uy * vz - uz * vy
-    val rny = uz * vx - ux * vz
-    val rnz = ux * vy - uy * vx
-    val len = sqrt(rnx * rnx + rny * rny + rnz * rnz).coerceAtLeast(1e-4f)
-    val nx = rnx / len
-    val ny = rny / len
-    val nz = rnz / len
-
     var i = startIdx
-    arr[i++] = ax; arr[i++] = ay; arr[i++] = az; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = au; arr[i++] = av; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
-    arr[i++] = bx; arr[i++] = by; arr[i++] = bz; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = bu; arr[i++] = bv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
-    arr[i++] = cx; arr[i++] = cy; arr[i++] = cz; arr[i++] = nx; arr[i++] = ny; arr[i++] = nz; arr[i++] = cu; arr[i++] = cv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
+    arr[i++] = ax; arr[i++] = ay; arr[i++] = az; arr[i++] = anx; arr[i++] = any; arr[i++] = anz; arr[i++] = au; arr[i++] = av; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
+    arr[i++] = bx; arr[i++] = by; arr[i++] = bz; arr[i++] = bnx; arr[i++] = bny; arr[i++] = bnz; arr[i++] = bu; arr[i++] = bv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
+    arr[i++] = cx; arr[i++] = cy; arr[i++] = cz; arr[i++] = cnx; arr[i++] = cny; arr[i++] = cnz; arr[i++] = cu; arr[i++] = cv; arr[i++] = colR; arr[i++] = colG; arr[i++] = colB
     return i
   }
 

@@ -30,6 +30,7 @@ import com.example.model.EvoBlendMode
 import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
 import com.example.model.SuspensionType
+import com.example.model.SkyboxProjection
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackPropAssets
@@ -173,6 +174,8 @@ fun Evo3DViewport(
   previewHeadlightsEnabled: Boolean = false,
   previewFogLightsInstalled: Boolean = false,
   previewDrivingLightsInstalled: Boolean = false,
+  skyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER,
+  skyboxTexture: DecodedTexture? = null,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
@@ -245,6 +248,8 @@ fun Evo3DViewport(
     previewHeadlightsEnabled = previewHeadlightsEnabled,
     previewFogLightsInstalled = previewFogLightsInstalled,
     previewDrivingLightsInstalled = previewDrivingLightsInstalled,
+    skyboxProjection = skyboxProjection,
+    skyboxTexture = skyboxTexture,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -514,6 +519,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var markerVertexBuffer: FloatBuffer? = null
   private var markerVertexCount = 0
 
+  private var skyVertexBuffer: FloatBuffer? = null
+  private var skyVertexCount = 0
+  private var skyGlTextureId = 0
+  private var pendingSkyboxTexture: DecodedTexture? = null
+  private var pendingSkyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER
+  private var skyTexDirty = false
+  private var skyGeomDirty = false
+  private var currentSkyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER
+
   private var isTrackScene = false
 
   private val projMatrix = FloatArray(16)
@@ -522,6 +536,105 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private val playerModelMatrix = FloatArray(16)
   private val mvpMatrix = FloatArray(16)
   private val tempMatrix = FloatArray(16)
+
+  private fun buildSkyboxGeometry(projection: SkyboxProjection) {
+    val verts = mutableListOf<Float>()
+    val r = 85f
+    val floatsPerVert = 11
+
+    fun addVertex(x: Float, y: Float, z: Float, u: Float, v: Float) {
+      verts += listOf(x, y, z, 0f, 1f, 0f, u, v, 1f, 1f, 1f)
+    }
+
+    when (projection) {
+      SkyboxProjection.CYLINDER -> {
+        val slices = 32
+        val stacks = 8
+        val h = 70f
+        for (st in 0 until stacks) {
+          val v0 = st.toFloat() / stacks
+          val v1 = (st + 1).toFloat() / stacks
+          val y0 = h * (0.5f - v0)
+          val y1 = h * (0.5f - v1)
+          for (sl in 0 until slices) {
+            val a0 = (sl.toFloat() / slices) * 2f * Math.PI.toFloat()
+            val a1 = ((sl + 1).toFloat() / slices) * 2f * Math.PI.toFloat()
+            val u0 = sl.toFloat() / slices
+            val u1 = (sl + 1).toFloat() / slices
+
+            val x00 = r * sin(a0); val z00 = r * cos(a0)
+            val x10 = r * sin(a1); val z10 = r * cos(a1)
+
+            addVertex(x00, y0, z00, u0, v0)
+            addVertex(x10, y0, z10, u1, v0)
+            addVertex(x10, y1, z10, u1, v1)
+
+            addVertex(x00, y0, z00, u0, v0)
+            addVertex(x10, y1, z10, u1, v1)
+            addVertex(x00, y1, z00, u0, v1)
+          }
+        }
+      }
+      SkyboxProjection.SPHERE -> {
+        val sectors = 32
+        val stacks = 16
+        for (i in 0 until stacks) {
+          val lat0 = Math.PI.toFloat() * (-0.5f + i.toFloat() / stacks)
+          val lat1 = Math.PI.toFloat() * (-0.5f + (i + 1).toFloat() / stacks)
+          val v0 = i.toFloat() / stacks
+          val v1 = (i + 1).toFloat() / stacks
+
+          for (j in 0 until sectors) {
+            val lon0 = 2f * Math.PI.toFloat() * (j.toFloat() / sectors)
+            val lon1 = 2f * Math.PI.toFloat() * ((j + 1).toFloat() / sectors)
+            val u0 = j.toFloat() / sectors
+            val u1 = (j + 1).toFloat() / sectors
+
+            val x00 = r * cos(lat0) * sin(lon0); val y00 = r * sin(lat0); val z00 = r * cos(lat0) * cos(lon0)
+            val x10 = r * cos(lat0) * sin(lon1); val y10 = r * sin(lat0); val z10 = r * cos(lat0) * cos(lon1)
+            val x01 = r * cos(lat1) * sin(lon0); val y01 = r * sin(lat1); val z01 = r * cos(lat1) * cos(lon0)
+            val x11 = r * cos(lat1) * sin(lon1); val y11 = r * sin(lat1); val z11 = r * cos(lat1) * cos(lon1)
+
+            addVertex(x00, y00, z00, u0, v0)
+            addVertex(x10, y00, z10, u1, v0)
+            addVertex(x11, y11, z11, u1, v1)
+
+            addVertex(x00, y00, z00, u0, v0)
+            addVertex(x11, y11, z11, u1, v1)
+            addVertex(x01, y01, z01, u0, v1)
+          }
+        }
+      }
+      SkyboxProjection.CUBE -> {
+        val hs = 75f
+        val faces = listOf(
+          listOf(-hs, -hs, hs, 0f, 1f, hs, -hs, hs, 1f, 1f, hs, hs, hs, 1f, 0f, -hs, -hs, hs, 0f, 1f, hs, hs, hs, 1f, 0f, -hs, hs, hs, 0f, 0f),
+          listOf(hs, -hs, -hs, 0f, 1f, -hs, -hs, -hs, 1f, 1f, -hs, hs, -hs, 1f, 0f, hs, -hs, -hs, 0f, 1f, -hs, hs, -hs, 1f, 0f, hs, hs, -hs, 0f, 0f),
+          listOf(-hs, -hs, -hs, 0f, 1f, -hs, -hs, hs, 1f, 1f, -hs, hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 1f, -hs, hs, hs, 1f, 0f, -hs, hs, -hs, 0f, 0f),
+          listOf(hs, -hs, hs, 0f, 1f, hs, -hs, -hs, 1f, 1f, hs, hs, -hs, 1f, 0f, hs, -hs, hs, 0f, 1f, hs, hs, -hs, 1f, 0f, hs, hs, hs, 0f, 0f),
+          listOf(-hs, hs, hs, 0f, 1f, hs, hs, hs, 1f, 1f, hs, hs, -hs, 1f, 0f, -hs, hs, hs, 0f, 1f, hs, hs, -hs, 1f, 0f, -hs, hs, -hs, 0f, 0f),
+          listOf(-hs, -hs, -hs, 0f, 1f, hs, -hs, -hs, 1f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 0f)
+        )
+        for (f in faces) {
+          for (i in 0 until 6) {
+            val base = i * 5
+            addVertex(f[base + 0], f[base + 1], f[base + 2], f[base + 3], f[base + 4])
+          }
+        }
+      }
+    }
+    skyVertexBuffer = allocateFloatBuffer(verts.toFloatArray())
+    skyVertexCount = verts.size / floatsPerVert
+  }
+
+  private fun uploadSkyboxTexture(texture: DecodedTexture?) {
+    if (skyGlTextureId != 0) {
+      GLES20.glDeleteTextures(1, intArrayOf(skyGlTextureId), 0)
+      skyGlTextureId = 0
+    }
+    if (texture == null) return
+    skyGlTextureId = uploadSingleBitmapTexture(texture)
+  }
 
   fun shutdown() {
     bgBuildExecutor.shutdownNow()
@@ -572,6 +685,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     previewHeadlightsEnabled: Boolean = false,
     previewFogLightsInstalled: Boolean = false,
     previewDrivingLightsInstalled: Boolean = false,
+    skyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER,
+    skyboxTexture: DecodedTexture? = null,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate

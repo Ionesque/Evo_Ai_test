@@ -69,6 +69,8 @@ fun TerrainGraphicsSettingsSheet(
   onChangeDistantTexSize: (Int) -> Unit,
   onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
+  onChangeSkyboxProjection: (com.example.model.SkyboxProjection) -> Unit,
+  onChangeSkyboxPreset: (com.example.model.SkyboxWeatherPreset) -> Unit,
   onToggleCameraCulling: () -> Unit,
   onResetDefaults: () -> Unit,
   onClose: () -> Unit,
@@ -144,6 +146,48 @@ fun TerrainGraphicsSettingsSheet(
           modifier = Modifier.testTag("terrain_graphics_close_button"),
         ) {
           Icon(Icons.Default.Close, contentDescription = "Close graphics settings", modifier = Modifier.size(20.dp))
+        }
+      }
+
+      HorizontalDivider()
+
+      // Skybox Projection & Weather Presets
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SettingHeaderRow(
+          title = "Skybox & Weather",
+          badge = uiState.skyboxWeatherPreset.label,
+          badgeColor = TrailAmber,
+          subtitle = "Projection & atmosphere presets",
+        )
+        Text("Projection Mode", style = MaterialTheme.typography.labelMedium)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          com.example.model.SkyboxProjection.entries.forEach { proj ->
+            FilterChip(
+              selected = uiState.skyboxProjection == proj,
+              onClick = { onChangeSkyboxProjection(proj) },
+              label = { Text(proj.label) },
+              modifier = Modifier.testTag("skybox_proj_${proj.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Text("Weather / Time of Day", style = MaterialTheme.typography.labelMedium)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          com.example.model.SkyboxWeatherPreset.entries.forEach { preset ->
+            FilterChip(
+              selected = uiState.skyboxWeatherPreset == preset,
+              onClick = { onChangeSkyboxPreset(preset) },
+              label = { Text(preset.label) },
+              modifier = Modifier.testTag("skybox_preset_${preset.name.lowercase()}"),
+            )
+          }
         }
       }
 
