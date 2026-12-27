@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -30,12 +31,14 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
@@ -69,6 +72,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
+import com.example.model.SkyboxProjection
+import com.example.model.TerrainSurfaceMode
+import com.example.model.TimeOfDay
+import com.example.model.WeatherType
 import com.example.render.Evo3DViewport
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.SageTeal
@@ -95,6 +102,18 @@ fun TestDriveScreen(
   onToggleHeadlights: () -> Unit,
   onToggleChaseCamera: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
+  onChangeTerrainRadius: (Int) -> Unit,
+  onChangeDistantRadius: (Int) -> Unit,
+  onChangeDetailTexSize: (Int) -> Unit,
+  onChangeDistantTexSize: (Int) -> Unit,
+  onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
+  onChangeSkyboxProjection: (SkyboxProjection) -> Unit,
+  onChangeTimeOfDay: (TimeOfDay) -> Unit,
+  onChangeWeather: (WeatherType) -> Unit,
+  onChangeRainDropCount: (Int) -> Unit,
+  onChangeSnowFlakeCount: (Int) -> Unit,
+  onToggleCameraCulling: () -> Unit,
+  onResetGraphicsDefaults: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val truckItems =
@@ -117,6 +136,7 @@ fun TestDriveScreen(
   var throttlePressed by remember { mutableStateOf(false) }
   var brakePressed by remember { mutableStateOf(false) }
   var pickerTarget by remember { mutableStateOf<DrivePickerTarget?>(null) }
+  var showGraphicsSheet by remember(activeTrack?.name) { mutableStateOf(false) }
 
   val latestOnStep by rememberUpdatedState(onStepDrive)
 
@@ -195,6 +215,11 @@ fun TestDriveScreen(
         chaseCameraEnabled = uiState.driveChaseCameraEnabled,
         skyboxProjection = uiState.skyboxProjection,
         skyboxTexture = uiState.activeSkyboxTexture,
+        timeOfDay = uiState.timeOfDay,
+        weather = uiState.weather,
+        rainDropCount = uiState.rainDropCount,
+        snowFlakeCount = uiState.snowFlakeCount,
+        weatherTextures = uiState.weatherSpriteTextures,
         modifier = Modifier.fillMaxSize().testTag("drive_gl_viewport"),
       )
     }
@@ -381,58 +406,113 @@ fun TestDriveScreen(
       }
     }
 
-    // Bottom Telemetry + Multi-Touch Steer & Pedals
-    if (hasDrivableTerrain) {
+    // Bottom Graphics Drawer + Telemetry + Multi-Touch Steer & Pedals
+    if (hasDrivableTerrain && activeTrack != null) {
       Column(
         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        // Multi-touch Driving Controls: Left Steer Slider Pad, Right Brake/Rev + Gas Pedals
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.Bottom,
-        ) {
-          SteeringBarControl(
-            steerValue = steerInput,
-            onSteerChanged = { steerInput = it },
-            modifier = Modifier.width(172.dp).testTag("drive_steer_pad"),
+        AnimatedVisibility(visible = showGraphicsSheet) {
+          TerrainGraphicsSettingsSheet(
+            track = activeTrack,
+            uiState = uiState,
+            onChangeDetailDistance = onChangeTerrainRadius,
+            onChangeDistantDistance = onChangeDistantRadius,
+            onChangeDetailTexSize = onChangeDetailTexSize,
+            onChangeDistantTexSize = onChangeDistantTexSize,
+            onChangeSurfaceMode = onChangeSurfaceMode,
+            onChangeSkyboxProjection = onChangeSkyboxProjection,
+            onChangeTimeOfDay = onChangeTimeOfDay,
+            onChangeWeather = onChangeWeather,
+            onChangeRainDropCount = onChangeRainDropCount,
+            onChangeSnowFlakeCount = onChangeSnowFlakeCount,
+            onToggleCameraCulling = onToggleCameraCulling,
+            onResetDefaults = onResetGraphicsDefaults,
+            onClose = { showGraphicsSheet = false },
           )
+        }
 
+        AnimatedVisibility(visible = !showGraphicsSheet) {
+          // Multi-touch Driving Controls: Left Steer Slider Pad, Right Brake/Rev + Gas Pedals
           Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Bottom,
           ) {
-            PedalHoldButton(
-              label = if (driveState.speedFtPerSec > 2.5f) "BRAKE" else "REV",
-              active = brakePressed,
-              activeColor = SignalCrimson,
-              contentDesc = "Brake or reverse pedal",
-              onPressedChanged = { brakePressed = it },
-              modifier = Modifier.testTag("drive_brake_button"),
+            SteeringBarControl(
+              steerValue = steerInput,
+              onSteerChanged = { steerInput = it },
+              modifier = Modifier.width(172.dp).testTag("drive_steer_pad"),
             )
-            PedalHoldButton(
-              label = "GAS",
-              active = throttlePressed,
-              activeColor = SageTeal,
-              contentDesc = "Throttle gas pedal",
-              onPressedChanged = { throttlePressed = it },
-              modifier = Modifier.testTag("drive_throttle_button"),
-            )
+
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalAlignment = Alignment.Bottom,
+            ) {
+              PedalHoldButton(
+                label = if (driveState.speedFtPerSec > 2.5f) "BRAKE" else "REV",
+                active = brakePressed,
+                activeColor = SignalCrimson,
+                contentDesc = "Brake or reverse pedal",
+                onPressedChanged = { brakePressed = it },
+                modifier = Modifier.testTag("drive_brake_button"),
+              )
+              PedalHoldButton(
+                label = "GAS",
+                active = throttlePressed,
+                activeColor = SageTeal,
+                contentDesc = "Throttle gas pedal",
+                onPressedChanged = { throttlePressed = it },
+                modifier = Modifier.testTag("drive_throttle_button"),
+              )
+            }
           }
         }
 
-        // Live Telemetry Strip
+        // Live Telemetry Strip + Bottom Graphics Menu Action
         Surface(
           shape = MaterialTheme.shapes.medium,
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              val isFrozenIce = uiState.weather == WeatherType.SNOW && activeTrack.hasActiveWaterPlane
+              Text(
+                text =
+                  if (isFrozenIce) {
+                    "${uiState.timeOfDay.label} • ${uiState.weather.label} • Frozen Water"
+                  } else {
+                    "${uiState.timeOfDay.label} • ${uiState.weather.label} (${uiState.weather.fogStartUnits.toInt()}–${uiState.weather.fogEndUnits.toInt()}u)"
+                  },
+                style = MaterialTheme.typography.labelMedium,
+                color = SageTeal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              FilterChip(
+                selected = showGraphicsSheet,
+                onClick = { showGraphicsSheet = !showGraphicsSheet },
+                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Graphics") },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                  ),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("drive_bottom_graphics_button"),
+              )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,

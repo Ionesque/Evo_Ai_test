@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,13 +42,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
-import com.example.model.TerrainSubdivision
+import com.example.model.SkyboxProjection
 import com.example.model.TerrainSurfaceMode
-import com.example.render.EndlessTerrainBuilder
+import com.example.model.TimeOfDay
+import com.example.model.WeatherType
 import com.example.render.Evo3DViewport
 import com.example.render.TerrainCullStats
 import com.example.render.TerrainSplineProcessor
@@ -77,9 +82,11 @@ fun TrackScreen(
   onToggleFreeCamera: () -> Unit,
   onStepFreeCamera: (Float, Float, Float, Float, Float, Float) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
-  onChangeSubdivision: (TerrainSubdivision) -> Unit,
-  onChangeSkyboxProjection: (com.example.model.SkyboxProjection) -> Unit,
-  onChangeSkyboxPreset: (com.example.model.SkyboxWeatherPreset) -> Unit,
+  onChangeSkyboxProjection: (SkyboxProjection) -> Unit,
+  onChangeTimeOfDay: (TimeOfDay) -> Unit,
+  onChangeWeather: (WeatherType) -> Unit,
+  onChangeRainDropCount: (Int) -> Unit,
+  onChangeSnowFlakeCount: (Int) -> Unit,
   onOpenSource: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -126,6 +133,11 @@ fun TrackScreen(
         freeCameraHeightOffset = uiState.freeCameraHeightOffset,
         skyboxProjection = uiState.skyboxProjection,
         skyboxTexture = uiState.activeSkyboxTexture,
+        timeOfDay = uiState.timeOfDay,
+        weather = uiState.weather,
+        rainDropCount = uiState.rainDropCount,
+        snowFlakeCount = uiState.snowFlakeCount,
+        weatherTextures = uiState.weatherSpriteTextures,
         modifier = Modifier.fillMaxSize().testTag("track_gl_viewport"),
       )
     }
@@ -269,24 +281,6 @@ fun TrackScreen(
                 }
                 item {
                   FilterChip(
-                    selected = showGraphicsSheet,
-                    onClick = {
-                      val next = !showGraphicsSheet
-                      showGraphicsSheet = next
-                      if (next) showTrackPanel = false
-                    },
-                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Graphics") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    modifier = Modifier.testTag("track_graphics_settings_chip"),
-                  )
-                }
-                item {
-                  FilterChip(
                     selected = showTrackPanel,
                     onClick = {
                       val next = !showTrackPanel
@@ -401,10 +395,12 @@ fun TrackScreen(
             onChangeDistantDistance = onChangeDistantRadius,
             onChangeDetailTexSize = onChangeDetailTexSize,
             onChangeDistantTexSize = onChangeDistantTexSize,
-            onChangeSubdivision = onChangeSubdivision,
             onChangeSurfaceMode = onChangeSurfaceMode,
             onChangeSkyboxProjection = onChangeSkyboxProjection,
-            onChangeSkyboxPreset = onChangeSkyboxPreset,
+            onChangeTimeOfDay = onChangeTimeOfDay,
+            onChangeWeather = onChangeWeather,
+            onChangeRainDropCount = onChangeRainDropCount,
+            onChangeSnowFlakeCount = onChangeSnowFlakeCount,
             onToggleCameraCulling = onToggleCameraCulling,
             onResetDefaults = onResetGraphicsDefaults,
             onClose = { showGraphicsSheet = false },
@@ -423,7 +419,6 @@ fun TrackScreen(
             onToggleWaypoints = onToggleTrackWaypoints,
             onToggleCollisionBoxes = onToggleCollisionBoxes,
             onChangeSurfaceMode = onChangeSurfaceMode,
-            onChangeSubdivision = onChangeSubdivision,
             onOpenGraphicsSettings = {
               showTrackPanel = false
               showGraphicsSheet = true
@@ -434,44 +429,89 @@ fun TrackScreen(
 
         Surface(
           shape = MaterialTheme.shapes.medium,
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             if (activeTrack.terrainData != null) {
-              val effMode = TerrainSplineProcessor.resolveEffectiveMode(uiState.terrainSurfaceMode, activeTrack.sitVersion)
-              val effSteps =
-                EndlessTerrainBuilder.effectiveSubdivisionSteps(effMode, uiState.terrainSubdivision)
-              TrackTelemetryStat("RANGE", "${uiState.terrainRenderRadius}/${uiState.terrainDistantRadius}", SageTeal)
-              TrackTelemetryStat("RES", "${effSteps}× ${uiState.terrainDetailTexSize}p", TelemetryBlue)
-              TrackTelemetryStat("FAR TEX", "${uiState.terrainDistantTexSize}", TrailAmber)
-              TrackTelemetryStat(
-                "CULLED",
-                if (uiState.terrainCameraCullingEnabled) "${uiState.terrainCullStats.culledPercent}%" else "OFF",
-                SageTeal,
-              )
-              TrackTelemetryStat(
-                "SMF",
-                if (activeTrack.totalUniquePropModelCount > 0) {
-                  "${activeTrack.loadedPropModelCount}/${activeTrack.totalUniquePropModelCount}"
-                } else {
-                  "${activeTrack.placedObjects.size}"
-                },
-                MaterialTheme.colorScheme.onSurface,
-              )
-            } else {
-              TrackTelemetryStat("GRID", "${activeTrack.terrainGridSize}²", SageTeal)
-              TrackTelemetryStat(
-                "HEIGHTMAP",
-                if (activeTrack.hasRealHeightmap) "RAW" else "CONTOUR",
-                TrailAmber,
-              )
-              TrackTelemetryStat("PROPS", "${activeTrack.placedObjects.size}", TelemetryBlue)
-              TrackTelemetryStat("WAYPOINTS", "${activeTrack.waypoints.size}", MaterialTheme.colorScheme.onSurface)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "${uiState.timeOfDay.label} • ${uiState.weather.label} (${uiState.weather.fogStartUnits.toInt()}–${uiState.weather.fogEndUnits.toInt()}u)",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = SageTeal,
+                  fontWeight = FontWeight.Medium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                  selected = showGraphicsSheet,
+                  onClick = {
+                    val next = !showGraphicsSheet
+                    showGraphicsSheet = next
+                    if (next) showTrackPanel = false
+                  },
+                  leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Graphics") },
+                  shape = RoundedCornerShape(10.dp),
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
+                      selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("track_graphics_settings_chip"),
+                )
+              }
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              if (activeTrack.terrainData != null) {
+                TrackTelemetryStat(
+                  "RANGE",
+                  if (uiState.weather.disablesDistantMesh) {
+                    "${uiState.terrainRenderRadius}/OFF"
+                  } else {
+                    "${uiState.terrainRenderRadius}/${uiState.terrainDistantRadius}"
+                  },
+                  SageTeal,
+                )
+                TrackTelemetryStat("TEX", "${uiState.terrainDetailTexSize}p", TelemetryBlue)
+                TrackTelemetryStat("FAR TEX", "${uiState.terrainDistantTexSize}", TrailAmber)
+                TrackTelemetryStat(
+                  "CULLED",
+                  if (uiState.terrainCameraCullingEnabled) "${uiState.terrainCullStats.culledPercent}%" else "OFF",
+                  SageTeal,
+                )
+                TrackTelemetryStat(
+                  "SMF",
+                  if (activeTrack.totalUniquePropModelCount > 0) {
+                    "${activeTrack.loadedPropModelCount}/${activeTrack.totalUniquePropModelCount}"
+                  } else {
+                    "${activeTrack.placedObjects.size}"
+                  },
+                  MaterialTheme.colorScheme.onSurface,
+                )
+              } else {
+                TrackTelemetryStat("GRID", "${activeTrack.terrainGridSize}²", SageTeal)
+                TrackTelemetryStat(
+                  "HEIGHTMAP",
+                  if (activeTrack.hasRealHeightmap) "RAW" else "CONTOUR",
+                  TrailAmber,
+                )
+                TrackTelemetryStat("PROPS", "${activeTrack.placedObjects.size}", TelemetryBlue)
+                TrackTelemetryStat("WAYPOINTS", "${activeTrack.waypoints.size}", MaterialTheme.colorScheme.onSurface)
+              }
             }
           }
         }

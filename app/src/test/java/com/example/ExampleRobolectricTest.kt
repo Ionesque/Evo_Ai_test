@@ -2402,7 +2402,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `skybox projection cycles Cube, Cylinder, Sphere and weather presets load day, dusk, night, rain, fog`() = runTest {
+  fun `skybox projection, time of day, weather fog, distant mesh cutoff, sprite UVs, and frozen water physics`() = runTest {
     val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.EvoStudioViewModel(app)
 
@@ -2414,26 +2414,152 @@ class ExampleRobolectricTest {
     vm.setSkyboxProjection(com.example.model.SkyboxProjection.CYLINDER)
     assertEquals(com.example.model.SkyboxProjection.CYLINDER, vm.uiState.value.skyboxProjection)
 
-    // Test weather presets
-    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.DAY)
-    assertEquals(com.example.model.SkyboxWeatherPreset.DAY, vm.uiState.value.skyboxWeatherPreset)
-    assertNotNull(vm.uiState.value.activeSkyboxTexture)
-    assertEquals("Cloudsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+    // Wait briefly for initial preload
+    val initDeadline = System.currentTimeMillis() + 3000L
+    while (vm.uiState.value.activeSkyboxTexture == null && System.currentTimeMillis() < initDeadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(20)
+    }
+    assertNotNull("Initial boot must decode or synthesize a skybox texture", vm.uiState.value.activeSkyboxTexture)
 
-    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.DUSK)
-    assertEquals(com.example.model.SkyboxWeatherPreset.DUSK, vm.uiState.value.skyboxWeatherPreset)
-    assertEquals("dusksky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+    // Time of Day transitions
+    vm.setTimeOfDay(com.example.model.TimeOfDay.DAWN)
+    assertEquals(com.example.model.TimeOfDay.DAWN, vm.uiState.value.timeOfDay)
+    vm.setTimeOfDay(com.example.model.TimeOfDay.DUSK)
+    assertEquals(com.example.model.TimeOfDay.DUSK, vm.uiState.value.timeOfDay)
+    vm.setTimeOfDay(com.example.model.TimeOfDay.NIGHT)
+    assertEquals(com.example.model.TimeOfDay.NIGHT, vm.uiState.value.timeOfDay)
+    vm.setTimeOfDay(com.example.model.TimeOfDay.PITCH_BLACK)
+    assertEquals(com.example.model.TimeOfDay.PITCH_BLACK, vm.uiState.value.timeOfDay)
+    assertTrue(com.example.model.TimeOfDay.PITCH_BLACK.ambientIntensity < 0.05f)
+    assertEquals(0.02f, com.example.model.TimeOfDay.PITCH_BLACK.diffuseIntensity, 0.001f)
 
-    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.NIGHT)
-    assertEquals(com.example.model.SkyboxWeatherPreset.NIGHT, vm.uiState.value.skyboxWeatherPreset)
-    assertEquals("nitesky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+    // Weather transitions + fog ranges + rain audio flag + particle counts
+    vm.setWeather(com.example.model.WeatherType.CLEAR)
+    assertEquals(70f, com.example.model.WeatherType.CLEAR.fogStartUnits, 0.01f)
+    assertEquals(80f, com.example.model.WeatherType.CLEAR.fogEndUnits, 0.01f)
+    assertFalse(com.example.model.WeatherType.CLEAR.disablesDistantMesh)
+    assertFalse(vm.uiState.value.isAmbientRainPlaying)
 
-    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.RAIN)
-    assertEquals(com.example.model.SkyboxWeatherPreset.RAIN, vm.uiState.value.skyboxWeatherPreset)
-    assertEquals("rainsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+    vm.setWeather(com.example.model.WeatherType.FOG)
+    assertEquals(10f, com.example.model.WeatherType.FOG.fogStartUnits, 0.01f)
+    assertEquals(20f, com.example.model.WeatherType.FOG.fogEndUnits, 0.01f)
+    assertTrue(com.example.model.WeatherType.FOG.disablesDistantMesh)
 
-    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.FOG)
-    assertEquals(com.example.model.SkyboxWeatherPreset.FOG, vm.uiState.value.skyboxWeatherPreset)
-    assertEquals("defsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+    vm.setWeather(com.example.model.WeatherType.DENSE_FOG)
+    assertEquals(0f, com.example.model.WeatherType.DENSE_FOG.fogStartUnits, 0.01f)
+    assertEquals(10f, com.example.model.WeatherType.DENSE_FOG.fogEndUnits, 0.01f)
+    assertTrue(com.example.model.WeatherType.DENSE_FOG.disablesDistantMesh)
+
+    vm.setWeather(com.example.model.WeatherType.RAIN)
+    assertTrue(vm.uiState.value.isAmbientRainPlaying)
+    assertTrue(com.example.model.WeatherType.RAIN.disablesDistantMesh)
+    vm.setRainDropCount(520)
+    assertEquals(520, vm.uiState.value.rainDropCount)
+
+    vm.setWeather(com.example.model.WeatherType.SNOW)
+    assertFalse(vm.uiState.value.isAmbientRainPlaying)
+    assertTrue(com.example.model.WeatherType.SNOW.disablesDistantMesh)
+    vm.setSnowFlakeCount(480)
+    assertEquals(480, vm.uiState.value.snowFlakeCount)
+
+    // Verify raindrp1.raw, rainsplt.raw (2-frame X split), and snowflke.raw (16 sprites) UVs
+    assertEquals(0f to 0.5f, com.example.model.WeatherSpriteUvs.rainDropU(false))
+    assertEquals(0.5f to 1f, com.example.model.WeatherSpriteUvs.rainDropU(true))
+    assertEquals(0f to 0.5f, com.example.model.WeatherSpriteUvs.rainSplashU(0))
+    assertEquals(0.5f to 1f, com.example.model.WeatherSpriteUvs.rainSplashU(1))
+    val flake0 = com.example.model.WeatherSpriteUvs.snowFlakeUvRect(0, 128, 128)
+    val flake15 = com.example.model.WeatherSpriteUvs.snowFlakeUvRect(15, 128, 128)
+    assertEquals(0f, flake0[0], 0.001f)
+    assertEquals(0.25f, flake0[2], 0.001f)
+    assertEquals(0.75f, flake15[0], 0.001f)
+    assertEquals(1.0f, flake15[2], 0.001f)
+
+    // Verify disableDistantMesh = true suppresses distant terrain geometry completely
+    val grid = 16
+    val heights = FloatArray(grid * grid) { 20f }
+    val terrain =
+      com.example.model.TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = 20f,
+        maxHeightFt = 20f,
+        clrIndices = null,
+        sdwIndices = null,
+        texEntries = emptyList(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+    val waterTrack =
+      EvoTrackData(
+        name = "Winter Lake",
+        formatLabel = "LVL Test",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList(),
+        waypoints = emptyList(),
+        metadataPairs = emptyList(),
+        terrainData = terrain,
+        waterHeightFt = 35f,
+        waterOpacity = 160,
+      )
+    val fogBuilt =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = waterTrack,
+        centerX = 8f,
+        centerZ = 8f,
+        renderRadius = 10,
+        distantDistance = 24,
+        disableDistantMesh = true,
+      )
+    assertNotNull(fogBuilt)
+    assertEquals("Distant mesh must be disabled during Fog/Rain/Snow", 0, fogBuilt!!.distantTriVertexCount)
+
+    // Verify frozen solid water under Snow vs submerged bed under Clear
+    assertEquals(
+      20f,
+      com.example.data.TruckDrivePhysics.effectiveGroundHeightFt(
+        terrain = terrain,
+        track = waterTrack,
+        tileX = 8f,
+        tileZ = 8f,
+        weather = com.example.model.WeatherType.CLEAR,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+      ),
+      0.01f,
+    )
+    assertEquals(
+      35f,
+      com.example.data.TruckDrivePhysics.effectiveGroundHeightFt(
+        terrain = terrain,
+        track = waterTrack,
+        tileX = 8f,
+        tileZ = 8f,
+        weather = com.example.model.WeatherType.SNOW,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+      ),
+      0.01f,
+    )
+    assertTrue(
+      com.example.data.TruckDrivePhysics.isDrivingOnFrozenWater(
+        terrain = terrain,
+        track = waterTrack,
+        tileX = 8f,
+        tileZ = 8f,
+        weather = com.example.model.WeatherType.SNOW,
+        surfaceMode = com.example.model.TerrainSurfaceMode.RAW,
+      ),
+    )
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
   }
 }

@@ -81,6 +81,7 @@ object EndlessTerrainBuilder {
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
     subdivision: TerrainSubdivision = TerrainSubdivision.FULL,
     distantDistance: Int = renderRadius,
+    disableDistantMesh: Boolean = false,
     cameraCull: TerrainCameraCull = TerrainCameraCull(),
   ): EndlessTerrainMesh? {
     val terrain = track.terrainData ?: return null
@@ -145,7 +146,7 @@ object EndlessTerrainBuilder {
 
     // Distant mesh: NO culling — draw the whole [-distantDist, +distantDist) square lowered vertically
     val distantSide = distantDist * 2
-    val emitDistantMesh = distantDist > detailDist
+    val emitDistantMesh = !disableDistantMesh && distantDist > detailDist
     val totalDistantTiles = if (emitDistantMesh) distantSide * distantSide else 0
     val visibleDistantTiles = totalDistantTiles
 

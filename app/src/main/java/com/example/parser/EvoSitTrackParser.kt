@@ -35,6 +35,8 @@ data class LvlTrackRefs(
   val skyRawName: String?,
   val skyActName: String?,
   val waterHeight: Float?,
+  val waterOpacity: Int = 0,
+  val waterColorRgb: Triple<Int, Int, Int>? = null,
   val vegTextureName: String?,
 )
 
@@ -357,6 +359,8 @@ object EvoSitTrackParser {
       }
 
     var waterHeight: Float? = null
+    var waterOpacity = 0
+    var waterColorRgb: Triple<Int, Int, Int>? = null
     var vegTexture: String? = null
     for (i in lines.indices) {
       val lower = lines[i].lowercase()
@@ -364,6 +368,15 @@ object EvoSitTrackParser {
       when {
         lower.startsWith("!waterheight") && next != null -> {
           waterHeight = next.substringBefore(',').trim().toFloatOrNull()
+        }
+        lower.startsWith("@waterr") && next != null -> {
+          val parts = next.split(',').mapNotNull { it.trim().toIntOrNull() }
+          if (parts.size >= 3) {
+            waterColorRgb = Triple(parts[0].coerceIn(0, 255), parts[1].coerceIn(0, 255), parts[2].coerceIn(0, 255))
+          }
+          if (parts.size >= 4) {
+            waterOpacity = parts[3].coerceIn(0, 255)
+          }
         }
         lower.startsWith("%vegtexture") && next != null -> {
           vegTexture = next.takeIf { it.isNotEmpty() && !it.equals("NULL.RAW", ignoreCase = true) }
@@ -380,6 +393,8 @@ object EvoSitTrackParser {
       skyRawName = at(10),
       skyActName = at(11),
       waterHeight = waterHeight,
+      waterOpacity = waterOpacity,
+      waterColorRgb = waterColorRgb,
       vegTextureName = vegTexture,
     )
   }
@@ -590,6 +605,10 @@ object EvoSitTrackParser {
       sitVersion = sitInfo.sitVersion,
       collisionBoxes = sitInfo.collisionBoxes,
       totalUniquePropModelCount = sitInfo.placedObjects.map { it.modelName.lowercase() }.distinct().size,
+      waterHeightFt = lvlRefs?.waterHeight,
+      waterOpacity = lvlRefs?.waterOpacity ?: 0,
+      waterColorRgb = lvlRefs?.waterColorRgb,
+      skyActName = lvlRefs?.skyActName,
     )
   }
 

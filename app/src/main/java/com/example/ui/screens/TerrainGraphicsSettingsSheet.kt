@@ -48,9 +48,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoTrackData
+import com.example.model.SkyboxProjection
 import com.example.model.TerrainGraphicsSettings
-import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.model.TimeOfDay
+import com.example.model.WeatherType
 import com.example.render.TerrainSplineProcessor
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.SageTeal
@@ -67,10 +69,12 @@ fun TerrainGraphicsSettingsSheet(
   onChangeDistantDistance: (Int) -> Unit,
   onChangeDetailTexSize: (Int) -> Unit,
   onChangeDistantTexSize: (Int) -> Unit,
-  onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
-  onChangeSkyboxProjection: (com.example.model.SkyboxProjection) -> Unit,
-  onChangeSkyboxPreset: (com.example.model.SkyboxWeatherPreset) -> Unit,
+  onChangeSkyboxProjection: (SkyboxProjection) -> Unit,
+  onChangeTimeOfDay: (TimeOfDay) -> Unit,
+  onChangeWeather: (WeatherType) -> Unit,
+  onChangeRainDropCount: (Int) -> Unit,
+  onChangeSnowFlakeCount: (Int) -> Unit,
   onToggleCameraCulling: () -> Unit,
   onResetDefaults: () -> Unit,
   onClose: () -> Unit,
@@ -83,14 +87,14 @@ fun TerrainGraphicsSettingsSheet(
 
   Surface(
     shape = MaterialTheme.shapes.large,
-    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
     tonalElevation = 6.dp,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     modifier = modifier.fillMaxWidth().testTag("terrain_graphics_settings_sheet"),
   ) {
     Column(
       modifier =
-        Modifier.heightIn(max = 420.dp)
+        Modifier.heightIn(max = 430.dp)
           .verticalScroll(rememberScrollState())
           .padding(horizontal = 14.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -114,12 +118,12 @@ fun TerrainGraphicsSettingsSheet(
           )
           Column {
             Text(
-              text = "Terrain Graphics",
+              text = "Graphics & Atmosphere",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold,
             )
             Text(
-              text = "Distance measured in altitude points (tiles)",
+              text = "Time of day, weather, fog, skybox & terrain range",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -135,7 +139,7 @@ fun TerrainGraphicsSettingsSheet(
         TextButton(
           onClick = onResetDefaults,
           contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-          modifier = Modifier.testTag("terrain_graphics_reset_button"),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("terrain_graphics_reset_button"),
         ) {
           Icon(Icons.Default.Refresh, contentDescription = "Reset to Evo 2 defaults", modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
@@ -151,20 +155,71 @@ fun TerrainGraphicsSettingsSheet(
 
       HorizontalDivider()
 
-      // Skybox Projection & Weather Presets
+      // Time of Day & Weather Settings
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SettingHeaderRow(
-          title = "Skybox & Weather",
-          badge = uiState.skyboxWeatherPreset.label,
+          title = "Time of Day",
+          badge = uiState.timeOfDay.label,
           badgeColor = TrailAmber,
-          subtitle = "Projection & atmosphere presets",
+          subtitle = "Sky texture, ambient fill & sun lighting intensity",
         )
-        Text("Projection Mode", style = MaterialTheme.typography.labelMedium)
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          com.example.model.SkyboxProjection.entries.forEach { proj ->
+          TimeOfDay.entries.forEach { tod ->
+            FilterChip(
+              selected = uiState.timeOfDay == tod,
+              onClick = { onChangeTimeOfDay(tod) },
+              label = { Text(tod.label) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = TrailAmber.copy(alpha = 0.26f),
+                  selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                ),
+              modifier = Modifier.testTag("tod_${tod.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        SettingHeaderRow(
+          title = "Weather",
+          badge = uiState.weather.summaryBadge,
+          badgeColor = if (uiState.weather.disablesDistantMesh) TelemetryBlue else SageTeal,
+          subtitle =
+            if (uiState.weather.disablesDistantMesh) {
+              "Fog ${uiState.weather.fogStartUnits.toInt()}–${uiState.weather.fogEndUnits.toInt()}u • distant terrain disabled"
+            } else {
+              "Distant haze ${uiState.weather.fogStartUnits.toInt()}–${uiState.weather.fogEndUnits.toInt()}u • clear view"
+            },
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          WeatherType.entries.forEach { w ->
+            FilterChip(
+              selected = uiState.weather == w,
+              onClick = { onChangeWeather(w) },
+              label = { Text(w.label) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = TelemetryBlue.copy(alpha = 0.26f),
+                  selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                ),
+              modifier = Modifier.testTag("weather_${w.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Text("Skybox Projection", style = MaterialTheme.typography.labelMedium)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          SkyboxProjection.entries.forEach { proj ->
             FilterChip(
               selected = uiState.skyboxProjection == proj,
               onClick = { onChangeSkyboxProjection(proj) },
@@ -173,22 +228,43 @@ fun TerrainGraphicsSettingsSheet(
             )
           }
         }
+      }
 
-        Spacer(Modifier.height(2.dp))
-        Text("Weather / Time of Day", style = MaterialTheme.typography.labelMedium)
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          com.example.model.SkyboxWeatherPreset.entries.forEach { preset ->
-            FilterChip(
-              selected = uiState.skyboxWeatherPreset == preset,
-              onClick = { onChangeSkyboxPreset(preset) },
-              label = { Text(preset.label) },
-              modifier = Modifier.testTag("skybox_preset_${preset.name.lowercase()}"),
-            )
-          }
-        }
+      // Visible Raindrops & Snowflakes Density Sliders
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SettingHeaderRow(
+          title = "Visible Raindrops",
+          badge = "${uiState.rainDropCount}",
+          badgeColor = TelemetryBlue,
+          subtitle = "Falling rain streaks + ground & water splashes (rain4.wav loop)",
+        )
+        Slider(
+          value = uiState.rainDropCount.toFloat(),
+          onValueChange = { onChangeRainDropCount(it.roundToInt()) },
+          valueRange =
+            TerrainGraphicsSettings.RAIN_COUNT_MIN.toFloat()..
+              TerrainGraphicsSettings.RAIN_COUNT_MAX.toFloat(),
+          colors = SliderDefaults.colors(thumbColor = TelemetryBlue, activeTrackColor = TelemetryBlue),
+          modifier = Modifier.fillMaxWidth().testTag("graphics_rain_count_slider"),
+        )
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SettingHeaderRow(
+          title = "Visible Snowflakes",
+          badge = "${uiState.snowFlakeCount}",
+          badgeColor = SageTeal,
+          subtitle = "16-sprite lazy breeze snowfall • freezes track water solid",
+        )
+        Slider(
+          value = uiState.snowFlakeCount.toFloat(),
+          onValueChange = { onChangeSnowFlakeCount(it.roundToInt()) },
+          valueRange =
+            TerrainGraphicsSettings.SNOW_COUNT_MIN.toFloat()..
+              TerrainGraphicsSettings.SNOW_COUNT_MAX.toFloat(),
+          colors = SliderDefaults.colors(thumbColor = SageTeal, activeTrackColor = SageTeal),
+          modifier = Modifier.fillMaxWidth().testTag("graphics_snow_count_slider"),
+        )
       }
 
       HorizontalDivider()
@@ -197,11 +273,11 @@ fun TerrainGraphicsSettingsSheet(
       TerrainRingDiagram(
         detailDistance = detailDist,
         distantDistance = distantDist,
+        distantDisabledByWeather = uiState.weather.disablesDistantMesh,
         cullingEnabled = uiState.terrainCameraCullingEnabled,
         visibleDetailTiles = cullStats.visibleDetailTiles,
         visibleDistantTiles = cullStats.visibleDistantTiles,
         culledPercent = cullStats.culledPercent,
-        subdivisionLabel = uiState.terrainSubdivision.label,
         detailTexSize = uiState.terrainDetailTexSize,
         distantTexSize = uiState.terrainDistantTexSize,
       )
@@ -212,7 +288,7 @@ fun TerrainGraphicsSettingsSheet(
           title = "Detail Distance",
           badge = "$detailDist pts",
           badgeColor = SageTeal,
-          subtitle = "Subdivided mesh with per-tile textures",
+          subtitle = "High-detail terrain ring with per-tile textures",
         )
         Slider(
           value = detailDist.toFloat(),
@@ -230,12 +306,17 @@ fun TerrainGraphicsSettingsSheet(
 
       // Distant Terrain Distance (detailDistance to 80 altitude points)
       Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val distantEnabled = distantDist > detailDist
+        val distantEnabled = !uiState.weather.disablesDistantMesh && distantDist > detailDist
         SettingHeaderRow(
           title = "Distant Terrain",
-          badge = if (distantEnabled) "$detailDist–$distantDist pts" else "Off ($detailDist pts)",
+          badge =
+            when {
+              uiState.weather.disablesDistantMesh -> "Off (${uiState.weather.label})"
+              distantEnabled -> "$detailDist–$distantDist pts"
+              else -> "Off ($detailDist pts)"
+            },
           badgeColor = TrailAmber,
-          subtitle = "Full 360° mesh lowered vertically • no subdivisions or culling",
+          subtitle = "Full 360° mesh lowered vertically • auto-disabled in fog/rain/snow",
         )
         val minDistant = detailDist.toFloat()
         val maxDistant = TerrainGraphicsSettings.DISTANT_DISTANCE_MAX.toFloat()
@@ -243,40 +324,10 @@ fun TerrainGraphicsSettingsSheet(
           value = distantDist.toFloat().coerceIn(minDistant, maxDistant),
           onValueChange = { onChangeDistantDistance(it.roundToInt()) },
           valueRange = minDistant..maxDistant,
-          enabled = minDistant < maxDistant,
+          enabled = !uiState.weather.disablesDistantMesh && minDistant < maxDistant,
           colors = SliderDefaults.colors(thumbColor = TrailAmber, activeTrackColor = TrailAmber),
           modifier = Modifier.fillMaxWidth().testTag("graphics_distant_distance_slider"),
         )
-      }
-
-      // Terrain Resolution (Locked to 4×4 for ground collision mesh)
-      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SettingHeaderRow(
-          title = "Terrain Resolution",
-          badge = "4×4 Locked",
-          badgeColor = TelemetryBlue,
-          subtitle = "Ground collision & detail mesh locked to 4×4 up to $detailDist pts",
-        )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          TerrainSubdivision.entries.forEach { sub ->
-            val isLockedFull = sub == TerrainSubdivision.FULL
-            FilterChip(
-              selected = isLockedFull,
-              enabled = isLockedFull,
-              onClick = { onChangeSubdivision(TerrainSubdivision.FULL) },
-              label = { Text("${sub.label}${if (isLockedFull) " (Collision)" else ""}") },
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = TelemetryBlue.copy(alpha = 0.26f),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                ),
-              modifier = Modifier.testTag("graphics_terrain_res_${sub.steps}x${sub.steps}"),
-            )
-          }
-        }
       }
 
       // Detail Terrain Textures (16, 32, 64 px)
@@ -440,11 +491,11 @@ private fun SettingHeaderRow(
 private fun TerrainRingDiagram(
   detailDistance: Int,
   distantDistance: Int,
+  distantDisabledByWeather: Boolean,
   cullingEnabled: Boolean,
   visibleDetailTiles: Int,
   visibleDistantTiles: Int,
   culledPercent: Int,
-  subdivisionLabel: String,
   detailTexSize: Int,
   distantTexSize: Int,
 ) {
@@ -468,19 +519,20 @@ private fun TerrainRingDiagram(
           val maxHalf = size.minDimension * 0.46f
           val maxRange = TerrainGraphicsSettings.DISTANT_DISTANCE_MAX.toFloat()
 
-          // Full 360 unculled distant mesh (0–80 pts, lowered vertically)
-          val distantHalf = maxHalf * (distantDistance / maxRange)
-          drawRect(
-            color = TrailAmber.copy(alpha = 0.22f),
-            topLeft = Offset(cx - distantHalf, cy - distantHalf),
-            size = Size(distantHalf * 2f, distantHalf * 2f),
-          )
-          drawRect(
-            color = TrailAmber.copy(alpha = 0.85f),
-            topLeft = Offset(cx - distantHalf, cy - distantHalf),
-            size = Size(distantHalf * 2f, distantHalf * 2f),
-            style = Stroke(width = 1.4.dp.toPx()),
-          )
+          if (!distantDisabledByWeather) {
+            val distantHalf = maxHalf * (distantDistance / maxRange)
+            drawRect(
+              color = TrailAmber.copy(alpha = 0.22f),
+              topLeft = Offset(cx - distantHalf, cy - distantHalf),
+              size = Size(distantHalf * 2f, distantHalf * 2f),
+            )
+            drawRect(
+              color = TrailAmber.copy(alpha = 0.85f),
+              topLeft = Offset(cx - distantHalf, cy - distantHalf),
+              size = Size(distantHalf * 2f, distantHalf * 2f),
+              style = Stroke(width = 1.4.dp.toPx()),
+            )
+          }
 
           // Detail square (10–40 pts)
           val detailHalf = maxHalf * (detailDistance / maxRange)
@@ -541,13 +593,18 @@ private fun TerrainRingDiagram(
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         Text(
-          text = "Detail: 0–$detailDistance pts ($subdivisionLabel • ${detailTexSize}px)",
+          text = "Detail: 0–$detailDistance pts (${detailTexSize}px)",
           style = MaterialTheme.typography.labelSmall,
           color = SageTeal,
           fontWeight = FontWeight.Medium,
         )
         Text(
-          text = "Distant: 0–$distantDistance pts lowered (1×1 • ${distantTexSize}²)",
+          text =
+            if (distantDisabledByWeather) {
+              "Distant: disabled by weather fog"
+            } else {
+              "Distant: 0–$distantDistance pts lowered (${distantTexSize}²)"
+            },
           style = MaterialTheme.typography.labelSmall,
           color = TrailAmber,
           fontWeight = FontWeight.Medium,

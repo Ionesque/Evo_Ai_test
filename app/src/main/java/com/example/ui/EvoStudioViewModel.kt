@@ -25,13 +25,17 @@ import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
+import com.example.model.SkyboxProjection
 import com.example.model.SpringType
 import com.example.model.SuspensionType
 import com.example.model.TerrainGraphicsSettings
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.data.WeatherSpriteTextures
+import com.example.model.TimeOfDay
 import com.example.model.TrackPropAssets
 import com.example.model.TruckDetailLevel
+import com.example.model.WeatherType
 import com.example.render.DistantTerrainTextureBuilder
 import com.example.render.EndlessTerrainBuilder
 import com.example.render.TerrainCullStats
@@ -112,9 +116,14 @@ data class EvoStudioUiState(
   val freeCameraYawDeg: Float = 0f,
   val freeCameraPitchDeg: Float = -14f,
   val freeCameraHeightOffset: Float = 1.6f,
-  val skyboxProjection: com.example.model.SkyboxProjection = com.example.model.SkyboxProjection.CYLINDER,
-  val skyboxWeatherPreset: com.example.model.SkyboxWeatherPreset = com.example.model.SkyboxWeatherPreset.DAY,
+  val skyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER,
+  val timeOfDay: TimeOfDay = TimeOfDay.DAY,
+  val weather: WeatherType = WeatherType.CLEAR,
+  val rainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
+  val snowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
   val activeSkyboxTexture: DecodedTexture? = null,
+  val weatherSpriteTextures: WeatherSpriteTextures? = null,
+  val isAmbientRainPlaying: Boolean = false,
 
   // Test Drive State (.TRK physics simulation on active track)
   val drivePhysicsProfile: TruckPhysicsProfile = TruckPhysicsProfile.fromSpec(null),
@@ -174,6 +183,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   private val repository = EvoContentRepository(application)
   private val audioPlayer = PcmAudioPlayer()
+  private val ambientRainPlayer = PcmAudioPlayer().apply { setLooping(true) }
 
   private val _uiState = MutableStateFlow(EvoStudioUiState())
   val uiState: StateFlow<EvoStudioUiState> = _uiState.asStateFlow()
@@ -182,6 +192,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   private var truckAssemblyJob: Job? = null
   private var terrainTextureJob: Job? = null
   private var trackLoadJob: Job? = null
+  private var atmosphereJob: Job? = null
   private var distantVersionCounter = 0L
 
   init {
@@ -716,7 +727,12 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
             )
           }
           val text = repository.readAssetText(item.source)
-          val initialDrive = TruckDrivePhysics.initialStateForTrack(track, _uiState.value.terrainSurfaceMode)
+          val initialDrive =
+            TruckDrivePhysics.initialStateForTrack(
+              track = track,
+              surfaceMode = _uiState.value.terrainSurfaceMode,
+              weather = _uiState.value.weather,
+            )
           val initX = initialDrive.tileX
           val initZ = initialDrive.tileZ
 
@@ -743,6 +759,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
               trackLoadingStage = "",
             )
           }
+          refreshAtmosphereSkyAndAudio(announce = false)
           if (!navigateToTracksByDefault) {
             onNavigateRoute?.invoke(EvoRoute.TRACKS)
           }
@@ -783,6 +800,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           track = track,
           dtSec = dtSec,
           surfaceMode = st.terrainSurfaceMode,
+          weather = st.weather,
         )
       st.copy(driveState = nextDrive)
     }
@@ -791,7 +809,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
   fun resetTestDrive() {
     if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
-      val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack, st.terrainSurfaceMode)
+      val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack, st.terrainSurfaceMode, st.weather)
       st.copy(driveState = initial.copy(lowRange = st.driveState.lowRange))
     }
   }
@@ -952,8 +970,16 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         terrainSubdivision = defaults.subdivision,
         terrainSurfaceMode = defaults.surfaceMode,
         terrainCameraCullingEnabled = defaults.cameraCullingEnabled,
+        skyboxProjection = SkyboxProjection.CYLINDER,
+        timeOfDay = TimeOfDay.DAY,
+        weather = WeatherType.CLEAR,
+        rainDropCount = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
+        snowFlakeCount = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
+        isAmbientRainPlaying = false,
       )
     }
+    ambientRainPlayer.stop()
+    refreshAtmosphereSkyAndAudio(announce = false)
     if (prevDetailTex != defaults.detailTileTextureSize) {
       setTerrainDetailTexSize(defaults.detailTileTextureSize)
     } else if (prevDistantTex != defaults.distantTextureSize) {
@@ -1401,7 +1427,12 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
           0f
         }
-      val initialDrive = TruckDrivePhysics.initialStateForTrack(track, _uiState.value.terrainSurfaceMode)
+      val initialDrive =
+        TruckDrivePhysics.initialStateForTrack(
+          track = track,
+          surfaceMode = _uiState.value.terrainSurfaceMode,
+          weather = _uiState.value.weather,
+        )
       _uiState.update {
         it.copy(
           activeTrackItem = initialTrackItem,
@@ -1415,6 +1446,7 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
           driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
         )
       }
+      refreshAtmosphereSkyAndAudio(announce = false)
     }
     items.firstOrNull { it.type == EvoAssetType.TRUCK_DEF }?.let { trkItem ->
       val st = _uiState.value
@@ -1563,75 +1595,96 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     openAsset(item, onNavigateRoute)
   }
 
-  fun setSkyboxWeatherPreset(preset: com.example.model.SkyboxWeatherPreset) {
-    viewModelScope.launch {
-      val st = _uiState.value
-      val catalog = st.catalog
-      val item = catalog.firstOrNull { it.name.equals(preset.textureName, ignoreCase = true) }
-      val decoded = if (item != null) {
-        repository.decodeTextureAuto(item, catalog, applyOpa = false)
-      } else {
-        null
-      }
-      val finalTex = decoded ?: createProceduralSkyboxTexture(preset)
-      _uiState.update {
-        it.copy(
-          skyboxWeatherPreset = preset,
-          activeSkyboxTexture = finalTex,
-          statusBanner = "Applied skybox preset: ${preset.label} (${preset.textureName})",
-        )
-      }
+  fun setTimeOfDay(timeOfDay: TimeOfDay) {
+    _uiState.update {
+      it.copy(
+        timeOfDay = timeOfDay,
+        statusBanner = "Time of day: ${timeOfDay.label}",
+      )
     }
+    refreshAtmosphereSkyAndAudio(announce = false)
   }
 
-  fun setSkyboxProjection(projection: com.example.model.SkyboxProjection) {
+  fun setWeather(weather: WeatherType) {
+    val isRain = weather == WeatherType.RAIN
+    if (!isRain) {
+      ambientRainPlayer.stop()
+    }
+    _uiState.update {
+      it.copy(
+        weather = weather,
+        isAmbientRainPlaying = isRain,
+        statusBanner = "Weather: ${weather.label}",
+      )
+    }
+    refreshAtmosphereSkyAndAudio(announce = false)
+  }
+
+  fun setRainDropCount(count: Int) {
+    val clamped =
+      count.coerceIn(
+        TerrainGraphicsSettings.RAIN_COUNT_MIN,
+        TerrainGraphicsSettings.RAIN_COUNT_MAX,
+      )
+    _uiState.update { it.copy(rainDropCount = clamped) }
+  }
+
+  fun setSnowFlakeCount(count: Int) {
+    val clamped =
+      count.coerceIn(
+        TerrainGraphicsSettings.SNOW_COUNT_MIN,
+        TerrainGraphicsSettings.SNOW_COUNT_MAX,
+      )
+    _uiState.update { it.copy(snowFlakeCount = clamped) }
+  }
+
+  fun setSkyboxProjection(projection: SkyboxProjection) {
     _uiState.update { it.copy(skyboxProjection = projection) }
   }
 
-  private fun createProceduralSkyboxTexture(preset: com.example.model.SkyboxWeatherPreset): DecodedTexture {
-    val w = 512
-    val h = 256
-    val pixels = IntArray(w * h)
-    val (topR, topG, topB) = when (preset) {
-      com.example.model.SkyboxWeatherPreset.DAY -> Triple(0.25f, 0.52f, 0.88f)
-      com.example.model.SkyboxWeatherPreset.DUSK -> Triple(0.42f, 0.22f, 0.55f)
-      com.example.model.SkyboxWeatherPreset.NIGHT -> Triple(0.02f, 0.03f, 0.08f)
-      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> Triple(0.35f, 0.40f, 0.48f)
-      com.example.model.SkyboxWeatherPreset.FOG -> Triple(0.60f, 0.65f, 0.70f)
-    }
-    val (botR, botG, botB) = when (preset) {
-      com.example.model.SkyboxWeatherPreset.DAY -> Triple(0.75f, 0.85f, 0.95f)
-      com.example.model.SkyboxWeatherPreset.DUSK -> Triple(0.95f, 0.55f, 0.28f)
-      com.example.model.SkyboxWeatherPreset.NIGHT -> Triple(0.12f, 0.15f, 0.25f)
-      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> Triple(0.65f, 0.70f, 0.75f)
-      com.example.model.SkyboxWeatherPreset.FOG -> Triple(0.82f, 0.85f, 0.88f)
-    }
-    for (y in 0 until h) {
-      val v = y.toFloat() / (h - 1)
-      val r = (topR + (botR - topR) * v).coerceIn(0f, 1f)
-      val g = (topG + (botG - topG) * v).coerceIn(0f, 1f)
-      val b = (topB + (botB - topB) * v).coerceIn(0f, 1f)
-      val color = (0xFF shl 24) or ((r * 255).toInt() shl 16) or ((g * 255).toInt() shl 8) or (b * 255).toInt()
-      for (x in 0 until w) {
-        pixels[y * w + x] = color
+  private fun refreshAtmosphereSkyAndAudio(announce: Boolean) {
+    atmosphereJob?.cancel()
+    atmosphereJob =
+      viewModelScope.launch {
+        val st = _uiState.value
+        val skyTex =
+          repository.loadSkyTextureForAtmosphere(
+            catalog = st.catalog,
+            track = st.activeTrack,
+            timeOfDay = st.timeOfDay,
+            weather = st.weather,
+          )
+        val sprites =
+          st.weatherSpriteTextures ?: repository.loadWeatherSpriteTextures(st.catalog)
+        if (st.weather == WeatherType.RAIN) {
+          val rainAudio = repository.loadRainAmbientAudio(st.catalog)
+          if (rainAudio != null) {
+            ambientRainPlayer.setLooping(true)
+            ambientRainPlayer.play(rainAudio)
+          }
+        } else {
+          ambientRainPlayer.stop()
+        }
+        _uiState.update { cur ->
+          cur.copy(
+            activeSkyboxTexture = skyTex,
+            weatherSpriteTextures = sprites,
+            isAmbientRainPlaying = cur.weather == WeatherType.RAIN,
+            statusBanner =
+              if (announce) {
+                "${cur.timeOfDay.label} • ${cur.weather.label} (${skyTex.name})"
+              } else {
+                cur.statusBanner
+              },
+          )
+        }
       }
-    }
-    return DecodedTexture(
-      name = preset.textureName,
-      formatLabel = "Procedural Skybox (${preset.label})",
-      width = w,
-      height = h,
-      argbPixels = pixels,
-      hasPalette = false,
-      paletteName = null,
-      paletteColors = null,
-      hasAlphaChannel = false,
-    )
   }
 
   override fun onCleared() {
     super.onCleared()
     audioPlayer.release()
+    ambientRainPlayer.release()
   }
 }
 

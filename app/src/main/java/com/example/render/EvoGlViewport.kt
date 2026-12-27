@@ -25,15 +25,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.TruckDrivePhysics
 import com.example.data.TruckLightingState
+import com.example.data.WeatherSpriteTextures
 import com.example.model.DecodedTexture
 import com.example.model.EvoBlendMode
 import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
-import com.example.model.SuspensionType
 import com.example.model.SkyboxProjection
+import com.example.model.SuspensionType
+import com.example.model.TerrainGraphicsSettings
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
+import com.example.model.TimeOfDay
 import com.example.model.TrackPropAssets
+import com.example.model.WeatherType
 import com.example.model.isAdditiveLightPartName
 import com.example.model.isFogLightPartName
 import com.example.model.isHeadlightPartName
@@ -176,6 +180,11 @@ fun Evo3DViewport(
   previewDrivingLightsInstalled: Boolean = false,
   skyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER,
   skyboxTexture: DecodedTexture? = null,
+  timeOfDay: TimeOfDay = TimeOfDay.DAY,
+  weather: WeatherType = WeatherType.CLEAR,
+  rainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
+  snowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
+  weatherTextures: WeatherSpriteTextures? = null,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
@@ -250,6 +259,11 @@ fun Evo3DViewport(
     previewDrivingLightsInstalled = previewDrivingLightsInstalled,
     skyboxProjection = skyboxProjection,
     skyboxTexture = skyboxTexture,
+    timeOfDay = timeOfDay,
+    weather = weather,
+    rainDropCount = rainDropCount,
+    snowFlakeCount = snowFlakeCount,
+    weatherTextures = weatherTextures,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -450,6 +464,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val showCollisionBoxes: Boolean,
     val surfaceMode: TerrainSurfaceMode,
     val subdivision: TerrainSubdivision,
+    val disableDistantMesh: Boolean,
   )
 
   private class BuiltEndlessScene(
@@ -477,6 +492,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var flatColorHandle = 0
   private var colorTintHandle = 0
   private var lightDirHandle = 0
+  private var ambientIntensityHandle = 0
+  private var diffuseIntensityHandle = 0
+  private var sunColorHandle = 0
+  private var fogEnabledHandle = 0
+  private var fogColorHandle = 0
+  private var fogStartWorldHandle = 0
+  private var fogEndWorldHandle = 0
+  private var camPosHandle = 0
+  private var skyboxFogMixHandle = 0
   private var texSamplerHandle = 0
   private var rearLightIntensityHandle = 0
   private var rearLightPosHandle = 0
@@ -528,6 +552,26 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var skyGeomDirty = false
   private var currentSkyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER
 
+  @Volatile private var activeTimeOfDay: TimeOfDay = TimeOfDay.DAY
+  @Volatile private var activeWeather: WeatherType = WeatherType.CLEAR
+  @Volatile private var activeRainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT
+  @Volatile private var activeSnowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT
+  private var pendingDisableDistantMesh = false
+  private var pendingWeatherTextures: WeatherSpriteTextures? = null
+  private var weatherTexturesDirty = false
+  private var rainDropGlTexId = 0
+  private var rainSplashGroundGlTexId = 0
+  private var rainSplashWaterGlTexId = 0
+  private var snowFlakeGlTexId = 0
+  private var snowFlakeTexWidth = 128
+  private var snowFlakeTexHeight = 128
+  private val weatherParticles = WeatherParticleSystem()
+  private var lastWeatherFrameNanos = 0L
+  private val waterQuadData = FloatArray(6 * 11)
+  private val waterQuadBuffer = allocateFloatBuffer(waterQuadData)
+  private var weatherQuadBuffer: FloatBuffer? = null
+  private var weatherQuadCapFloats = 0
+
   private var isTrackScene = false
 
   private val projMatrix = FloatArray(16)
@@ -539,40 +583,72 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
   private fun buildSkyboxGeometry(projection: SkyboxProjection) {
     val verts = mutableListOf<Float>()
-    val r = 85f
+    val r = 60f
     val floatsPerVert = 11
 
     fun addVertex(x: Float, y: Float, z: Float, u: Float, v: Float) {
-      verts += listOf(x, y, z, 0f, 1f, 0f, u, v, 1f, 1f, 1f)
+      verts += listOf(x, y, z, 0f, 1f, 0f, u.coerceIn(0f, 1f), v.coerceIn(0f, 1f), 1f, 1f, 1f)
+    }
+
+    fun overheadUv(dx: Float, dy: Float, dz: Float): Pair<Float, Float> {
+      // Map directional vector to a seamless 256x256 overhead sky photo centered at (0.5, 0.5)
+      val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-4f)
+      val ny = (dy / len).coerceIn(-1f, 1f)
+      val horizLen = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-4f)
+      val hx = dx / horizLen
+      val hz = dz / horizLen
+      val radial =
+        if (ny >= 0f) {
+          (1f - ny) * 0.46f
+        } else {
+          0.46f + abs(ny) * 0.03f
+        }
+      return (0.5f + hx * radial) to (0.5f + hz * radial)
     }
 
     when (projection) {
       SkyboxProjection.CYLINDER -> {
         val slices = 32
         val stacks = 8
-        val h = 70f
+        val halfH = 38f
+        // Side cylindrical wall wrapped around the horizon + overhead cap
         for (st in 0 until stacks) {
           val v0 = st.toFloat() / stacks
           val v1 = (st + 1).toFloat() / stacks
-          val y0 = h * (0.5f - v0)
-          val y1 = h * (0.5f - v1)
+          val y0 = halfH * (1f - 2f * v0)
+          val y1 = halfH * (1f - 2f * v1)
           for (sl in 0 until slices) {
-            val a0 = (sl.toFloat() / slices) * 2f * Math.PI.toFloat()
-            val a1 = ((sl + 1).toFloat() / slices) * 2f * Math.PI.toFloat()
             val u0 = sl.toFloat() / slices
             val u1 = (sl + 1).toFloat() / slices
-
-            val x00 = r * sin(a0); val z00 = r * cos(a0)
-            val x10 = r * sin(a1); val z10 = r * cos(a1)
-
-            addVertex(x00, y0, z00, u0, v0)
-            addVertex(x10, y0, z10, u1, v0)
-            addVertex(x10, y1, z10, u1, v1)
-
-            addVertex(x00, y0, z00, u0, v0)
-            addVertex(x10, y1, z10, u1, v1)
-            addVertex(x00, y1, z00, u0, v1)
+            val a0 = u0 * 2f * Math.PI.toFloat()
+            val a1 = u1 * 2f * Math.PI.toFloat()
+            val x0 = r * sin(a0); val z0 = r * cos(a0)
+            val x1 = r * sin(a1); val z1 = r * cos(a1)
+            addVertex(x0, y0, z0, u0, v0)
+            addVertex(x1, y0, z1, u1, v0)
+            addVertex(x1, y1, z1, u1, v1)
+            addVertex(x0, y0, z0, u0, v0)
+            addVertex(x1, y1, z1, u1, v1)
+            addVertex(x0, y1, z0, u0, v1)
           }
+        }
+        // Closed zenith & nadir caps so looking straight up never exposes a clear hole
+        for (sl in 0 until slices) {
+          val a0 = (sl.toFloat() / slices) * 2f * Math.PI.toFloat()
+          val a1 = ((sl + 1).toFloat() / slices) * 2f * Math.PI.toFloat()
+          val x0 = r * sin(a0); val z0 = r * cos(a0)
+          val x1 = r * sin(a1); val z1 = r * cos(a1)
+          val uv0 = overheadUv(x0, halfH, z0)
+          val uv1 = overheadUv(x1, halfH, z1)
+          addVertex(0f, halfH, 0f, 0.5f, 0.5f)
+          addVertex(x0, halfH, z0, uv0.first, uv0.second)
+          addVertex(x1, halfH, z1, uv1.first, uv1.second)
+
+          val buv0 = overheadUv(x0, -halfH, z0)
+          val buv1 = overheadUv(x1, -halfH, z1)
+          addVertex(0f, -halfH, 0f, 0.5f, 0.98f)
+          addVertex(x1, -halfH, z1, buv1.first, buv1.second)
+          addVertex(x0, -halfH, z0, buv0.first, buv0.second)
         }
       }
       SkyboxProjection.SPHERE -> {
@@ -581,39 +657,39 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         for (i in 0 until stacks) {
           val lat0 = Math.PI.toFloat() * (-0.5f + i.toFloat() / stacks)
           val lat1 = Math.PI.toFloat() * (-0.5f + (i + 1).toFloat() / stacks)
-          val v0 = i.toFloat() / stacks
-          val v1 = (i + 1).toFloat() / stacks
-
           for (j in 0 until sectors) {
             val lon0 = 2f * Math.PI.toFloat() * (j.toFloat() / sectors)
             val lon1 = 2f * Math.PI.toFloat() * ((j + 1).toFloat() / sectors)
-            val u0 = j.toFloat() / sectors
-            val u1 = (j + 1).toFloat() / sectors
 
             val x00 = r * cos(lat0) * sin(lon0); val y00 = r * sin(lat0); val z00 = r * cos(lat0) * cos(lon0)
             val x10 = r * cos(lat0) * sin(lon1); val y10 = r * sin(lat0); val z10 = r * cos(lat0) * cos(lon1)
             val x01 = r * cos(lat1) * sin(lon0); val y01 = r * sin(lat1); val z01 = r * cos(lat1) * cos(lon0)
             val x11 = r * cos(lat1) * sin(lon1); val y11 = r * sin(lat1); val z11 = r * cos(lat1) * cos(lon1)
 
-            addVertex(x00, y00, z00, u0, v0)
-            addVertex(x10, y00, z10, u1, v0)
-            addVertex(x11, y11, z11, u1, v1)
+            val uv00 = overheadUv(x00, y00, z00)
+            val uv10 = overheadUv(x10, y10, z10)
+            val uv01 = overheadUv(x01, y01, z01)
+            val uv11 = overheadUv(x11, y11, z11)
 
-            addVertex(x00, y00, z00, u0, v0)
-            addVertex(x11, y11, z11, u1, v1)
-            addVertex(x01, y01, z01, u0, v1)
+            addVertex(x00, y00, z00, uv00.first, uv00.second)
+            addVertex(x10, y10, z10, uv10.first, uv10.second)
+            addVertex(x11, y11, z11, uv11.first, uv11.second)
+
+            addVertex(x00, y00, z00, uv00.first, uv00.second)
+            addVertex(x11, y11, z11, uv11.first, uv11.second)
+            addVertex(x01, y01, z01, uv01.first, uv01.second)
           }
         }
       }
       SkyboxProjection.CUBE -> {
-        val hs = 75f
+        val hs = 58f
         val faces = listOf(
           listOf(-hs, -hs, hs, 0f, 1f, hs, -hs, hs, 1f, 1f, hs, hs, hs, 1f, 0f, -hs, -hs, hs, 0f, 1f, hs, hs, hs, 1f, 0f, -hs, hs, hs, 0f, 0f),
           listOf(hs, -hs, -hs, 0f, 1f, -hs, -hs, -hs, 1f, 1f, -hs, hs, -hs, 1f, 0f, hs, -hs, -hs, 0f, 1f, -hs, hs, -hs, 1f, 0f, hs, hs, -hs, 0f, 0f),
           listOf(-hs, -hs, -hs, 0f, 1f, -hs, -hs, hs, 1f, 1f, -hs, hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 1f, -hs, hs, hs, 1f, 0f, -hs, hs, -hs, 0f, 0f),
           listOf(hs, -hs, hs, 0f, 1f, hs, -hs, -hs, 1f, 1f, hs, hs, -hs, 1f, 0f, hs, -hs, hs, 0f, 1f, hs, hs, -hs, 1f, 0f, hs, hs, hs, 0f, 0f),
           listOf(-hs, hs, hs, 0f, 1f, hs, hs, hs, 1f, 1f, hs, hs, -hs, 1f, 0f, -hs, hs, hs, 0f, 1f, hs, hs, -hs, 1f, 0f, -hs, hs, -hs, 0f, 0f),
-          listOf(-hs, -hs, -hs, 0f, 1f, hs, -hs, -hs, 1f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 0f)
+          listOf(-hs, -hs, -hs, 0f, 1f, hs, -hs, -hs, 1f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, -hs, 0f, 1f, hs, -hs, hs, 1f, 0f, -hs, -hs, hs, 0f, 0f)
         )
         for (f in faces) {
           for (i in 0 until 6) {
@@ -633,7 +709,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       skyGlTextureId = 0
     }
     if (texture == null) return
-    skyGlTextureId = uploadSingleBitmapTexture(texture)
+    skyGlTextureId = uploadSingleBitmapTexture(texture, clampToEdge = true, forceOpaque = true)
   }
 
   fun shutdown() {
@@ -687,6 +763,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     previewDrivingLightsInstalled: Boolean = false,
     skyboxProjection: SkyboxProjection = SkyboxProjection.CYLINDER,
     skyboxTexture: DecodedTexture? = null,
+    timeOfDay: TimeOfDay = TimeOfDay.DAY,
+    weather: WeatherType = WeatherType.CLEAR,
+    rainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
+    snowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
+    weatherTextures: WeatherSpriteTextures? = null,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -713,11 +794,28 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     previewHeadlightsOn = previewHeadlightsEnabled
     previewFogLightsOn = previewFogLightsInstalled
     previewDrivingLightsOn = previewDrivingLightsInstalled
+    activeTimeOfDay = timeOfDay
+    activeWeather = weather
+    activeRainDropCount = rainDropCount
+    activeSnowFlakeCount = snowFlakeCount
 
     val newAnchorX = kotlin.math.floor(terrainCenterX.toDouble()).toInt()
     val newAnchorZ = kotlin.math.floor(terrainCenterZ.toDouble()).toInt()
+    val wantDisableDistant = weather.disablesDistantMesh
 
     synchronized(lock) {
+      if (skyboxTexture !== pendingSkyboxTexture) {
+        pendingSkyboxTexture = skyboxTexture
+        skyTexDirty = true
+      }
+      if (skyboxProjection != pendingSkyboxProjection) {
+        pendingSkyboxProjection = skyboxProjection
+        skyGeomDirty = true
+      }
+      if (weatherTextures !== pendingWeatherTextures) {
+        pendingWeatherTextures = weatherTextures
+        weatherTexturesDirty = true
+      }
       if (model !== pendingModel || track !== pendingTrack) {
         pendingModel = model
         pendingTrack = track
@@ -739,6 +837,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
             newAnchorZ != pendingTerrainAnchorZ ||
             terrainRadius != pendingTerrainRadius ||
             terrainDistantRadius != pendingTerrainDistantRadius ||
+            wantDisableDistant != pendingDisableDistantMesh ||
             cameraCullingEnabled != pendingCameraCulling ||
             showTerrainShadows != pendingShowShadows ||
             showTrackProps != pendingShowProps ||
@@ -752,6 +851,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingTerrainAnchorZ = newAnchorZ
         pendingTerrainRadius = terrainRadius
         pendingTerrainDistantRadius = terrainDistantRadius
+        pendingDisableDistantMesh = wantDisableDistant
         pendingCameraCulling = cameraCullingEnabled
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
@@ -765,6 +865,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         pendingTerrainAnchorZ = newAnchorZ
         pendingTerrainRadius = terrainRadius
         pendingTerrainDistantRadius = terrainDistantRadius
+        pendingDisableDistantMesh = wantDisableDistant
         pendingCameraCulling = cameraCullingEnabled
         pendingShowShadows = showTerrainShadows
         pendingShowProps = showTrackProps
@@ -793,6 +894,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
     GLES20.glClearColor(0.055f, 0.063f, 0.075f, 1.0f)
     GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    GLES20.glDisable(GLES20.GL_CULL_FACE)
     GLES20.glEnable(GLES20.GL_BLEND)
     GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
@@ -810,6 +912,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     flatColorHandle = GLES20.glGetUniformLocation(programId, "uFlatColor")
     colorTintHandle = GLES20.glGetUniformLocation(programId, "uColorTint")
     lightDirHandle = GLES20.glGetUniformLocation(programId, "uLightDir")
+    ambientIntensityHandle = GLES20.glGetUniformLocation(programId, "uAmbientIntensity")
+    diffuseIntensityHandle = GLES20.glGetUniformLocation(programId, "uDiffuseIntensity")
+    sunColorHandle = GLES20.glGetUniformLocation(programId, "uSunColor")
+    fogEnabledHandle = GLES20.glGetUniformLocation(programId, "uFogEnabled")
+    fogColorHandle = GLES20.glGetUniformLocation(programId, "uFogColor")
+    fogStartWorldHandle = GLES20.glGetUniformLocation(programId, "uFogStartWorld")
+    fogEndWorldHandle = GLES20.glGetUniformLocation(programId, "uFogEndWorld")
+    camPosHandle = GLES20.glGetUniformLocation(programId, "uCamPos")
+    skyboxFogMixHandle = GLES20.glGetUniformLocation(programId, "uSkyboxFogMix")
     texSamplerHandle = GLES20.glGetUniformLocation(programId, "uTexture")
     rearLightIntensityHandle = GLES20.glGetUniformLocation(programId, "uRearLightIntensity")
     rearLightPosHandle = GLES20.glGetUniformLocation(programId, "uRearLightPos")
@@ -832,6 +943,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       playerTextureDirty = true
       skyTexDirty = true
       skyGeomDirty = true
+      weatherTexturesDirty = true
     }
   }
 
@@ -875,6 +987,9 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val skyProjToBuild: SkyboxProjection
     val rebuildSkyTex: Boolean
     val rebuildSkyGeom: Boolean
+    val disableDistantMeshFlag: Boolean
+    val weatherTexToUpload: WeatherSpriteTextures?
+    val rebuildWeatherTex: Boolean
 
     synchronized(lock) {
       rebuildScene = sceneDirty
@@ -890,6 +1005,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       anchorZ = pendingTerrainAnchorZ
       radius = pendingTerrainRadius
       distantRadius = pendingTerrainDistantRadius
+      disableDistantMeshFlag = pendingDisableDistantMesh
       useCulling = pendingCameraCulling
       useShadows = pendingShowShadows
       showProps = pendingShowProps
@@ -907,6 +1023,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       skyProjToBuild = pendingSkyboxProjection
       rebuildSkyTex = skyTexDirty
       rebuildSkyGeom = skyGeomDirty
+      weatherTexToUpload = pendingWeatherTextures
+      rebuildWeatherTex = weatherTexturesDirty
       sceneDirty = false
       textureDirty = false
       distantTexDirty = false
@@ -915,6 +1033,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       playerTextureDirty = false
       skyTexDirty = false
       skyGeomDirty = false
+      weatherTexturesDirty = false
     }
 
     if (autoRotateEnabled && !freeCamEnabled && !chaseCamEnabled) {
@@ -1050,6 +1169,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
               showCollisionBoxes = showBoxes,
               surfaceMode = surfaceMode,
               subdivision = subdivision,
+              disableDistantMesh = disableDistantMeshFlag,
             )
           if (meshVertexBuffer == null) {
             // Initial frame of a newly loaded track: build synchronously so scene appears immediately
@@ -1114,15 +1234,51 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     if (rebuildSkyTex) {
       uploadSkyboxTexture(skyTexToUpload)
     }
+    if (rebuildWeatherTex) {
+      uploadWeatherTextures(weatherTexToUpload)
+    }
     if (rebuildSkyGeom || skyVertexBuffer == null || currentSkyboxProjection != skyProjToBuild) {
       currentSkyboxProjection = skyProjToBuild
       buildSkyboxGeometry(skyProjToBuild)
+    }
+
+    val tod = activeTimeOfDay
+    val weatherNow = activeWeather
+    val fogColor = AtmosphereHelper.computeFogColor(tod, weatherNow)
+    if (isTrackScene) {
+      GLES20.glClearColor(fogColor.first, fogColor.second, fogColor.third, 1.0f)
+    } else {
+      GLES20.glClearColor(0.055f, 0.063f, 0.075f, 1.0f)
     }
 
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     GLES20.glUseProgram(programId)
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
+
+    // Configure atmospheric TimeOfDay + Weather Fog uniforms
+    if (isTrackScene) {
+      val fogStartWorld = weatherNow.fogStartUnits * EndlessTerrainBuilder.TILE_WORLD_SIZE
+      val fogEndWorld = weatherNow.fogEndUnits * EndlessTerrainBuilder.TILE_WORLD_SIZE
+      GLES20.glUniform1f(ambientIntensityHandle, tod.ambientIntensity)
+      GLES20.glUniform1f(diffuseIntensityHandle, tod.diffuseIntensity)
+      GLES20.glUniform3f(sunColorHandle, tod.sunColorRgb.first, tod.sunColorRgb.second, tod.sunColorRgb.third)
+      GLES20.glUniform1i(fogEnabledHandle, 1)
+      GLES20.glUniform3f(fogColorHandle, fogColor.first, fogColor.second, fogColor.third)
+      GLES20.glUniform1f(fogStartWorldHandle, fogStartWorld)
+      GLES20.glUniform1f(fogEndWorldHandle, fogEndWorld)
+      GLES20.glUniform3f(camPosHandle, camX, camY, camZ)
+    } else {
+      GLES20.glUniform1f(ambientIntensityHandle, 0.36f)
+      GLES20.glUniform1f(diffuseIntensityHandle, 0.66f)
+      GLES20.glUniform3f(sunColorHandle, 1f, 1f, 1f)
+      GLES20.glUniform1i(fogEnabledHandle, 0)
+      GLES20.glUniform3f(fogColorHandle, 0.055f, 0.063f, 0.075f)
+      GLES20.glUniform1f(fogStartWorldHandle, 100f)
+      GLES20.glUniform1f(fogEndWorldHandle, 200f)
+      GLES20.glUniform3f(camPosHandle, camX, camY, camZ)
+    }
+    GLES20.glUniform1f(skyboxFogMixHandle, 0f)
 
     // Render Skybox centered on camera if track view
     val sBuf = skyVertexBuffer
@@ -1138,8 +1294,30 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glUniformMatrix4fv(mvpHandle, 1, false, skyMvp, 0)
       GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, skyModelMatrix, 0)
       GLES20.glUniform1i(isEmissiveHandle, 1)
-      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
       GLES20.glUniform1i(useVertexColorHandle, 0)
+      GLES20.glUniform4f(colorTintHandle, tod.skyTintRgb.first, tod.skyTintRgb.second, tod.skyTintRgb.third, 1f)
+
+      val skyFogMix =
+        when (weatherNow) {
+          WeatherType.CLEAR -> 0f
+          WeatherType.DENSE_FOG -> 1.0f
+          WeatherType.FOG -> 0.88f
+          WeatherType.RAIN,
+          WeatherType.SNOW -> 0.84f
+        }
+      GLES20.glUniform1f(skyboxFogMixHandle, skyFogMix)
+
+      if (skyGlTextureId == 0) {
+        skyGlTextureId =
+          uploadSingleBitmapTexture(
+            com.example.data.WeatherAssetsHelper.createProceduralSkyTexture(
+              timeOfDay = tod,
+              weather = weatherNow,
+              displayName = "fallback_sky",
+            ),
+            clampToEdge = true,
+          )
+      }
 
       if (skyGlTextureId != 0) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1148,13 +1326,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform1i(useTextureHandle, 1)
       } else {
         GLES20.glUniform1i(useTextureHandle, 0)
-        GLES20.glUniform4f(flatColorHandle, 0.45f, 0.65f, 0.90f, 1.0f)
+        GLES20.glUniform4f(flatColorHandle, fogColor.first, fogColor.second, fogColor.third, 1.0f)
       }
 
       bindInterleavedBuffer(sBuf)
       GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, skyVertexCount)
       GLES20.glDepthMask(true)
       GLES20.glUniform1i(isEmissiveHandle, 0)
+      GLES20.glUniform1f(skyboxFogMixHandle, 0f)
+      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
     }
 
     // Apply smooth fractional sub-tile offset in modelMatrix so camera/vehicle motion between integer tiles has zero geometry rebuilds
@@ -1358,7 +1538,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     // 2b. Full Unculled Distant Mesh lowered vertically (single merged whole-terrain texture)
     val dBuf = distantMeshVertexBuffer
-    if (isTrackScene && isEndlessTerrain && dBuf != null && distantMeshVertexCount > 0) {
+    if (isTrackScene && isEndlessTerrain && dBuf != null && distantMeshVertexCount > 0 && !weatherNow.disablesDistantMesh) {
       bindInterleavedBuffer(dBuf)
       if (hasDistantTexture && distantGlTextureId != 0) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1372,6 +1552,84 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform4f(flatColorHandle, 0.62f, 0.48f, 0.34f, 1.0f)
       }
       GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, distantMeshVertexCount)
+    }
+
+    // 2c. Track Water Plane (or solid frozen ice surface when WeatherType.SNOW)
+    if (isTrackScene && isEndlessTerrain && terrainData != null && trackToUpload != null &&
+      trackToUpload.hasActiveWaterPlane && trackToUpload.waterHeightFt != null
+    ) {
+      val refHeightFt = (terrainData.minHeightFt + terrainData.maxHeightFt) * 0.5f
+      val waterWorldY = (trackToUpload.waterHeightFt - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+      val span = if (weatherNow.disablesDistantMesh) 2.5f else 11.5f
+      val isFrozenSnow = weatherNow == WeatherType.SNOW
+      val waterCol = trackToUpload.waterColorRgb
+      val wr = if (isFrozenSnow) 0.80f else ((waterCol?.first ?: 46) / 255f).coerceIn(0f, 1f)
+      val wg = if (isFrozenSnow) 0.88f else ((waterCol?.second ?: 92) / 255f).coerceIn(0f, 1f)
+      val wb = if (isFrozenSnow) 0.96f else ((waterCol?.third ?: 132) / 255f).coerceIn(0f, 1f)
+      val rawOpacity =
+        if (trackToUpload.waterOpacity > 0) {
+          (trackToUpload.waterOpacity / 255f).coerceIn(0.35f, 0.92f)
+        } else {
+          0.62f
+        }
+      val wa = if (isFrozenSnow) 0.96f else rawOpacity
+
+      val wx0 = camX - span
+      val wx1 = camX + span
+      val wz0 = camZ - span
+      val wz1 = camZ + span
+      val pts =
+        floatArrayOf(
+          wx0, waterWorldY, wz0,
+          wx0, waterWorldY, wz1,
+          wx1, waterWorldY, wz0,
+          wx1, waterWorldY, wz0,
+          wx0, waterWorldY, wz1,
+          wx1, waterWorldY, wz1,
+        )
+      var idx = 0
+      for (v in 0 until 6) {
+        val px = pts[v * 3]
+        val py = pts[v * 3 + 1]
+        val pz = pts[v * 3 + 2]
+        waterQuadData[idx++] = px
+        waterQuadData[idx++] = py
+        waterQuadData[idx++] = pz
+        waterQuadData[idx++] = 0f
+        waterQuadData[idx++] = 1f
+        waterQuadData[idx++] = 0f
+        waterQuadData[idx++] = 0f
+        waterQuadData[idx++] = 0f
+        waterQuadData[idx++] = wr
+        waterQuadData[idx++] = wg
+        waterQuadData[idx++] = wb
+      }
+      waterQuadBuffer.clear()
+      waterQuadBuffer.put(waterQuadData)
+      waterQuadBuffer.position(0)
+
+      val idMat = FloatArray(16)
+      Matrix.setIdentityM(idMat, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, idMat, 0)
+      GLES20.glUniform1i(useTextureHandle, 0)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+      GLES20.glUniform4f(flatColorHandle, wr, wg, wb, wa)
+      if (!isFrozenSnow) {
+        GLES20.glDepthMask(false)
+      }
+      bindInterleavedBuffer(waterQuadBuffer)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+      if (!isFrozenSnow) {
+        GLES20.glDepthMask(true)
+      }
+
+      // Restore terrain modelMatrix for wireframes/props/waypoints
+      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
     }
 
     // 3. Optional Wireframe Overlay (detail + distant)
@@ -1494,6 +1752,96 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           lighting = activeLighting,
         )
       }
+    }
+
+    // 8. Weather Particle Pass (Rain drops + ground/water splashes + lazy drifting snow)
+    if (isTrackScene && isEndlessTerrain && (weatherNow == WeatherType.RAIN || weatherNow == WeatherType.SNOW)) {
+      val nowNanos = System.nanoTime()
+      val dtSec =
+        if (lastWeatherFrameNanos == 0L) {
+          0.016f
+        } else {
+          ((nowNanos - lastWeatherFrameNanos).toDouble() / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.05f)
+        }
+      lastWeatherFrameNanos = nowNanos
+
+      if (rainDropGlTexId == 0 || snowFlakeGlTexId == 0) {
+        uploadWeatherTextures(weatherTexToUpload)
+      }
+
+      weatherParticles.stepAndBuild(
+        weather = weatherNow,
+        rainCount = activeRainDropCount,
+        snowCount = activeSnowFlakeCount,
+        snowTexWidth = snowFlakeTexWidth,
+        snowTexHeight = snowFlakeTexHeight,
+        dtSec = dtSec,
+        camX = camX,
+        camY = camY,
+        camZ = camZ,
+        terrainCenterX = curCenterX,
+        terrainCenterZ = curCenterZ,
+        track = trackToUpload,
+        surfaceMode = surfaceMode,
+        anchorTileX = builtAnchorTileX,
+        anchorTileZ = builtAnchorTileZ,
+      )
+
+      val particleLight = (0.35f + tod.ambientIntensity * 0.9f).coerceIn(0.28f, 1.0f)
+      val idMat = FloatArray(16)
+      Matrix.setIdentityM(idMat, 0)
+      Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, idMat, 0)
+      GLES20.glEnable(GLES20.GL_BLEND)
+      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+      GLES20.glDepthMask(false)
+      GLES20.glUniform1i(isEmissiveHandle, 1)
+      GLES20.glUniform1i(useVertexColorHandle, 1)
+
+      if (weatherNow == WeatherType.RAIN) {
+        drawWeatherBuffer(
+          floats = weatherParticles.rainFloats,
+          vertexCount = weatherParticles.rainVertexCount,
+          glTexId = rainDropGlTexId,
+          tintR = 0.85f * particleLight,
+          tintG = 0.92f * particleLight,
+          tintB = 1.0f * particleLight,
+        )
+        drawWeatherBuffer(
+          floats = weatherParticles.groundSplashFloats,
+          vertexCount = weatherParticles.groundSplashVertexCount,
+          glTexId = rainSplashGroundGlTexId,
+          tintR = 0.88f * particleLight,
+          tintG = 0.94f * particleLight,
+          tintB = 1.0f * particleLight,
+        )
+        drawWeatherBuffer(
+          floats = weatherParticles.waterSplashFloats,
+          vertexCount = weatherParticles.waterSplashVertexCount,
+          glTexId = rainSplashWaterGlTexId,
+          tintR = 0.92f * particleLight,
+          tintG = 0.97f * particleLight,
+          tintB = 1.0f * particleLight,
+        )
+      } else if (weatherNow == WeatherType.SNOW) {
+        drawWeatherBuffer(
+          floats = weatherParticles.snowFloats,
+          vertexCount = weatherParticles.snowVertexCount,
+          glTexId = snowFlakeGlTexId,
+          tintR = 0.95f * particleLight,
+          tintG = 0.97f * particleLight,
+          tintB = 1.0f * particleLight,
+        )
+      }
+
+      GLES20.glDepthMask(true)
+      GLES20.glUniform1i(isEmissiveHandle, 0)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+    } else {
+      lastWeatherFrameNanos = 0L
+      weatherParticles.clear()
     }
   }
 
@@ -2101,6 +2449,7 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         includeWaypoints = req.showWaypoints,
         surfaceMode = req.surfaceMode,
         subdivision = req.subdivision,
+        disableDistantMesh = req.disableDistantMesh,
       ) ?: return null
 
     val propGeom =
@@ -2745,18 +3094,85 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     }
   }
 
-  private fun uploadSingleBitmapTexture(texture: DecodedTexture): Int {
+  private fun uploadWeatherTextures(textures: WeatherSpriteTextures?) {
+    val oldIds =
+      listOf(rainDropGlTexId, rainSplashGroundGlTexId, rainSplashWaterGlTexId, snowFlakeGlTexId)
+        .filter { it != 0 }
+        .toIntArray()
+    if (oldIds.isNotEmpty()) {
+      GLES20.glDeleteTextures(oldIds.size, oldIds, 0)
+    }
+    val rainTex = textures?.rainDropTex ?: com.example.data.WeatherAssetsHelper.createProceduralRainDropTexture()
+    val groundTex = textures?.rainSplashGroundTex ?: com.example.data.WeatherAssetsHelper.createProceduralRainGroundSplashTexture()
+    val waterTex = textures?.rainSplashWaterTex ?: com.example.data.WeatherAssetsHelper.createProceduralRainWaterSplashTexture()
+    val snowTex = textures?.snowFlakeTex ?: com.example.data.WeatherAssetsHelper.createProceduralSnowFlakeTexture()
+
+    rainDropGlTexId = uploadSingleBitmapTexture(rainTex, clampToEdge = true)
+    rainSplashGroundGlTexId = uploadSingleBitmapTexture(groundTex, clampToEdge = true)
+    rainSplashWaterGlTexId = uploadSingleBitmapTexture(waterTex, clampToEdge = true)
+    snowFlakeGlTexId = uploadSingleBitmapTexture(snowTex, clampToEdge = true)
+    snowFlakeTexWidth = snowTex.width.coerceAtLeast(1)
+    snowFlakeTexHeight = snowTex.height.coerceAtLeast(1)
+  }
+
+  private fun drawWeatherBuffer(
+    floats: FloatArray,
+    vertexCount: Int,
+    glTexId: Int,
+    tintR: Float,
+    tintG: Float,
+    tintB: Float,
+  ) {
+    if (vertexCount <= 0 || glTexId == 0) return
+    val neededFloats = vertexCount * FLOATS_PER_VERTEX
+    if (floats.size < neededFloats) return
+    val buf =
+      if (weatherQuadBuffer == null || weatherQuadCapFloats < neededFloats) {
+        val allocCap = maxOf(neededFloats, 1024 * FLOATS_PER_VERTEX)
+        weatherQuadCapFloats = allocCap
+        allocateFloatBuffer(FloatArray(allocCap)).also { weatherQuadBuffer = it }
+      } else {
+        weatherQuadBuffer!!
+      }
+    buf.clear()
+    buf.put(floats, 0, neededFloats)
+    buf.position(0)
+    bindInterleavedBuffer(buf)
+    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTexId)
+    GLES20.glUniform1i(texSamplerHandle, 0)
+    GLES20.glUniform1i(useTextureHandle, 1)
+    GLES20.glUniform4f(colorTintHandle, tintR, tintG, tintB, 1.0f)
+    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+  }
+
+  private fun uploadSingleBitmapTexture(
+    texture: DecodedTexture,
+    clampToEdge: Boolean = false,
+    forceOpaque: Boolean = false,
+  ): Int {
     val ids = IntArray(1)
     GLES20.glGenTextures(1, ids, 0)
     val id = ids[0]
     if (id == 0) return 0
 
     val bmp = UncompressedImageDecoder.toBitmap(texture)
+    if (forceOpaque) {
+      val w = bmp.width
+      val h = bmp.height
+      val pixels = IntArray(w * h)
+      bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+      for (i in pixels.indices) {
+        pixels[i] = pixels[i] or 0xFF000000.toInt()
+      }
+      bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+    val wrap = if (clampToEdge) GLES20.GL_CLAMP_TO_EDGE else GLES20.GL_REPEAT
     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, wrap)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, wrap)
     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
     bmp.recycle()
     return id
@@ -2804,6 +3220,15 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       uniform vec4 uFlatColor;
       uniform vec4 uColorTint;
       uniform vec3 uLightDir;
+      uniform float uAmbientIntensity;
+      uniform float uDiffuseIntensity;
+      uniform vec3 uSunColor;
+      uniform int uFogEnabled;
+      uniform vec3 uFogColor;
+      uniform float uFogStartWorld;
+      uniform float uFogEndWorld;
+      uniform vec3 uCamPos;
+      uniform float uSkyboxFogMix;
       uniform sampler2D uTexture;
       uniform float uRearLightIntensity;
       uniform vec3 uRearLightPos;
@@ -2822,23 +3247,28 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         vec4 baseColor = uFlatColor;
         if (uUseTexture == 1) {
           vec4 texCol = texture2D(uTexture, vTexCoord);
-          if (texCol.a < 0.08) discard;
-          baseColor = (uUseVertexColor == 1) ? vec4(texCol.rgb * vColor, texCol.a) : texCol;
+          if (texCol.a < 0.04) discard;
+          if (uUseVertexColor == 1) {
+            baseColor = (uIsEmissive == 1) ? vec4(texCol.rgb, texCol.a * vColor.r) : vec4(texCol.rgb * vColor, texCol.a);
+          } else {
+            baseColor = texCol;
+          }
         } else if (uUseVertexColor == 1) {
           baseColor = vec4(vColor, 1.0);
         }
         baseColor *= uColorTint;
 
         if (uIsEmissive == 1) {
-          gl_FragColor = baseColor;
+          vec3 emRgb = (uSkyboxFogMix > 0.001) ? mix(baseColor.rgb, uFogColor, uSkyboxFogMix) : baseColor.rgb;
+          gl_FragColor = vec4(emRgb, baseColor.a);
           return;
         }
 
         vec3 n = normalize(vNormal);
         float diff = max(dot(n, normalize(uLightDir)), 0.0);
-        float rim = max(dot(-n, normalize(uLightDir)), 0.0) * 0.25;
-        float lighting = 0.34 + diff * 0.66 + rim;
-        vec3 litRgb = baseColor.rgb * lighting;
+        float rim = max(dot(-n, normalize(uLightDir)), 0.0) * (uDiffuseIntensity * 0.35);
+        float lighting = uAmbientIntensity + diff * uDiffuseIntensity + rim;
+        vec3 litRgb = baseColor.rgb * uSunColor * lighting;
 
         if (uRearLightIntensity > 0.001) {
           vec3 toFrag = vWorldPos - uRearLightPos;
@@ -2867,6 +3297,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           float facingH = max(dot(n, -dirH), 0.25);
           float beamH = coneH * attenH * facingH * uHeadLightIntensity * 1.40;
           litRgb += uHeadLightColor * beamH * mix(vec3(0.45), baseColor.rgb + vec3(0.35), 0.55);
+        }
+
+        if (uFogEnabled == 1) {
+          float camDist = length(vWorldPos - uCamPos);
+          float fogFactor = clamp((camDist - uFogStartWorld) / max(uFogEndWorld - uFogStartWorld, 0.0001), 0.0, 1.0);
+          litRgb = mix(litRgb, uFogColor, fogFactor);
         }
 
         gl_FragColor = vec4(litRgb, baseColor.a);

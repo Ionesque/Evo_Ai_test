@@ -22,9 +22,11 @@ import com.example.model.MountedPodInfo
 import com.example.model.RawPixelFormat
 import com.example.model.SpringType
 import com.example.model.SuspensionType
+import com.example.model.TimeOfDay
 import com.example.model.TrackPropAssets
 import com.example.model.TruckDetailLevel
 import com.example.model.Vec3
+import com.example.model.WeatherType
 import com.example.parser.BinModelParser
 import com.example.parser.SmfModelParser
 import com.example.parser.TrackAndTruckParser
@@ -1342,6 +1344,136 @@ class EvoContentRepository(private val context: Context) {
           bitsPerSample = bitsPerSample,
         )
       }
+    }
+
+  suspend fun loadSkyTextureForAtmosphere(
+    catalog: List<EvoAssetItem>,
+    track: EvoTrackData?,
+    timeOfDay: TimeOfDay,
+    weather: WeatherType,
+  ): DecodedTexture =
+    withContext(Dispatchers.IO) {
+      val requestedName =
+        weather.skyTextureOverride
+          ?: if (timeOfDay == TimeOfDay.DAY && !track?.skyboxName.isNullOrBlank()) {
+            track!!.skyboxName!!
+          } else {
+            timeOfDay.skyTextureName
+          }
+
+      val candidates =
+        listOfNotNull(
+          requestedName,
+          weather.skyTextureOverride,
+          timeOfDay.skyTextureName,
+          track?.skyboxName,
+        ).distinctBy { it.lowercase() }
+
+      for (candidate in candidates) {
+        val texItem =
+          catalog.firstOrNull { it.name.equals(candidate, ignoreCase = true) }
+            ?: catalog.firstOrNull {
+              it.type == EvoAssetType.TEXTURE_RAW &&
+                it.name.substringBeforeLast('.').equals(candidate.substringBeforeLast('.'), ignoreCase = true)
+            }
+            ?: continue
+        val stem = texItem.name.substringBeforeLast('.')
+        val palItem =
+          catalog.firstOrNull {
+            it.type == EvoAssetType.PALETTE_ACT && it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
+          } ?: track?.skyActName?.let { actName ->
+            catalog.firstOrNull { it.type == EvoAssetType.PALETTE_ACT && it.name.equals(actName, ignoreCase = true) }
+          } ?: track?.paletteFileName?.let { palName ->
+            catalog.firstOrNull { it.type == EvoAssetType.PALETTE_ACT && it.name.equals(palName, ignoreCase = true) }
+          }
+        val decoded =
+          decodeTextureAuto(
+            item = texItem,
+            catalog = catalog,
+            overridePaletteItem = palItem,
+            applyOpa = false,
+          )
+        if (decoded != null) {
+          return@withContext applyTimeTintIfNeeded(decoded, timeOfDay)
+        }
+      }
+
+      WeatherAssetsHelper.createProceduralSkyTexture(
+        timeOfDay = timeOfDay,
+        weather = weather,
+        displayName = requestedName,
+      )
+    }
+
+  private fun applyTimeTintIfNeeded(tex: DecodedTexture, timeOfDay: TimeOfDay): DecodedTexture {
+    if (timeOfDay == TimeOfDay.DAY) return tex
+    val (tr, tg, tb) = timeOfDay.skyTintRgb
+    val out = IntArray(tex.argbPixels.size)
+    for (i in tex.argbPixels.indices) {
+      val c = tex.argbPixels[i]
+      val a = (c ushr 24) and 0xFF
+      val r = (((c ushr 16) and 0xFF) * tr).toInt().coerceIn(0, 255)
+      val g = (((c ushr 8) and 0xFF) * tg).toInt().coerceIn(0, 255)
+      val b = ((c and 0xFF) * tb).toInt().coerceIn(0, 255)
+      out[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    return tex.copy(argbPixels = out)
+  }
+
+  suspend fun loadWeatherSpriteTextures(catalog: List<EvoAssetItem>): WeatherSpriteTextures =
+    withContext(Dispatchers.IO) {
+      suspend fun loadOrFallback(fileName: String, fallback: () -> DecodedTexture): DecodedTexture {
+        val asset =
+          catalog.firstOrNull { it.name.equals(fileName, ignoreCase = true) }
+            ?: catalog.firstOrNull {
+              (it.type == EvoAssetType.TEXTURE_RAW || it.type == EvoAssetType.TEXTURE_IMAGE) &&
+                it.name.substringBeforeLast('.').equals(fileName.substringBeforeLast('.'), ignoreCase = true)
+            }
+        val decoded =
+          if (asset != null) {
+            decodeTextureAuto(asset, catalog, applyOpa = true)
+          } else {
+            null
+          }
+        return if (decoded != null) convertDarkKeyToAlphaIfOpaque(decoded) else fallback()
+      }
+
+      WeatherSpriteTextures(
+        rainDropTex = loadOrFallback("raindrp1.raw") { WeatherAssetsHelper.createProceduralRainDropTexture() },
+        rainSplashGroundTex = loadOrFallback("rainsplt.raw") { WeatherAssetsHelper.createProceduralRainGroundSplashTexture() },
+        rainSplashWaterTex = loadOrFallback("rainspl2.raw") { WeatherAssetsHelper.createProceduralRainWaterSplashTexture() },
+        snowFlakeTex = loadOrFallback("snowflke.raw") { WeatherAssetsHelper.createProceduralSnowFlakeTexture() },
+      )
+    }
+
+  private fun convertDarkKeyToAlphaIfOpaque(tex: DecodedTexture): DecodedTexture {
+    if (tex.hasAlphaChannel) return tex
+    // Check if any pixel already has alpha < 255
+    val hasPartialAlpha = tex.argbPixels.any { ((it ushr 24) and 0xFF) < 250 }
+    if (hasPartialAlpha) return tex.copy(hasAlphaChannel = true)
+    // Legacy Evo weather textures without .OPA use black/near-black color key for additive/transparent sprites
+    val out = IntArray(tex.argbPixels.size)
+    for (i in tex.argbPixels.indices) {
+      val c = tex.argbPixels[i]
+      val r = (c ushr 16) and 0xFF
+      val g = (c ushr 8) and 0xFF
+      val b = c and 0xFF
+      val lum = maxOf(r, maxOf(g, b))
+      val alpha = if (lum <= 16) 0 else ((lum - 16) * 255 / 239).coerceIn(0, 255)
+      out[i] = (alpha shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    return tex.copy(argbPixels = out, hasAlphaChannel = true)
+  }
+
+  suspend fun loadRainAmbientAudio(catalog: List<EvoAssetItem>): DecodedAudio? =
+    withContext(Dispatchers.IO) {
+      val item =
+        catalog.firstOrNull { it.name.equals("rain4.wav", ignoreCase = true) }
+          ?: catalog.firstOrNull {
+            it.type == EvoAssetType.AUDIO_WAV && it.name.contains("rain4", ignoreCase = true)
+          }
+          ?: return@withContext null
+      decodeAudio(item)
     }
 
   private fun findMatchingPalette(rawItem: EvoAssetItem, catalog: List<EvoAssetItem>): EvoAssetItem? {

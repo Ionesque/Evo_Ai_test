@@ -6,6 +6,7 @@ import com.example.model.SuspensionType
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackCollisionBox
 import com.example.model.TrackTerrainData
+import com.example.model.WeatherType
 import com.example.render.EndlessTerrainBuilder
 import com.example.render.TerrainSplineProcessor
 import kotlin.math.PI
@@ -277,9 +278,45 @@ object TruckDrivePhysics {
       isBlueishHeadlightTint = drivingLightsInstalled,
     )
 
+  fun effectiveGroundHeightFt(
+    terrain: TrackTerrainData,
+    track: EvoTrackData?,
+    tileX: Float,
+    tileZ: Float,
+    weather: WeatherType = WeatherType.CLEAR,
+    surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    scratch25: IntArray = IntArray(25),
+  ): Float {
+    val hTerrain = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, tileX, tileZ, surfaceMode, sitVersion, scratch25)
+    val waterH = track?.waterHeightFt
+    return if (weather == WeatherType.SNOW && waterH != null && track.hasActiveWaterPlane) {
+      max(hTerrain, waterH)
+    } else {
+      hTerrain
+    }
+  }
+
+  fun isDrivingOnFrozenWater(
+    terrain: TrackTerrainData,
+    track: EvoTrackData?,
+    tileX: Float,
+    tileZ: Float,
+    weather: WeatherType,
+    surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    scratch25: IntArray = IntArray(25),
+  ): Boolean {
+    if (weather != WeatherType.SNOW || track == null || !track.hasActiveWaterPlane) return false
+    val waterH = track.waterHeightFt ?: return false
+    val hTerrain = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, tileX, tileZ, surfaceMode, sitVersion, scratch25)
+    return hTerrain <= waterH + 0.08f
+  }
+
   fun initialStateForTrack(
     track: EvoTrackData?,
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    weather: WeatherType = WeatherType.CLEAR,
   ): TruckDriveState {
     val terrain = track?.terrainData ?: return TruckDriveState()
     val sitVer = track.sitVersion
@@ -289,7 +326,7 @@ object TruckDrivePhysics {
     val initZ =
       track.startWorldPos?.let { wrapTile(it.z / terrain.tileSizeFt, terrain.gridSize) }
         ?: (terrain.gridSize * 0.5f)
-    val attitude = sampleGroundAttitude(terrain, initX, initZ, 0f, 8.7f, 5.0f, surfaceMode, sitVer)
+    val attitude = sampleGroundAttitude(terrain, track, initX, initZ, 0f, 8.7f, 5.0f, weather, surfaceMode, sitVer)
     return TruckDriveState(
       tileX = initX,
       tileZ = initZ,
@@ -307,6 +344,7 @@ object TruckDrivePhysics {
     track: EvoTrackData?,
     dtSec: Float,
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    weather: WeatherType = WeatherType.CLEAR,
   ): TruckDriveState {
     val dt = dtSec.coerceIn(0.001f, 0.05f)
     val terrain = track?.terrainData ?: return state
@@ -368,29 +406,42 @@ object TruckDrivePhysics {
       }
     }
 
-    // Sample 4×4 collision terrain height & slope at vehicle wheel contacts before moving
+    // Sample 4×4 collision terrain (or frozen water sheet during Snow) height & slope before moving
     val preAttitude =
       sampleGroundAttitude(
         terrain = terrain,
+        track = track,
         tileX = state.tileX,
         tileZ = state.tileZ,
         headingDeg = state.headingDeg,
         wheelbaseFt = profile.wheelbaseFt,
         trackWidthFt = profile.trackWidthFt,
+        weather = weather,
         surfaceMode = surfaceMode,
         sitVersion = sitVer,
         scratch25 = scratch25,
       )
+    val onFrozenWater = isDrivingOnFrozenWater(terrain, track, state.tileX, state.tileZ, weather, surfaceMode, sitVer, scratch25)
+    val inOpenWater =
+      !onFrozenWater &&
+        track.hasActiveWaterPlane &&
+        track.waterHeightFt != null &&
+        preAttitude.centerHeightFt < track.waterHeightFt - 0.35f
 
     // Compute longitudinal forces (lb)
     val speedAbs = abs(state.speedFtPerSec)
+    val surfaceGripScale = when {
+      onFrozenWater -> 0.72f
+      inOpenWater -> 0.84f
+      else -> 1.0f
+    }
     val driveForceLbs =
       if (!state.isAirborne) {
-        val gripCapFactor = if (profile.isFourWheelDrive) 0.98f else 0.72f
+        val gripCapFactor = (if (profile.isFourWheelDrive) 0.98f else 0.72f) * surfaceGripScale
         val maxTractionLbs = profile.dryWeightLbs * gripCapFactor * (profile.tireCorneringGrip / 1.75f).coerceIn(0.8f, 1.35f)
         when {
-          brakingForward -> -(profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct)
-          brakingReverse -> (profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct)
+          brakingForward -> -(profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
+          brakingReverse -> (profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
           wantReverseDrive -> {
             val revTorque = profile.sampleEngineTorque(rpm) * (0.45f + 0.55f * brakeRev) * brakeRev
             val revWheelForce = (revTorque * profile.reverseGearRatio * profile.effectiveFinalDrive * transferMult * 0.85f) / profile.tireRadiusFt
@@ -483,8 +534,10 @@ object TruckDrivePhysics {
           tileX = nextTileX,
           tileZ = nextTileZ,
           terrain = terrain,
+          track = track,
           boxes = boxes,
           radiusFt = collisionRadiusFt,
+          weather = weather,
           surfaceMode = surfaceMode,
           sitVersion = sitVer,
         )
@@ -500,11 +553,13 @@ object TruckDrivePhysics {
     val postAttitude =
       sampleGroundAttitude(
         terrain = terrain,
+        track = track,
         tileX = nextTileX,
         tileZ = nextTileZ,
         headingDeg = nextHeading,
         wheelbaseFt = profile.wheelbaseFt,
         trackWidthFt = profile.trackWidthFt,
+        weather = weather,
         surfaceMode = surfaceMode,
         sitVersion = sitVer,
         scratch25 = scratch25,
@@ -731,11 +786,13 @@ object TruckDrivePhysics {
 
   private fun sampleGroundAttitude(
     terrain: TrackTerrainData,
+    track: EvoTrackData?,
     tileX: Float,
     tileZ: Float,
     headingDeg: Float,
     wheelbaseFt: Float,
     trackWidthFt: Float,
+    weather: WeatherType,
     surfaceMode: TerrainSurfaceMode,
     sitVersion: Int,
     scratch25: IntArray = IntArray(25),
@@ -749,40 +806,48 @@ object TruckDrivePhysics {
     val halfWbTiles = (wheelbaseFt * 0.5f) / terrain.tileSizeFt
     val halfTwTiles = (trackWidthFt * 0.5f) / terrain.tileSizeFt
 
-    val hC = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, tileX, tileZ, surfaceMode, sitVersion, scratch25)
+    val hC = effectiveGroundHeightFt(terrain, track, tileX, tileZ, weather, surfaceMode, sitVersion, scratch25)
     // FL/RL map to +right under Ry(180 - yaw); FR/RR map to -right.
     val hFl =
-      TerrainSplineProcessor.sampleSubdividedHeightFt(
+      effectiveGroundHeightFt(
         terrain,
+        track,
         tileX + fwdX * halfWbTiles + rightX * halfTwTiles,
         tileZ + fwdZ * halfWbTiles + rightZ * halfTwTiles,
+        weather,
         surfaceMode,
         sitVersion,
         scratch25,
       )
     val hFr =
-      TerrainSplineProcessor.sampleSubdividedHeightFt(
+      effectiveGroundHeightFt(
         terrain,
+        track,
         tileX + fwdX * halfWbTiles - rightX * halfTwTiles,
         tileZ + fwdZ * halfWbTiles - rightZ * halfTwTiles,
+        weather,
         surfaceMode,
         sitVersion,
         scratch25,
       )
     val hRl =
-      TerrainSplineProcessor.sampleSubdividedHeightFt(
+      effectiveGroundHeightFt(
         terrain,
+        track,
         tileX - fwdX * halfWbTiles + rightX * halfTwTiles,
         tileZ - fwdZ * halfWbTiles + rightZ * halfTwTiles,
+        weather,
         surfaceMode,
         sitVersion,
         scratch25,
       )
     val hRr =
-      TerrainSplineProcessor.sampleSubdividedHeightFt(
+      effectiveGroundHeightFt(
         terrain,
+        track,
         tileX - fwdX * halfWbTiles - rightX * halfTwTiles,
         tileZ - fwdZ * halfWbTiles - rightZ * halfTwTiles,
+        weather,
         surfaceMode,
         sitVersion,
         scratch25,
@@ -846,8 +911,10 @@ object TruckDrivePhysics {
     tileX: Float,
     tileZ: Float,
     terrain: TrackTerrainData,
+    track: EvoTrackData,
     boxes: List<TrackCollisionBox>,
     radiusFt: Float,
+    weather: WeatherType,
     surfaceMode: TerrainSurfaceMode,
     sitVersion: Int,
   ): CollisionResolution {
@@ -857,7 +924,7 @@ object TruckDrivePhysics {
     var curZ = tileZ
     var hit = false
 
-    val posHeightFt = sampleHeightFt(terrain, curX, curZ, surfaceMode, sitVersion)
+    val posHeightFt = effectiveGroundHeightFt(terrain, track, curX, curZ, weather, surfaceMode, sitVersion)
 
     for (box in boxes) {
       val halfX = (max(box.lengthFt, 1f) * 0.5f)

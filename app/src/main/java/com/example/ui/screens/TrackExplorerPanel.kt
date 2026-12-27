@@ -38,9 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EvoTrackData
 import com.example.model.TerrainGraphicsSettings
-import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
-import com.example.render.EndlessTerrainBuilder
 import com.example.render.TerrainSplineProcessor
 import com.example.ui.EvoStudioUiState
 import com.example.ui.theme.SageTeal
@@ -62,15 +60,12 @@ fun TrackExplorerPanel(
   onToggleWaypoints: () -> Unit,
   onToggleCollisionBoxes: () -> Unit,
   onChangeSurfaceMode: (TerrainSurfaceMode) -> Unit,
-  onChangeSubdivision: (TerrainSubdivision) -> Unit,
   onOpenGraphicsSettings: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val terrain = track.terrainData ?: return
   val effectiveMode = TerrainSplineProcessor.resolveEffectiveMode(uiState.terrainSurfaceMode, track.sitVersion)
-  val effectiveSteps =
-    EndlessTerrainBuilder.effectiveSubdivisionSteps(effectiveMode, uiState.terrainSubdivision, uiState.terrainRenderRadius)
   val tileX = terrain.wrapCoord(floor(uiState.terrainCenterX.toDouble()).toInt())
   val tileZ = terrain.wrapCoord(floor(uiState.terrainCenterZ.toDouble()).toInt())
   val heightFt = terrain.heightAt(tileX, tileZ)
@@ -222,29 +217,6 @@ fun TrackExplorerPanel(
               modifier = Modifier.testTag("track_surface_${mode.name.lowercase()}"),
             )
           }
-        }
-      }
-
-      // Tile Sub-Grid Resolution (locked to 4×4 ground collision mesh)
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(
-          text = "Sub-grid (${effectiveSteps}×${effectiveSteps} collision):",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        TerrainSubdivision.entries.forEach { sub ->
-          val isLockedFull = sub == TerrainSubdivision.FULL
-          FilterChip(
-            selected = isLockedFull,
-            enabled = isLockedFull,
-            onClick = { onChangeSubdivision(TerrainSubdivision.FULL) },
-            label = { Text(sub.label) },
-            modifier = Modifier.testTag("track_subdiv_${sub.steps}x${sub.steps}"),
-          )
         }
       }
 

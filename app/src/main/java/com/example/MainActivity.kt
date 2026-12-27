@@ -345,9 +345,11 @@ fun Evo4x4StudioApp(
                   viewModel.stepFreeCamera(mx, my, lx, ly, elev, dt)
                 },
                 onChangeSurfaceMode = { mode -> viewModel.setTerrainSurfaceMode(mode) },
-                onChangeSubdivision = { sub -> viewModel.setTerrainSubdivision(sub) },
                 onChangeSkyboxProjection = { proj -> viewModel.setSkyboxProjection(proj) },
-                onChangeSkyboxPreset = { preset -> viewModel.setSkyboxWeatherPreset(preset) },
+                onChangeTimeOfDay = { tod -> viewModel.setTimeOfDay(tod) },
+                onChangeWeather = { w -> viewModel.setWeather(w) },
+                onChangeRainDropCount = { cnt -> viewModel.setRainDropCount(cnt) },
+                onChangeSnowFlakeCount = { cnt -> viewModel.setSnowFlakeCount(cnt) },
                 onOpenSource = { navigateToTab(EvoRoute.INSPECTOR) },
               )
             }
@@ -366,6 +368,18 @@ fun Evo4x4StudioApp(
                 onToggleHeadlights = { viewModel.toggleDriveHeadlights() },
                 onToggleChaseCamera = { viewModel.toggleDriveChaseCamera() },
                 onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
+                onChangeTerrainRadius = { radius -> viewModel.setTerrainRenderRadius(radius) },
+                onChangeDistantRadius = { radius -> viewModel.setTerrainDistantRadius(radius) },
+                onChangeDetailTexSize = { px -> viewModel.setTerrainDetailTexSize(px) },
+                onChangeDistantTexSize = { px -> viewModel.setTerrainDistantTexSize(px) },
+                onChangeSurfaceMode = { mode -> viewModel.setTerrainSurfaceMode(mode) },
+                onChangeSkyboxProjection = { proj -> viewModel.setSkyboxProjection(proj) },
+                onChangeTimeOfDay = { tod -> viewModel.setTimeOfDay(tod) },
+                onChangeWeather = { w -> viewModel.setWeather(w) },
+                onChangeRainDropCount = { cnt -> viewModel.setRainDropCount(cnt) },
+                onChangeSnowFlakeCount = { cnt -> viewModel.setSnowFlakeCount(cnt) },
+                onToggleCameraCulling = { viewModel.toggleTerrainCameraCulling() },
+                onResetGraphicsDefaults = { viewModel.resetTerrainGraphicsSettings() },
               )
             }
 

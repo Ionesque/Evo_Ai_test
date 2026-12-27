@@ -258,7 +258,18 @@ data class EvoTrackData(
   val collisionBoxes: List<TrackCollisionBox> = emptyList(),
   val loadedPropModelCount: Int = 0,
   val totalUniquePropModelCount: Int = 0,
-)
+  val waterHeightFt: Float? = null,
+  val waterOpacity: Int = 0,
+  val waterColorRgb: Triple<Int, Int, Int>? = null,
+  val skyActName: String? = null,
+) {
+  val hasActiveWaterPlane: Boolean
+    get() {
+      val wh = waterHeightFt ?: return false
+      val minH = terrainData?.minHeightFt ?: return waterOpacity > 0
+      return waterOpacity > 0 || wh > minH + 0.25f
+    }
+}
 
 enum class TerrainSurfaceMode(val label: String, val shortLabel: String) {
   AUTO("Auto (.SIT version)", "Auto"),
@@ -306,6 +317,12 @@ data class TerrainGraphicsSettings(
     const val DEFAULT_DISTANT_DISTANCE = 80
     const val DEFAULT_DETAIL_TEX_SIZE = 64
     const val DEFAULT_DISTANT_TEX_SIZE = 1024
+    const val RAIN_COUNT_MIN = 40
+    const val RAIN_COUNT_MAX = 800
+    const val DEFAULT_RAIN_COUNT = 260
+    const val SNOW_COUNT_MIN = 40
+    const val SNOW_COUNT_MAX = 800
+    const val DEFAULT_SNOW_COUNT = 240
     val DETAIL_TEX_SIZES = listOf(16, 32, 64)
     val DISTANT_TEX_SIZES = listOf(512, 1024, 2048, 4096)
   }
@@ -609,12 +626,142 @@ enum class SkyboxProjection(val label: String) {
   SPHERE("Sphere"),
 }
 
-enum class SkyboxWeatherPreset(val label: String, val textureName: String) {
-  DAY("Day", "Cloudsky.raw"),
-  DUSK("Dusk", "dusksky.raw"),
-  NIGHT("Night", "nitesky.raw"),
-  RAIN("Rain", "rainsky.raw"),
-  SNOW("Snow", "rainsky.raw"),
-  FOG("Fog", "defsky.raw"),
+enum class TimeOfDay(
+  val label: String,
+  val skyTextureName: String,
+  val ambientIntensity: Float,
+  val diffuseIntensity: Float,
+  val sunColorRgb: Triple<Float, Float, Float>,
+  val skyTintRgb: Triple<Float, Float, Float>,
+  val baseFogColorRgb: Triple<Float, Float, Float>,
+) {
+  DAWN(
+    label = "Dawn",
+    skyTextureName = "dusksky.raw",
+    ambientIntensity = 0.28f,
+    diffuseIntensity = 0.44f,
+    sunColorRgb = Triple(1.0f, 0.70f, 0.50f),
+    skyTintRgb = Triple(1.0f, 0.78f, 0.72f),
+    baseFogColorRgb = Triple(0.58f, 0.44f, 0.48f),
+  ),
+  DAY(
+    label = "Day",
+    skyTextureName = "Cloudsky.raw",
+    ambientIntensity = 0.42f,
+    diffuseIntensity = 0.68f,
+    sunColorRgb = Triple(1.0f, 0.98f, 0.94f),
+    skyTintRgb = Triple(1.0f, 1.0f, 1.0f),
+    baseFogColorRgb = Triple(0.68f, 0.76f, 0.86f),
+  ),
+  DUSK(
+    label = "Dusk",
+    skyTextureName = "dusksky.raw",
+    ambientIntensity = 0.24f,
+    diffuseIntensity = 0.40f,
+    sunColorRgb = Triple(1.0f, 0.56f, 0.34f),
+    skyTintRgb = Triple(0.96f, 0.74f, 0.78f),
+    baseFogColorRgb = Triple(0.42f, 0.28f, 0.36f),
+  ),
+  NIGHT(
+    label = "Night",
+    skyTextureName = "nitesky.raw",
+    ambientIntensity = 0.11f,
+    diffuseIntensity = 0.18f,
+    sunColorRgb = Triple(0.52f, 0.62f, 0.88f),
+    skyTintRgb = Triple(0.46f, 0.52f, 0.72f),
+    baseFogColorRgb = Triple(0.06f, 0.08f, 0.14f),
+  ),
+  PITCH_BLACK(
+    label = "Pitch Black",
+    skyTextureName = "nitesky.raw",
+    ambientIntensity = 0.015f,
+    diffuseIntensity = 0.02f,
+    sunColorRgb = Triple(0.14f, 0.16f, 0.22f),
+    skyTintRgb = Triple(0.04f, 0.04f, 0.06f),
+    baseFogColorRgb = Triple(0.008f, 0.008f, 0.012f),
+  ),
 }
+
+enum class WeatherType(
+  val label: String,
+  val fogStartUnits: Float,
+  val fogEndUnits: Float,
+  val disablesDistantMesh: Boolean,
+  val skyTextureOverride: String?,
+  val summaryBadge: String,
+) {
+  CLEAR(
+    label = "Clear",
+    fogStartUnits = 70f,
+    fogEndUnits = 80f,
+    disablesDistantMesh = false,
+    skyTextureOverride = null,
+    summaryBadge = "70–80 pts",
+  ),
+  FOG(
+    label = "Fog",
+    fogStartUnits = 10f,
+    fogEndUnits = 20f,
+    disablesDistantMesh = true,
+    skyTextureOverride = "defsky.raw",
+    summaryBadge = "10–20 pts • No Far Mesh",
+  ),
+  DENSE_FOG(
+    label = "Dense Fog",
+    fogStartUnits = 0f,
+    fogEndUnits = 10f,
+    disablesDistantMesh = true,
+    skyTextureOverride = "defsky.raw",
+    summaryBadge = "0–10 pts • No Far Mesh",
+  ),
+  RAIN(
+    label = "Rain",
+    fogStartUnits = 10f,
+    fogEndUnits = 20f,
+    disablesDistantMesh = true,
+    skyTextureOverride = "rainsky.raw",
+    summaryBadge = "10–20 pts + rain4.wav",
+  ),
+  SNOW(
+    label = "Snow",
+    fogStartUnits = 10f,
+    fogEndUnits = 20f,
+    disablesDistantMesh = true,
+    skyTextureOverride = "rainsky.raw",
+    summaryBadge = "10–20 pts + Frozen Water",
+  ),
+}
+
+object WeatherSpriteUvs {
+  fun rainDropU(useRightHalf: Boolean): Pair<Float, Float> =
+    if (useRightHalf) 0.5f to 1.0f else 0.0f to 0.5f
+
+  fun rainSplashU(frameIndex: Int): Pair<Float, Float> =
+    if ((frameIndex and 1) == 0) 0.0f to 0.5f else 0.5f to 1.0f
+
+  /** Returns (u0, v0, u1, v1) for one of 16 snowflake sprites inside snowflke.raw. */
+  fun snowFlakeUvRect(spriteIndex: Int, texWidth: Int = 256, texHeight: Int = 256): FloatArray {
+    val idx = ((spriteIndex % 16) + 16) % 16
+    return when {
+      texWidth >= texHeight * 8 -> {
+        val stepU = 1f / 16f
+        val u0 = idx * stepU
+        floatArrayOf(u0, 0f, u0 + stepU, 1f)
+      }
+      texHeight >= texWidth * 8 -> {
+        val stepV = 1f / 16f
+        val v0 = idx * stepV
+        floatArrayOf(0f, v0, 1f, v0 + stepV)
+      }
+      else -> {
+        val col = idx % 4
+        val row = idx / 4
+        val u0 = col * 0.25f
+        val v0 = row * 0.25f
+        floatArrayOf(u0, v0, u0 + 0.25f, v0 + 0.25f)
+      }
+    }
+  }
+}
+
 
