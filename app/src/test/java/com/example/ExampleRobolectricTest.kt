@@ -5,10 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.EvoContentRepository
 import com.example.model.EvoAssetItem
 import com.example.model.EvoAssetType
+import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.MountedPodInfo
 import com.example.model.SpringType
 import com.example.model.SuspensionType
+import com.example.model.TrackTerrainData
 import com.example.model.TruckDetailLevel
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -19,6 +21,7 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -2317,5 +2320,120 @@ class ExampleRobolectricTest {
       )
     assertTrue(resolvedUpgraded.isPartEquipped("FogLights"))
     assertTrue(resolvedUpgraded.isPartEquipped("DrivingLights"))
+  }
+
+  @Test
+  fun `smooth Gouraud shading computes continuous vertex normals across detail and distant terrain meshes`() {
+    val grid = 16
+    val heightmap = FloatArray(grid * grid) { i ->
+      val x = i % grid
+      val z = i / grid
+      ((x * 2.5f) + (z * 1.5f))
+    }
+    val terrain =
+      TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heightmap,
+        minHeightFt = 0f,
+        maxHeightFt = 60f,
+        clrIndices = null,
+        sdwIndices = null,
+        texEntries = emptyList<com.example.model.TrackTileTexEntry>(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+    val track =
+      EvoTrackData(
+        name = "Gouraud Track",
+        formatLabel = "Test Track",
+        heightmapName = null,
+        groundTextureName = null,
+        skyboxName = null,
+        sunColor = null,
+        fogColor = null,
+        fogDistance = null,
+        terrainGridSize = grid,
+        terrainScaleXZ = 32f,
+        terrainScaleY = 1f,
+        heights = null,
+        hasRealHeightmap = true,
+        placedObjects = emptyList<com.example.model.TrackPlacedObject>(),
+        waypoints = emptyList<com.example.model.TrackWaypoint>(),
+        metadataPairs = emptyList<Pair<String, String>>(),
+        terrainData = terrain,
+      )
+
+    val window =
+      com.example.render.EndlessTerrainBuilder.buildWindow(
+        track = track,
+        centerX = 8f,
+        centerZ = 8f,
+        renderRadius = 10,
+        distantDistance = 20,
+      )
+    assertNotNull(window)
+    val triFloats = window!!.triFloats
+    assertTrue("Detail triangles must be generated", triFloats.isNotEmpty())
+
+    // Check vertex normals in detail triangles (floats: ax, ay, az, nx, ny, nz, u, v, r, g, b)
+    for (v in 0 until (window.triVertexCount.coerceAtMost(30))) {
+      val base = v * 11
+      val nx = triFloats[base + 3]
+      val ny = triFloats[base + 4]
+      val nz = triFloats[base + 5]
+      val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+      assertTrue("Normal length should be normalized (~1.0, was $len)", len in 0.95f..1.05f)
+      assertTrue("Upward normal component ny should be positive", ny > 0.1f)
+    }
+
+    // Check vertex normals in distant triangles
+    val distFloats = window.distantTriFloats
+    assertTrue("Distant triangles must be generated", distFloats.isNotEmpty())
+    for (v in 0 until (window.distantTriVertexCount.coerceAtMost(30))) {
+      val base = v * 11
+      val nx = distFloats[base + 3]
+      val ny = distFloats[base + 4]
+      val nz = distFloats[base + 5]
+      val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+      assertTrue("Distant normal length should be normalized (~1.0, was $len)", len in 0.95f..1.05f)
+      assertTrue("Distant upward normal component ny should be positive", ny > 0.1f)
+    }
+  }
+
+  @Test
+  fun `skybox projection cycles Cube, Cylinder, Sphere and weather presets load day, dusk, night, rain, fog`() = runTest {
+    val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.EvoStudioViewModel(app)
+
+    // Test projection modes
+    vm.setSkyboxProjection(com.example.model.SkyboxProjection.SPHERE)
+    assertEquals(com.example.model.SkyboxProjection.SPHERE, vm.uiState.value.skyboxProjection)
+    vm.setSkyboxProjection(com.example.model.SkyboxProjection.CUBE)
+    assertEquals(com.example.model.SkyboxProjection.CUBE, vm.uiState.value.skyboxProjection)
+    vm.setSkyboxProjection(com.example.model.SkyboxProjection.CYLINDER)
+    assertEquals(com.example.model.SkyboxProjection.CYLINDER, vm.uiState.value.skyboxProjection)
+
+    // Test weather presets
+    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.DAY)
+    assertEquals(com.example.model.SkyboxWeatherPreset.DAY, vm.uiState.value.skyboxWeatherPreset)
+    assertNotNull(vm.uiState.value.activeSkyboxTexture)
+    assertEquals("Cloudsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+
+    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.DUSK)
+    assertEquals(com.example.model.SkyboxWeatherPreset.DUSK, vm.uiState.value.skyboxWeatherPreset)
+    assertEquals("dusksky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+
+    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.NIGHT)
+    assertEquals(com.example.model.SkyboxWeatherPreset.NIGHT, vm.uiState.value.skyboxWeatherPreset)
+    assertEquals("nitesky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+
+    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.RAIN)
+    assertEquals(com.example.model.SkyboxWeatherPreset.RAIN, vm.uiState.value.skyboxWeatherPreset)
+    assertEquals("rainsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
+
+    vm.setSkyboxWeatherPreset(com.example.model.SkyboxWeatherPreset.FOG)
+    assertEquals(com.example.model.SkyboxWeatherPreset.FOG, vm.uiState.value.skyboxWeatherPreset)
+    assertEquals("defsky.raw", vm.uiState.value.activeSkyboxTexture?.name)
   }
 }

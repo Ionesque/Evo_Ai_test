@@ -193,6 +193,8 @@ fun TestDriveScreen(
             drivingLightsInstalled = uiState.truckAssembly?.drivingLightsInstalled == true,
           ),
         chaseCameraEnabled = uiState.driveChaseCameraEnabled,
+        skyboxProjection = uiState.skyboxProjection,
+        skyboxTexture = uiState.activeSkyboxTexture,
         modifier = Modifier.fillMaxSize().testTag("drive_gl_viewport"),
       )
     }

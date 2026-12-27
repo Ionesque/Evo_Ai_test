@@ -1592,12 +1592,19 @@ class EvoStudioViewModel(application: Application) : AndroidViewModel(applicatio
     val w = 512
     val h = 256
     val pixels = IntArray(w * h)
-    val (topR, topG, topB, botR, botG, botB) = when (preset) {
-      com.example.model.SkyboxWeatherPreset.DAY -> listOf(0.25f, 0.52f, 0.88f, 0.75f, 0.85f, 0.95f)
-      com.example.model.SkyboxWeatherPreset.DUSK -> listOf(0.42f, 0.22f, 0.55f, 0.95f, 0.55f, 0.28f)
-      com.example.model.SkyboxWeatherPreset.NIGHT -> listOf(0.02f, 0.03f, 0.08f, 0.12f, 0.15f, 0.25f)
-      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> listOf(0.35f, 0.40f, 0.48f, 0.65f, 0.70f, 0.75f)
-      com.example.model.SkyboxWeatherPreset.FOG -> listOf(0.60f, 0.65f, 0.70f, 0.82f, 0.85f, 0.88f)
+    val (topR, topG, topB) = when (preset) {
+      com.example.model.SkyboxWeatherPreset.DAY -> Triple(0.25f, 0.52f, 0.88f)
+      com.example.model.SkyboxWeatherPreset.DUSK -> Triple(0.42f, 0.22f, 0.55f)
+      com.example.model.SkyboxWeatherPreset.NIGHT -> Triple(0.02f, 0.03f, 0.08f)
+      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> Triple(0.35f, 0.40f, 0.48f)
+      com.example.model.SkyboxWeatherPreset.FOG -> Triple(0.60f, 0.65f, 0.70f)
+    }
+    val (botR, botG, botB) = when (preset) {
+      com.example.model.SkyboxWeatherPreset.DAY -> Triple(0.75f, 0.85f, 0.95f)
+      com.example.model.SkyboxWeatherPreset.DUSK -> Triple(0.95f, 0.55f, 0.28f)
+      com.example.model.SkyboxWeatherPreset.NIGHT -> Triple(0.12f, 0.15f, 0.25f)
+      com.example.model.SkyboxWeatherPreset.RAIN, com.example.model.SkyboxWeatherPreset.SNOW -> Triple(0.65f, 0.70f, 0.75f)
+      com.example.model.SkyboxWeatherPreset.FOG -> Triple(0.82f, 0.85f, 0.88f)
     }
     for (y in 0 until h) {
       val v = y.toFloat() / (h - 1)

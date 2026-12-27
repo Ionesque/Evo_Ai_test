@@ -830,6 +830,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       propTexturesDirty = true
       playerSceneDirty = true
       playerTextureDirty = true
+      skyTexDirty = true
+      skyGeomDirty = true
     }
   }
 
@@ -869,6 +871,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rebuildPlayerScene: Boolean
     val rebuildPlayerTex: Boolean
 
+    val skyTexToUpload: DecodedTexture?
+    val skyProjToBuild: SkyboxProjection
+    val rebuildSkyTex: Boolean
+    val rebuildSkyGeom: Boolean
+
     synchronized(lock) {
       rebuildScene = sceneDirty
       rebuildTex = textureDirty
@@ -896,12 +903,18 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       pTexMapToUpload = pendingPlayerSubMeshTextures
       rebuildPlayerScene = playerSceneDirty
       rebuildPlayerTex = playerTextureDirty
+      skyTexToUpload = pendingSkyboxTexture
+      skyProjToBuild = pendingSkyboxProjection
+      rebuildSkyTex = skyTexDirty
+      rebuildSkyGeom = skyGeomDirty
       sceneDirty = false
       textureDirty = false
       distantTexDirty = false
       propTexturesDirty = false
       playerSceneDirty = false
       playerTextureDirty = false
+      skyTexDirty = false
+      skyGeomDirty = false
     }
 
     if (autoRotateEnabled && !freeCamEnabled && !chaseCamEnabled) {
@@ -1098,11 +1111,51 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     if (rebuildPropTex) {
       uploadPropTextures(propAssetsToBuild.texturesByName)
     }
+    if (rebuildSkyTex) {
+      uploadSkyboxTexture(skyTexToUpload)
+    }
+    if (rebuildSkyGeom || skyVertexBuffer == null || currentSkyboxProjection != skyProjToBuild) {
+      currentSkyboxProjection = skyProjToBuild
+      buildSkyboxGeometry(skyProjToBuild)
+    }
 
     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     GLES20.glUseProgram(programId)
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookTargetX, lookTargetY, lookTargetZ, 0f, 1f, 0f)
+
+    // Render Skybox centered on camera if track view
+    val sBuf = skyVertexBuffer
+    if (isTrackScene && sBuf != null && skyVertexCount > 0) {
+      GLES20.glDepthMask(false)
+      val skyModelMatrix = FloatArray(16)
+      Matrix.setIdentityM(skyModelMatrix, 0)
+      Matrix.translateM(skyModelMatrix, 0, camX, camY, camZ)
+      Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, skyModelMatrix, 0)
+      val skyMvp = FloatArray(16)
+      Matrix.multiplyMM(skyMvp, 0, projMatrix, 0, tempMatrix, 0)
+
+      GLES20.glUniformMatrix4fv(mvpHandle, 1, false, skyMvp, 0)
+      GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, skyModelMatrix, 0)
+      GLES20.glUniform1i(isEmissiveHandle, 1)
+      GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+      GLES20.glUniform1i(useVertexColorHandle, 0)
+
+      if (skyGlTextureId != 0) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, skyGlTextureId)
+        GLES20.glUniform1i(texSamplerHandle, 0)
+        GLES20.glUniform1i(useTextureHandle, 1)
+      } else {
+        GLES20.glUniform1i(useTextureHandle, 0)
+        GLES20.glUniform4f(flatColorHandle, 0.45f, 0.65f, 0.90f, 1.0f)
+      }
+
+      bindInterleavedBuffer(sBuf)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, skyVertexCount)
+      GLES20.glDepthMask(true)
+      GLES20.glUniform1i(isEmissiveHandle, 0)
+    }
 
     // Apply smooth fractional sub-tile offset in modelMatrix so camera/vehicle motion between integer tiles has zero geometry rebuilds
     Matrix.setIdentityM(modelMatrix, 0)
