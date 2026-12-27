@@ -1084,11 +1084,44 @@ class EvoContentRepository(private val context: Context) {
           steeringAngle = steeringAngle,
         )
 
+      val whipAntennaSubMesh =
+        spec.whipAntennaPos?.let { anchor ->
+          TruckWhipAntennaBuilder.buildWhipAntennaSubMesh(anchor)
+        }
+
+      // Load light sprite textures from `.TRK` Light section (`NULL.RAW` -> `flare.raw` + procedural fallback)
+      if (spec.lights.isNotEmpty()) {
+        val spriteRefs = spec.lights.map { it.resolvedSpriteTextureName }.distinctBy { it.lowercase() }
+        for (spriteRef in spriteRefs) {
+          val key = spriteRef.lowercase()
+          if (texturesByName.containsKey(key)) continue
+          val spriteItem = findMatchingAsset(spriteRef, truckItem, catalog)
+          val decoded =
+            if (spriteItem != null) {
+              decodeTextureAuto(spriteItem, catalog, applyOpa = true)
+            } else {
+              null
+            }
+          if (decoded != null) {
+            texturesByName[key] = decoded
+            texturesByName[spriteItem!!.name.lowercase()] = decoded
+            if (spriteItem.name !in textureRefs) textureRefs += spriteItem.name
+          } else if (key == "flare.raw" || key == "flare") {
+            val proceduralFlare = TruckWhipAntennaBuilder.createProceduralFlareTexture()
+            texturesByName["flare.raw"] = proceduralFlare
+            texturesByName["flare"] = proceduralFlare
+          }
+        }
+      }
+
       val combinedSubMeshes = mutableListOf<EvoSubMesh>()
       combinedSubMeshes += suspensionOutput.bodySubMeshesWithoutMovedAxles
       combinedSubMeshes += wheelSubMeshes
       combinedSubMeshes += suspensionOutput.generatedSubMeshes
       combinedSubMeshes += driverOutput.subMeshes
+      if (whipAntennaSubMesh != null) {
+        combinedSubMeshes += whipAntennaSubMesh
+      }
 
       // If no .SMF/.BIN models are loaded yet, build a clean 3D silhouette/wheel cage from the .TRK geometry
       // and attach the active suspension & spring geometry so users can inspect suspension setups immediately.
@@ -1114,7 +1147,11 @@ class EvoContentRepository(private val context: Context) {
           )
         } else {
           val wirePreview = buildTrkWirePreviewModel(spec)
-          val mergedPreviewMeshes = wirePreview.subMeshes + suspensionOutput.generatedSubMeshes + driverOutput.subMeshes
+          val mergedPreviewMeshes =
+            wirePreview.subMeshes +
+              suspensionOutput.generatedSubMeshes +
+              driverOutput.subMeshes +
+              listOfNotNull(whipAntennaSubMesh)
           computeBoundsModel(
             name = wirePreview.name,
             formatLabel = wirePreview.formatLabel,
@@ -1146,7 +1183,8 @@ class EvoContentRepository(private val context: Context) {
             fullSusp.bodySubMeshesWithoutMovedAxles +
               wheelSubMeshes +
               fullSusp.generatedSubMeshes +
-              driverOutput.subMeshes
+              driverOutput.subMeshes +
+              listOfNotNull(whipAntennaSubMesh)
           computeBoundsModel(
             name = spec.name,
             formatLabel = "Full Truck Model (All ${fullSubMeshes.size} parts • Unrestricted)",

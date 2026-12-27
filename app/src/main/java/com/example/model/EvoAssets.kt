@@ -328,6 +328,75 @@ data class TruckWheelMount(
   val z: Float,
 )
 
+data class TruckLightDef(
+  val index: Int,
+  val type: Int = 0,
+  val pos: Vec3 = Vec3(0f, 0f, 0f),
+  val bitmapRadiusFt: Float = 0f,
+  val headingRad: Float = 0f,
+  val pitchRad: Float = 0f,
+  val spinSpeedRadPerSec: Float = 0f,
+  val coneLengthFt: Float = 0f,
+  val coneBaseRadiusFt: Float = 0f,
+  val coneRimRadiusFt: Float = 0f,
+  val coneTextureName: String? = null,
+  val sourceBitmapName: String? = null,
+  val resolvedSpriteTextureName: String = "flare.raw",
+  val isNullSpriteFallback: Boolean = true,
+  val tintRgb: Triple<Float, Float, Float> = defaultTintForType(type),
+  val msOn: Int = 0,
+  val msOff: Int = 0,
+) {
+  companion object {
+    fun defaultTintForType(type: Int): Triple<Float, Float, Float> =
+      when (type) {
+        0 -> Triple(1.0f, 0.90f, 0.50f) // Headlights (yellowish default; DrivingLights overrides blueish)
+        1 -> Triple(1.0f, 0.14f, 0.08f) // Brake / Tail lights (crimson red)
+        2 -> Triple(1.0f, 0.68f, 0.14f) // Beacon / Marker (amber)
+        3 -> Triple(1.0f, 0.92f, 0.52f) // Fog / Auxiliary Spot
+        4 -> Triple(1.0f, 0.72f, 0.18f) // Amber marker / flasher
+        5 -> Triple(0.95f, 0.97f, 1.0f) // Reverse / White rear
+        else -> Triple(1.0f, 0.92f, 0.75f)
+      }
+  }
+}
+
+enum class SlipDiffType(val code: Int, val label: String, val shortLabel: String) {
+  OPEN(0, "0: Open", "Open"),
+  LIMITED_SLIP(1, "1: Limited Slip", "LSD"),
+  SPOOL(2, "2: Spool", "Spool"),
+  SELECTABLE(3, "3: Selectable", "Select"),
+  BRAKE_TRACTION_CONTROL(4, "4: Open + Brake TCS", "TCS");
+
+  companion object {
+    fun fromCode(code: Int?): SlipDiffType = entries.firstOrNull { it.code == code } ?: OPEN
+  }
+}
+
+enum class TransferCaseType(val code: Int, val label: String, val shortLabel: String) {
+  PART_TIME_4WD(0, "0: Part-Time 2WD/4WD", "2WD/4WD"),
+  TWO_WD(1, "1: 2WD", "2WD"),
+  FULL_TIME_4WD(2, "2: Full-Time 4WD", "FT 4WD"),
+  AWD_LSD(3, "3: AWD (F/R Limited Slip)", "AWD");
+
+  val supportsSelectable4wd: Boolean get() = this == PART_TIME_4WD
+  val supportsFourWheelDrive: Boolean get() = this != TWO_WD
+
+  companion object {
+    fun fromCode(code: Int?): TransferCaseType = entries.firstOrNull { it.code == code } ?: PART_TIME_4WD
+  }
+}
+
+enum class EngineAspiration(val code: Int, val label: String, val shortLabel: String) {
+  NATURALLY_ASPIRATED(0, "0: N/A", "N/A"),
+  TURBOCHARGED(1, "1: Turbo", "Turbo"),
+  SUPERCHARGED(2, "2: Supercharged", "Supercharged");
+
+  companion object {
+    fun fromCode(code: Int?): EngineAspiration = entries.firstOrNull { it.code == code } ?: NATURALLY_ASPIRATED
+  }
+}
+
 data class EvoTruckSpec(
   val name: String,
   val make: String = "",
@@ -349,6 +418,10 @@ data class EvoTruckSpec(
   val truckTopSpeedHint: Float? = null,
   val truckHandlingRating: Float? = null,
   val driveTypeCode: Int = 1,
+  val transferCaseType: TransferCaseType = TransferCaseType.PART_TIME_4WD,
+  val frontSlipDiffType: SlipDiffType = SlipDiffType.OPEN,
+  val rearSlipDiffType: SlipDiffType = SlipDiffType.OPEN,
+  val aspiration: EngineAspiration = EngineAspiration.NATURALLY_ASPIRATED,
   val dragCoeff: Float = 0.40f,
   val steeringScaler: Float = 0.45f,
   val maxBrakeForcePct: Float = 1.0f,
@@ -384,6 +457,8 @@ data class EvoTruckSpec(
   val axlebarOffset: Vec3 = Vec3(0f, 0f, 0f),
   val driveshaftPos: Vec3 = Vec3(0f, 0f, 0f),
   val driverHeadPos: Vec3? = null,
+  val whipAntennaPos: Vec3? = null,
+  val lights: List<TruckLightDef> = emptyList(),
   val specs: List<Pair<String, String>>,
 )
 

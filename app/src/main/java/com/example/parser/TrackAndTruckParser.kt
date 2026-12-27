@@ -1,11 +1,15 @@
 package com.example.parser
 
+import com.example.model.EngineAspiration
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
+import com.example.model.SlipDiffType
 import com.example.model.SpringType
 import com.example.model.SuspensionType
 import com.example.model.TrackPlacedObject
 import com.example.model.TrackWaypoint
+import com.example.model.TransferCaseType
+import com.example.model.TruckLightDef
 import com.example.model.TruckPaintColor
 import com.example.model.TruckWheelMount
 import com.example.model.Vec3
@@ -179,6 +183,12 @@ object TrackAndTruckParser {
           lower == "truckname" ||
           lower == "version" ||
           lower == "faxle.rtire.static_bpos" ||
+          lower == "whipantenna.bpos" ||
+          lower == "faxle.slipdifftype" ||
+          lower == "xm.lowxferratio" ||
+          lower == "xm.xfrlowratio" ||
+          lower == "xm.type" ||
+          lower == "eng.aspiration" ||
           lower == "colorlist[]"
       }
 
@@ -210,6 +220,10 @@ object TrackAndTruckParser {
     var topSpeedHint: Float? = null
     var handlingRating: Float? = null
     var driveTypeCode = 1
+    var xmTypeOverride: TransferCaseType? = null
+    var frontSlipDiffType = SlipDiffType.OPEN
+    var rearSlipDiffType = SlipDiffType.OPEN
+    var aspiration = EngineAspiration.NATURALLY_ASPIRATED
     var dragCoeff = 0.40f
     var steeringScaler = 0.45f
     var maxBrakeForcePct = 1.0f
@@ -242,6 +256,7 @@ object TrackAndTruckParser {
     var axlebarOffset = Vec3(0f, 0f, 0f)
     var driveshaftPos = Vec3(0f, 0f, 0f)
     var driverHeadPos: Vec3? = null
+    var whipAntennaPos: Vec3? = null
 
     val wheelMounts = mutableListOf<TruckWheelMount>()
     val stockParts = mutableListOf<String>()
@@ -254,6 +269,7 @@ object TrackAndTruckParser {
     var numLights = 0
     var numStockParts = 0
     var numColors = 1
+    val lightBuilders = LinkedHashMap<Int, MutableLightBuilder>()
 
     var i = 0
     while (i < lines.size) {
@@ -365,6 +381,10 @@ object TrackAndTruckParser {
             "trucktopspeed" -> topSpeedHint = value.toFloatOrNull()
             "truckhandling" -> handlingRating = value.toFloatOrNull()
             "drive_type" -> driveTypeCode = value.toIntOrNull() ?: driveTypeCode
+            "xm.type" -> xmTypeOverride = TransferCaseType.fromCode(value.toIntOrNull())
+            "faxle.slipdifftype" -> frontSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
+            "raxle.slipdifftype" -> rearSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
+            "eng.aspiration" -> aspiration = EngineAspiration.fromCode(value.toIntOrNull())
             "cd" -> dragCoeff = value.toFloatOrNull() ?: dragCoeff
             "steering_scaler" -> steeringScaler = value.toFloatOrNull() ?: steeringScaler
             "max_brake_force_pct" -> maxBrakeForcePct = value.toFloatOrNull() ?: maxBrakeForcePct
@@ -377,7 +397,7 @@ object TrackAndTruckParser {
             "faxle.rtire.cf" -> tireCorneringGrip = value.toFloatOrNull() ?: tireCorneringGrip
             "xm.final_drive" -> finalDriveRatio = value.toFloatOrNull() ?: finalDriveRatio
             "xm.axle_ratio" -> axleRatio = value.toFloatOrNull() ?: axleRatio
-            "xm.xfrlowratio" -> lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
+            "xm.xfrlowratio", "xm.lowxferratio" -> lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
             "eng.maxhprpm" -> maxHpRpm = value.toFloatOrNull() ?: maxHpRpm
             "eng.maxtorquerpm" -> maxTorqueRpm = value.toFloatOrNull() ?: maxTorqueRpm
             "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
@@ -391,6 +411,7 @@ object TrackAndTruckParser {
             "axlebaroffset" -> parseFloatTupleVec(value)?.let { axlebarOffset = it }
             "driveshaftpos" -> parseFloatTupleVec(value)?.let { driveshaftPos = it }
             "driverhead.initbpos" -> parseFloatTupleVec(value)?.let { driverHeadPos = it }
+            "whipantenna.bpos" -> parseFloatTupleVec(value)?.let { whipAntennaPos = it }
             "frontsusptype" -> frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
             "rearsusptype" -> rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
             "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
@@ -407,6 +428,17 @@ object TrackAndTruckParser {
             "faxle.ltire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Front Left", it.x, it.y, it.z) }
             "raxle.rtire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Rear Right", it.x, it.y, it.z) }
             "raxle.ltire.static_bpos" -> parseFloatTupleVec(value)?.let { wheelMounts += TruckWheelMount("Rear Left", it.x, it.y, it.z) }
+            else -> {
+              val match = LIGHT_FIELD_REGEX.matchEntire(lower)
+              if (match != null) {
+                val lightIdx = match.groupValues[1].toIntOrNull()
+                val fieldDesc = match.groupValues[2]
+                if (lightIdx != null) {
+                  val builder = lightBuilders.getOrPut(lightIdx) { MutableLightBuilder(lightIdx) }
+                  applyLightField(builder, fieldDesc, value)
+                }
+              }
+            }
           }
           if (value.isNotEmpty()) {
             specs += key to value
@@ -415,6 +447,15 @@ object TrackAndTruckParser {
         }
       }
     }
+
+    val resolvedTransferCase =
+      xmTypeOverride ?: if (driveTypeCode == 0) TransferCaseType.TWO_WD else TransferCaseType.PART_TIME_4WD
+
+    val parsedLights =
+      lightBuilders.entries
+        .sortedBy { it.key }
+        .take(if (numLights > 0) numLights else Int.MAX_VALUE)
+        .map { it.value.build() }
 
     return EvoTruckSpec(
       name = truckName,
@@ -437,6 +478,10 @@ object TrackAndTruckParser {
       truckTopSpeedHint = topSpeedHint,
       truckHandlingRating = handlingRating,
       driveTypeCode = driveTypeCode,
+      transferCaseType = resolvedTransferCase,
+      frontSlipDiffType = frontSlipDiffType,
+      rearSlipDiffType = rearSlipDiffType,
+      aspiration = aspiration,
       dragCoeff = dragCoeff,
       steeringScaler = steeringScaler,
       maxBrakeForcePct = maxBrakeForcePct,
@@ -472,6 +517,8 @@ object TrackAndTruckParser {
       axlebarOffset = axlebarOffset,
       driveshaftPos = driveshaftPos,
       driverHeadPos = driverHeadPos,
+      whipAntennaPos = whipAntennaPos,
+      lights = parsedLights,
       specs = specs,
     )
   }
@@ -486,6 +533,11 @@ object TrackAndTruckParser {
     var springRate = 420f
     var suspTravelFt = 1.2f
     var driveTypeCode = 1
+    var xmTypeOverride: TransferCaseType? = null
+    var frontSlipDiffType = SlipDiffType.OPEN
+    var rearSlipDiffType = SlipDiffType.OPEN
+    var aspiration = EngineAspiration.NATURALLY_ASPIRATED
+    var lowRangeRatio = 2.12f
     var gearRatios: List<Float> = emptyList()
     var modelRef: String? = null
     var tireRef: String? = null
@@ -494,6 +546,7 @@ object TrackAndTruckParser {
     var frontSpringType = SpringType.COIL_OVER_SHOCK
     var rearSpringType = SpringType.COIL_OVER_SHOCK
     var driverHeadPos: Vec3? = null
+    var whipAntennaPos: Vec3? = null
     val specs = mutableListOf<Pair<String, String>>()
 
     lines.forEach { line ->
@@ -520,6 +573,8 @@ object TrackAndTruckParser {
         "dryweight", "dry_weight", "weight" -> dryWeight = value.toFloatOrNull() ?: dryWeight
         "redlinerpm", "redline", "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
         "finaldrive", "xm.final_drive" -> finalDrive = value.toFloatOrNull() ?: finalDrive
+        "xm.lowxferratio", "xm.xfrlowratio", "lowxferratio", "lowrangeratio" ->
+          lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
         "springrate", "spring_rate" -> springRate = value.toFloatOrNull() ?: springRate
         "suspensiontravel" -> {
           val raw = value.toFloatOrNull()
@@ -529,6 +584,10 @@ object TrackAndTruckParser {
           driveTypeCode = value.toIntOrNull()
             ?: if (value.contains("2WD", ignoreCase = true) || value.contains("RWD", ignoreCase = true)) 0 else 1
         }
+        "xm.type" -> xmTypeOverride = TransferCaseType.fromCode(value.toIntOrNull())
+        "faxle.slipdifftype" -> frontSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
+        "raxle.slipdifftype" -> rearSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
+        "eng.aspiration" -> aspiration = EngineAspiration.fromCode(value.toIntOrNull())
         "gearratios", "gear_ratios" -> {
           val forward = parseFloatList(value)
           if (forward.isNotEmpty()) {
@@ -541,9 +600,13 @@ object TrackAndTruckParser {
         "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
         "rearsuspspringtype" -> rearSpringType = SpringType.fromCode(value.toIntOrNull())
         "driverhead.initbpos" -> parseFloatTupleVec(value)?.let { driverHeadPos = it }
+        "whipantenna.bpos" -> parseFloatTupleVec(value)?.let { whipAntennaPos = it }
       }
       specs += key to value
     }
+
+    val resolvedTransferCase =
+      xmTypeOverride ?: if (driveTypeCode == 0) TransferCaseType.TWO_WD else TransferCaseType.PART_TIME_4WD
 
     return EvoTruckSpec(
       name = truckName,
@@ -551,8 +614,13 @@ object TrackAndTruckParser {
       torque = torque,
       dryWeight = dryWeight,
       driveTypeCode = driveTypeCode,
+      transferCaseType = resolvedTransferCase,
+      frontSlipDiffType = frontSlipDiffType,
+      rearSlipDiffType = rearSlipDiffType,
+      aspiration = aspiration,
       gearRatios = gearRatios,
       finalDriveRatio = finalDrive,
+      lowRangeRatio = lowRangeRatio,
       frontSpringRate = springRate,
       rearSpringRate = springRate,
       maxCompressionFt = suspTravelFt,
@@ -566,8 +634,109 @@ object TrackAndTruckParser {
       frontSuspSpringType = frontSpringType,
       rearSuspSpringType = rearSpringType,
       driverHeadPos = driverHeadPos,
+      whipAntennaPos = whipAntennaPos,
       specs = specs,
     )
+  }
+
+  private val LIGHT_FIELD_REGEX = Regex("^light\\s+(\\d+)\\s+(.+)$")
+
+  private class MutableLightBuilder(val index: Int) {
+    var type: Int = 0
+    var pos: Vec3 = Vec3(0f, 0f, 0f)
+    var bitmapRadiusFt: Float = 0f
+    var headingRad: Float = 0f
+    var pitchRad: Float = 0f
+    var spinSpeedRadPerSec: Float = 0f
+    var coneLengthFt: Float = 0f
+    var coneBaseRadiusFt: Float = 0f
+    var coneRimRadiusFt: Float = 0f
+    var coneTextureName: String? = null
+    var sourceBitmapName: String? = null
+    var explicitTintRgb: Triple<Float, Float, Float>? = null
+    var msOn: Int = 0
+    var msOff: Int = 0
+
+    fun build(): TruckLightDef {
+      val rawSrc = sourceBitmapName?.trim()
+      val isNullFallback =
+        rawSrc.isNullOrBlank() ||
+          rawSrc.equals("null", ignoreCase = true) ||
+          rawSrc.equals("null.raw", ignoreCase = true)
+      val resolvedSprite = if (isNullFallback) "flare.raw" else rawSrc!!
+      return TruckLightDef(
+        index = index,
+        type = type,
+        pos = pos,
+        bitmapRadiusFt = bitmapRadiusFt,
+        headingRad = headingRad,
+        pitchRad = pitchRad,
+        spinSpeedRadPerSec = spinSpeedRadPerSec,
+        coneLengthFt = coneLengthFt,
+        coneBaseRadiusFt = coneBaseRadiusFt,
+        coneRimRadiusFt = coneRimRadiusFt,
+        coneTextureName = coneTextureName,
+        sourceBitmapName = rawSrc,
+        resolvedSpriteTextureName = resolvedSprite,
+        isNullSpriteFallback = isNullFallback,
+        tintRgb = explicitTintRgb ?: TruckLightDef.defaultTintForType(type),
+        msOn = msOn,
+        msOff = msOff,
+      )
+    }
+  }
+
+  private fun applyLightField(
+    builder: MutableLightBuilder,
+    fieldDesc: String,
+    value: String,
+  ) {
+    when {
+      fieldDesc == "type" -> builder.type = value.toIntOrNull() ?: builder.type
+      fieldDesc.contains("pos") -> {
+        val nums = parseFloatList(value)
+        if (nums.size >= 3) {
+          builder.pos = Vec3(nums[0], nums[1], nums[2])
+          if (nums.size >= 4) builder.bitmapRadiusFt = nums[3]
+        }
+      }
+      fieldDesc.contains("heading") -> {
+        val nums = parseFloatList(value)
+        if (nums.isNotEmpty()) builder.headingRad = nums[0]
+        if (nums.size >= 2) builder.pitchRad = nums[1]
+        if (nums.size >= 3) builder.spinSpeedRadPerSec = nums[2]
+      }
+      fieldDesc.contains("cone") -> {
+        val parts = value.split(',').map { it.trim() }
+        parts.getOrNull(0)?.toFloatOrNull()?.let { builder.coneLengthFt = it }
+        parts.getOrNull(1)?.toFloatOrNull()?.let { builder.coneBaseRadiusFt = it }
+        parts.getOrNull(2)?.toFloatOrNull()?.let { builder.coneRimRadiusFt = it }
+        parts.getOrNull(3)?.takeIf {
+          it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("null.raw", ignoreCase = true)
+        }?.let { builder.coneTextureName = it }
+      }
+      fieldDesc.contains("source") || fieldDesc.contains("bitmap") -> {
+        builder.sourceBitmapName = value.trim()
+      }
+      fieldDesc.contains("color") || fieldDesc.contains("tint") -> {
+        val nums = parseFloatList(value)
+        if (nums.size >= 3) {
+          val maxVal = maxOf(nums[0], nums[1], nums[2])
+          val norm = if (maxVal > 1.001f) 255f else 1f
+          builder.explicitTintRgb =
+            Triple(
+              (nums[0] / norm).coerceIn(0f, 1f),
+              (nums[1] / norm).coerceIn(0f, 1f),
+              (nums[2] / norm).coerceIn(0f, 1f),
+            )
+        }
+      }
+      fieldDesc.contains("ms on") -> {
+        val nums = parseFloatList(value)
+        if (nums.isNotEmpty()) builder.msOn = nums[0].toInt()
+        if (nums.size >= 2) builder.msOff = nums[1].toInt()
+      }
+    }
   }
 
   private fun isFloatTuple(line: String, minCount: Int): Boolean {
