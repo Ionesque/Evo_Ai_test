@@ -373,6 +373,7 @@ fun Evo4x4StudioApp(
                 onToggleLowRange = { viewModel.toggleDriveLowRange() },
                 onToggleHeadlights = { viewModel.toggleDriveHeadlights() },
                 onToggleChaseCamera = { viewModel.toggleDriveChaseCamera() },
+                onToggleUnits = { viewModel.toggleDriveUnits() },
                 onToggleCollisionBoxes = { viewModel.toggleCollisionBoxes() },
                 onChangeTerrainRadius = { radius -> viewModel.setTerrainRenderRadius(radius) },
                 onChangeDistantRadius = { radius -> viewModel.setTerrainDistantRadius(radius) },

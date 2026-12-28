@@ -34,13 +34,12 @@ import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -114,6 +113,7 @@ fun TestDriveScreen(
   onChangeSnowFlakeCount: (Int) -> Unit,
   onToggleCameraCulling: () -> Unit,
   onResetGraphicsDefaults: () -> Unit,
+  onToggleUnits: () -> Unit = {},
   skidMarks: com.example.data.SkidMarkTracker? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -138,6 +138,8 @@ fun TestDriveScreen(
   var brakePressed by remember { mutableStateOf(false) }
   var pickerTarget by remember { mutableStateOf<DrivePickerTarget?>(null) }
   var showGraphicsSheet by remember(activeTrack?.name) { mutableStateOf(false) }
+  var showInfoOverlay by remember { mutableStateOf(true) }
+  var showHudOverlay by remember { mutableStateOf(true) }
 
   val latestOnStep by rememberUpdatedState(onStepDrive)
 
@@ -234,18 +236,18 @@ fun TestDriveScreen(
       )
     }
 
-    // Top Truck & Track Switcher + Physics Profile HUD
+    // Top Truck & Track Switcher + Upper 1999/2000 Driving Overlay (Lap Timer, Finder Arrow, Track Map)
     Column(
-      modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       Surface(
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,7 +287,7 @@ fun TestDriveScreen(
             )
           }
 
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
               FilterChip(
                 selected = driveState.lowRange,
@@ -337,6 +339,33 @@ fun TestDriveScreen(
                 modifier = Modifier.testTag("drive_chase_cam_chip"),
               )
             }
+            item {
+              FilterChip(
+                selected = uiState.driveMetricUnits,
+                onClick = onToggleUnits,
+                label = { Text(if (uiState.driveMetricUnits) "KPH" else "MPH") },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SageTeal.copy(alpha = 0.26f),
+                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                  ),
+                modifier = Modifier.testTag("drive_overlay_units_chip"),
+              )
+            }
+            item {
+              FilterChip(
+                selected = showHudOverlay,
+                onClick = { showHudOverlay = !showHudOverlay },
+                leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("HUD") },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SageTeal.copy(alpha = 0.24f),
+                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                  ),
+                modifier = Modifier.testTag("drive_overlay_hud_chip"),
+              )
+            }
             if ((activeTrack?.collisionBoxes?.size ?: 0) > 0) {
               item {
                 FilterChip(
@@ -359,6 +388,18 @@ fun TestDriveScreen(
             }
           }
         }
+      }
+
+      if (hasDrivableTerrain && activeTrack != null && showHudOverlay) {
+        DrivingUpperOverlayRow(
+          track = activeTrack,
+          driveState = driveState,
+          timeOfDay = uiState.timeOfDay,
+          distantBitmap = uiState.activeTrackDistantBitmap,
+          useMetricUnits = uiState.driveMetricUnits,
+          showInfoOverlay = showInfoOverlay,
+          onToggleInfoOverlay = { showInfoOverlay = !showInfoOverlay },
+        )
       }
     }
 
@@ -416,11 +457,11 @@ fun TestDriveScreen(
       }
     }
 
-    // Bottom Graphics Drawer + Telemetry + Multi-Touch Steer & Pedals
+    // Bottom Classic Overlay Gauges (Speedometer + Odometer + Tachometer) + Multi-Touch Steer & Pedals
     if (hasDrivableTerrain && activeTrack != null) {
       Column(
-        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         AnimatedVisibility(visible = showGraphicsSheet) {
           TerrainGraphicsSettingsSheet(
@@ -443,113 +484,65 @@ fun TestDriveScreen(
         }
 
         AnimatedVisibility(visible = !showGraphicsSheet) {
-          // Multi-touch Driving Controls: Left Steer Slider Pad, Right Brake/Rev + Gas Pedals
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom,
-          ) {
-            SteeringBarControl(
-              steerValue = steerInput,
-              onSteerChanged = { steerInput = it },
-              modifier = Modifier.width(172.dp).testTag("drive_steer_pad"),
-            )
-
-            Row(
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              verticalAlignment = Alignment.Bottom,
-            ) {
-              PedalHoldButton(
-                label = if (driveState.speedFtPerSec > 2.5f) "BRAKE" else "REV",
-                active = brakePressed,
-                activeColor = SignalCrimson,
-                contentDesc = "Brake or reverse pedal",
-                onPressedChanged = { brakePressed = it },
-                modifier = Modifier.testTag("drive_brake_button"),
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showHudOverlay) {
+              DrivingBottomGaugesRow(
+                profile = profile,
+                driveState = driveState,
+                timeOfDay = uiState.timeOfDay,
+                useMetricUnits = uiState.driveMetricUnits,
+                showGraphicsSheet = showGraphicsSheet,
+                onToggleGraphics = { showGraphicsSheet = !showGraphicsSheet },
               )
-              PedalHoldButton(
-                label = "GAS",
-                active = throttlePressed,
-                activeColor = SageTeal,
-                contentDesc = "Throttle gas pedal",
-                onPressedChanged = { throttlePressed = it },
-                modifier = Modifier.testTag("drive_throttle_button"),
-              )
-            }
-          }
-        }
-
-        // Live Telemetry Strip + Bottom Graphics Menu Action
-        Surface(
-          shape = MaterialTheme.shapes.medium,
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              val isFrozenIce = uiState.weather == WeatherType.SNOW && activeTrack.hasActiveWaterPlane
-              Text(
-                text =
-                  if (isFrozenIce) {
-                    "${uiState.timeOfDay.label} • ${uiState.weather.label} • Frozen Water"
-                  } else {
-                    "${uiState.timeOfDay.label} • ${uiState.weather.label} (${uiState.weather.fogStartUnits.toInt()}–${uiState.weather.fogEndUnits.toInt()}u)"
-                  },
-                style = MaterialTheme.typography.labelMedium,
-                color = SageTeal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
-              FilterChip(
-                selected = showGraphicsSheet,
-                onClick = { showGraphicsSheet = !showGraphicsSheet },
-                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Graphics") },
-                colors =
-                  FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = TrailAmber.copy(alpha = 0.28f),
-                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                  ),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("drive_bottom_graphics_button"),
-              )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              DriveTelemetryCell("MPH", "${driveState.mph.roundToInt()}", SageTeal, Modifier.testTag("drive_mph_value"))
-              DriveTelemetryCell(
-                "GEAR",
-                if (driveState.lowRange && driveState.gearIndex > 0) "${driveState.gearLabel}L" else driveState.gearLabel,
-                TrailAmber,
-                Modifier.testTag("drive_gear_value"),
-              )
-              DriveTelemetryCell("RPM", "${driveState.rpm.roundToInt()}", TelemetryBlue, Modifier.testTag("drive_rpm_value"))
-              DriveTelemetryCell("SLOPE", "${driveState.slopeDeg.roundToInt()}°", MaterialTheme.colorScheme.onSurface)
-              if (driveState.isColliding) {
-                DriveTelemetryCell("IMPACT", "HIT", SignalCrimson)
-              } else if (driveState.isAirborne) {
-                DriveTelemetryCell("AIR", "JUMP", TrailAmber)
+            } else {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+              ) {
+                FilterChip(
+                  selected = showGraphicsSheet,
+                  onClick = { showGraphicsSheet = !showGraphicsSheet },
+                  leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Graphics") },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("drive_bottom_graphics_button"),
+                )
               }
             }
-            val rpmFraction = (driveState.rpm / profile.redlineRpm.coerceAtLeast(1000f)).coerceIn(0f, 1f)
-            LinearProgressIndicator(
-              progress = { rpmFraction },
-              color = if (rpmFraction > 0.86f) SignalCrimson else TelemetryBlue,
-              trackColor = MaterialTheme.colorScheme.surfaceVariant,
-              modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-            )
+
+            // Multi-touch Driving Controls: Left Steer Slider Pad, Right Brake/Rev + Gas Pedals
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.Bottom,
+            ) {
+              SteeringBarControl(
+                steerValue = steerInput,
+                onSteerChanged = { steerInput = it },
+                modifier = Modifier.width(164.dp).testTag("drive_steer_pad"),
+              )
+
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Bottom,
+              ) {
+                PedalHoldButton(
+                  label = if (driveState.speedFtPerSec > 2.5f) "BRAKE" else "REV",
+                  active = brakePressed,
+                  activeColor = SignalCrimson,
+                  contentDesc = "Brake or reverse pedal",
+                  onPressedChanged = { brakePressed = it },
+                  modifier = Modifier.testTag("drive_brake_button"),
+                )
+                PedalHoldButton(
+                  label = "GAS",
+                  active = throttlePressed,
+                  activeColor = SageTeal,
+                  contentDesc = "Throttle gas pedal",
+                  onPressedChanged = { throttlePressed = it },
+                  modifier = Modifier.testTag("drive_throttle_button"),
+                )
+              }
+            }
           }
         }
       }
@@ -698,7 +691,7 @@ private fun SteeringBarControl(
       modifier =
         Modifier
           .fillMaxWidth()
-          .height(64.dp)
+          .height(58.dp)
           .semantics { contentDescription = "Steering slider pad" }
           .pointerInput(Unit) {
             awaitEachGesture {
@@ -800,7 +793,7 @@ private fun PedalHoldButton(
     border = BorderStroke(2.dp, if (active) activeColor else MaterialTheme.colorScheme.outlineVariant),
     modifier =
       modifier
-        .size(width = 76.dp, height = 76.dp)
+        .size(width = 72.dp, height = 68.dp)
         .semantics { contentDescription = contentDesc }
         .pointerInput(Unit) {
           awaitEachGesture {
@@ -824,18 +817,5 @@ private fun PedalHoldButton(
         color = if (active) Color.Black else MaterialTheme.colorScheme.onSurface,
       )
     }
-  }
-}
-
-@Composable
-private fun DriveTelemetryCell(
-  label: String,
-  value: String,
-  color: Color,
-  modifier: Modifier = Modifier,
-) {
-  Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
-    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
   }
 }

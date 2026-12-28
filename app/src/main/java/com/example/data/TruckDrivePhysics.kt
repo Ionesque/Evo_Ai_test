@@ -307,6 +307,7 @@ data class TruckDriveState(
   val rightTorquePct: Float = 0.5f,
   val accumulatedDtSec: Float = 0f,
   val rigidBody: SimVehicleRigidBody.RigidBodyState? = null,
+  val overlay: SimOverlayState = SimOverlayState(),
 ) {
   val gearLabel: String
     get() =
@@ -440,6 +441,7 @@ object TruckDrivePhysics {
       track.startWorldPos?.let { wrapTile(it.z / terrain.tileSizeFt, terrain.gridSize) }
         ?: (terrain.gridSize * 0.5f)
     val attitude = sampleGroundAttitude(terrain, track, initX, initZ, 0f, 8.7f, 5.0f, weather, surfaceMode, sitVer)
+    val initialOverlay = SimRaceOverlayEngine.initialOverlayState(track, initX, initZ, 0f)
     return TruckDriveState(
       tileX = initX,
       tileZ = initZ,
@@ -447,6 +449,7 @@ object TruckDrivePhysics {
       pitchDeg = attitude.pitchDeg,
       rollDeg = attitude.rollDeg,
       slopeDeg = attitude.slopeDeg,
+      overlay = initialOverlay,
     )
   }
 
@@ -537,32 +540,31 @@ object TruckDrivePhysics {
     val scratch25 = IntArray(25)
 
     // Terrain sampler closure supplying exact subdivided height, SIM.C normal, and GroundTypes surface friction
+    val frozenWater =
+      if (weather == WeatherType.SNOW && track.hasActiveWaterPlane) track.waterHeightFt else null
     val sampleGround: (Float, Float) -> SimVehicleRigidBody.GroundSample = { sx, sz ->
-      val hC = effectiveGroundHeightFt(terrain, track, sx, sz, weather, surfaceMode, sitVer, scratch25)
-      val epsTiles = 0.08f
-      val epsFt = epsTiles * terrain.tileSizeFt
-      val hPx = effectiveGroundHeightFt(terrain, track, sx + epsTiles, sz, weather, surfaceMode, sitVer, scratch25)
-      val hMx = effectiveGroundHeightFt(terrain, track, sx - epsTiles, sz, weather, surfaceMode, sitVer, scratch25)
-      val hPz = effectiveGroundHeightFt(terrain, track, sx, sz + epsTiles, weather, surfaceMode, sitVer, scratch25)
-      val hMz = effectiveGroundHeightFt(terrain, track, sx, sz - epsTiles, weather, surfaceMode, sitVer, scratch25)
-      val dhdx = (hPx - hMx) / (2f * epsFt)
-      val dhdzWorld = (hPz - hMz) / (2f * epsFt)
-      // SIM.C +Z = North = -tileZ, so upward unit normal is normalize(-dhdx, 1, +dhdzWorld)
-      val nx = -dhdx
-      val ny = 1.0f
-      val nz = dhdzWorld
-      val invLen = 1.0f / sqrt((nx * nx + ny * ny + nz * nz).toDouble()).toFloat().coerceAtLeast(1e-6f)
+      val nh =
+        TerrainSplineProcessor.sampleNormalAndHeight(
+          terrain = terrain,
+          tileX = sx,
+          tileZ = sz,
+          requestedMode = surfaceMode,
+          sitVersion = sitVer,
+          scratch25 = scratch25,
+          frozenWaterHeightFt = frozenWater,
+        )
       val info =
         GroundTypes.inferGroundTypeForTile(
           track = track,
           tileX = wrapTile(sx, terrain.gridSize).toInt(),
           tileZ = wrapTile(sz, terrain.gridSize).toInt(),
-          terrainHeightFt = hC,
+          terrainHeightFt = nh.heightFt,
           weather = weather,
         )
       SimVehicleRigidBody.GroundSample(
-        heightFt = hC,
-        normalSim = SimVehicleRigidBody.Vec3f(nx * invLen, ny * invLen, nz * invLen),
+        heightFt = nh.heightFt,
+        // SIM.C +Z = North = -tileZ, so invert TerrainSplineProcessor.nz
+        normalSim = SimVehicleRigidBody.Vec3f(nh.nx, nh.ny, -nh.nz),
         gripScale = info.gripScale,
         rollingDragScale = info.rollingDragScale,
         groundType = info.groundType,
@@ -694,9 +696,10 @@ object TruckDrivePhysics {
 
     val allAirborne =
       !body.fRtire.onGnd && !body.fLtire.onGnd && !body.rRtire.onGnd && !body.rLtire.onGnd
-    val relVertPosFt = (body.wPosY - (postAttitude.centerHeightFt + body.eqHeightAboveGroundFt))
-      .coerceIn(-profile.maxCompressionFt * 0.85f, 120f)
-    val airborne = allAirborne && relVertPosFt > 0.12f
+    // Anchor visual offset to postAttitude.hCenterFt (matching EvoGlViewport.centerGroundWorldY)
+    var relVertPosFt = (body.wPosY - (postAttitude.hCenterFt + body.eqHeightAboveGroundFt))
+      .coerceIn(-(profile.maxCompressionFt * 1.25f + 2.0f), 120f)
+    val airborne = allAirborne && (body.wPosY - (postAttitude.centerHeightFt + body.eqHeightAboveGroundFt)) > 0.12f
 
     // Heading directly from SIM.C Euler psi (clockwise right)
     val nextHeading = normalizeAngleDeg(body.psi * SimMath.RAD_TO_DEG)
@@ -715,35 +718,54 @@ object TruckDrivePhysics {
       (if (airborne) physRollDeg else postAttitude.rollDeg + dynamicRollDeg).coerceIn(-50f, 50f)
 
     // Compute per-wheel bump/droop offsets relative to the chassis plane (truck model units).
-    // Under EvoGlViewport's Ry(180 - yaw), model X=-halfTw (FL/RL) sits on world +right (SIM.C rtire),
-    // and model X=+halfTw (FR/RR) sits on world -right (SIM.C ltire).
+    // Under EvoGlViewport's Ry(180 - yaw) * Rx(-pitch) * Rz(-roll), model X=-halfTw (FL/RL) sits on world +right,
+    // and model X=+halfTw (FR/RR) sits on world -right.
     val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrain.tileSizeFt
     val verticalScaleRatio = EndlessTerrainBuilder.HEIGHT_WORLD_SCALE / footScale
     val halfWb = profile.wheelbaseFt * 0.5f
     val halfTw = profile.trackWidthFt * 0.5f
-    val sinPitch = sin(Math.toRadians(nextPitch.toDouble())).toFloat()
-    val sinRoll = sin(Math.toRadians(nextRoll.toDouble())).toFloat()
+    val pitchRad = Math.toRadians(nextPitch.toDouble())
+    val rollRad = Math.toRadians(nextRoll.toDouble())
+    val sinPitch = sin(pitchRad).toFloat()
+    val cosPitch = cos(pitchRad).toFloat()
+    val sinRoll = sin(rollRad).toFloat()
+    val cosRoll = cos(rollRad).toFloat()
+    val vertCos = (cosPitch * cosRoll).coerceAtLeast(0.35f)
 
-    val planeFl = halfWb * sinPitch + halfTw * sinRoll
-    val planeFr = halfWb * sinPitch - halfTw * sinRoll
-    val planeRl = -halfWb * sinPitch + halfTw * sinRoll
-    val planeRr = -halfWb * sinPitch - halfTw * sinRoll
+    val planeFl = halfWb * sinPitch + halfTw * sinRoll * cosPitch
+    val planeFr = halfWb * sinPitch - halfTw * sinRoll * cosPitch
+    val planeRl = -halfWb * sinPitch + halfTw * sinRoll * cosPitch
+    val planeRr = -halfWb * sinPitch - halfTw * sinRoll * cosPitch
 
-    val maxBumpModel = (profile.maxCompressionFt * 0.85f).coerceIn(0.45f, 1.45f)
-    val maxDroopModel = (profile.maxCompressionFt * 0.95f).coerceIn(0.55f, 1.65f)
+    val maxBumpModel = (profile.maxCompressionFt * 0.95f * verticalScaleRatio).coerceIn(1.1f, 2.4f)
+    val maxDroopModel = (profile.maxCompressionFt * 0.95f * verticalScaleRatio).coerceIn(1.0f, 2.2f)
 
-    val rawFl =
-      if (airborne) -maxDroopModel
-      else (postAttitude.hFlFt - postAttitude.centerHeightFt - relVertPosFt) * verticalScaleRatio - planeFl
-    val rawFr =
-      if (airborne) -maxDroopModel
-      else (postAttitude.hFrFt - postAttitude.centerHeightFt - relVertPosFt) * verticalScaleRatio - planeFr
-    val rawRl =
-      if (airborne) -maxDroopModel
-      else (postAttitude.hRlFt - postAttitude.centerHeightFt - relVertPosFt) * verticalScaleRatio - planeRl
-    val rawRr =
-      if (airborne) -maxDroopModel
-      else (postAttitude.hRrFt - postAttitude.centerHeightFt - relVertPosFt) * verticalScaleRatio - planeRr
+    var rawFl: Float
+    var rawFr: Float
+    var rawRl: Float
+    var rawRr: Float
+    if (airborne) {
+      rawFl = -maxDroopModel
+      rawFr = -maxDroopModel
+      rawRl = -maxDroopModel
+      rawRr = -maxDroopModel
+    } else {
+      val chassisBaseFt = postAttitude.hCenterFt + relVertPosFt
+      rawFl = ((postAttitude.hFlFt - chassisBaseFt) * verticalScaleRatio - planeFl) / vertCos
+      rawFr = ((postAttitude.hFrFt - chassisBaseFt) * verticalScaleRatio - planeFr) / vertCos
+      rawRl = ((postAttitude.hRlFt - chassisBaseFt) * verticalScaleRatio - planeRl) / vertCos
+      rawRr = ((postAttitude.hRrFt - chassisBaseFt) * verticalScaleRatio - planeRr) / vertCos
+      // If any corner still wants more upward travel than wheel-well maxBumpModel, raise chassis base so tires never clip terrain
+      val maxRaw = max(max(rawFl, rawFr), max(rawRl, rawRr))
+      if (maxRaw > maxBumpModel) {
+        val excessModel = maxRaw - maxBumpModel
+        relVertPosFt += (excessModel * vertCos) / verticalScaleRatio
+        rawFl -= excessModel
+        rawFr -= excessModel
+        rawRl -= excessModel
+        rawRr -= excessModel
+      }
+    }
 
     val frontArticulation =
       computeAxleArticulation(
@@ -806,6 +828,17 @@ object TruckDrivePhysics {
     val frontSlipRatio = 0.5f * (body.fLtire.slipRatio + body.fRtire.slipRatio)
     val rearSlipRatio = 0.5f * (body.rLtire.slipRatio + body.rRtire.slipRatio)
     val forwardSpeed = body.bvel.z
+    val nextOverlay =
+      SimRaceOverlayEngine.step30Hz(
+        prev = state.overlay,
+        track = track,
+        prevTileX = state.tileX,
+        prevTileZ = state.tileZ,
+        nextTileX = nextTileX,
+        nextTileZ = nextTileZ,
+        headingDeg = nextHeading,
+        dt = dt,
+      )
 
     return state.copy(
       tileX = nextTileX,
@@ -857,6 +890,7 @@ object TruckDrivePhysics {
       leftTorquePct = body.rLeftTirePct,
       rightTorquePct = body.rRightTirePct,
       rigidBody = body,
+      overlay = nextOverlay,
     )
   }
 
@@ -921,6 +955,7 @@ object TruckDrivePhysics {
   private fun TruckPhysicsProfile.widthFtOrDefault(): Float = (trackWidthFt + 0.8f).coerceAtLeast(4.5f)
 
   private data class GroundAttitude(
+    val hCenterFt: Float,
     val centerHeightFt: Float,
     val hFlFt: Float,
     val hFrFt: Float,
@@ -1023,6 +1058,7 @@ object TruckDrivePhysics {
     val slopeMag = sqrt(physPitchDeg * physPitchDeg + visualRollDeg * visualRollDeg)
 
     return GroundAttitude(
+      hCenterFt = hC,
       centerHeightFt = centerHeightFt,
       hFlFt = hFl,
       hFrFt = hFr,

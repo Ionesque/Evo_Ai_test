@@ -123,6 +123,8 @@ object SimVehicleRigidBody {
     // Terrain physical pitch/roll underneath the vehicle (rad, SIM.C sign convention)
     val terrainTheta: Float = 0f,
     val terrainPhi: Float = 0f,
+    // Cumulative seconds spent upside-down & immobilized on roof for SIM.C heliTimer auto-righting
+    val upsideDownSec: Float = 0f,
   )
 
   /** Result of sampling terrain height + normal at a world tile location. */
@@ -254,40 +256,25 @@ object SimVehicleRigidBody {
     wheelSteerDeg: Float,
     wheelSpinDeg: Float,
   ): RigidBodyState {
-    val base =
-      existing
-        ?: createRestingState(
-          profile = profile,
-          groundCenterFt = groundCenterFt,
-          headingDeg = headingDeg,
-          terrainPitchDeg = terrainPitchDeg,
-          terrainRollDeg = terrainRollDeg,
-          gearIndex = gearIndex,
-        ).copy(
-          bvel = Vec3f(0f, 0f, speedFtPerSec),
-          steeringAngleRad = wheelSteerDeg * SimMath.DEG_TO_RAD,
-          fRtire = TireSimState(
-            compression = (totalWeightLbs(profile) * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f),
-            prevCompression = (totalWeightLbs(profile) * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f),
-            theta = SimMath.wrapPi(wheelSpinDeg * SimMath.DEG_TO_RAD),
-          ),
-          fLtire = TireSimState(
-            compression = (totalWeightLbs(profile) * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f),
-            prevCompression = (totalWeightLbs(profile) * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f),
-            theta = SimMath.wrapPi(wheelSpinDeg * SimMath.DEG_TO_RAD),
-          ),
-          rRtire = TireSimState(
-            compression = (totalWeightLbs(profile) * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f),
-            prevCompression = (totalWeightLbs(profile) * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f),
-            theta = SimMath.wrapPi(wheelSpinDeg * SimMath.DEG_TO_RAD),
-          ),
-          rLtire = TireSimState(
-            compression = (totalWeightLbs(profile) * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f),
-            prevCompression = (totalWeightLbs(profile) * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f),
-            theta = SimMath.wrapPi(wheelSpinDeg * SimMath.DEG_TO_RAD),
-          ),
-        )
-    return base
+    if (existing != null) return existing
+    val resting =
+      createRestingState(
+        profile = profile,
+        groundCenterFt = groundCenterFt,
+        headingDeg = headingDeg,
+        terrainPitchDeg = terrainPitchDeg,
+        terrainRollDeg = terrainRollDeg,
+        gearIndex = gearIndex,
+      )
+    val spinRad = SimMath.wrapPi(wheelSpinDeg * SimMath.DEG_TO_RAD)
+    return resting.copy(
+      bvel = Vec3f(0f, 0f, speedFtPerSec),
+      steeringAngleRad = wheelSteerDeg * SimMath.DEG_TO_RAD,
+      fRtire = resting.fRtire.copy(theta = spinRad),
+      fLtire = resting.fLtire.copy(theta = spinRad),
+      rRtire = resting.rRtire.copy(theta = spinRad),
+      rLtire = resting.rLtire.copy(theta = spinRad),
+    )
   }
 
   /** Output of one fixed 30 Hz `SIM.C` rigid-body step. */
@@ -382,7 +369,7 @@ object SimVehicleRigidBody {
     val maxCompr = max(profile.maxCompressionFt, max(fStaticSag, rStaticSag) * 1.65f)
 
     // ------------------------------------------------------------------
-    // 1. Sample 4-corner terrain height & surface normal (SIM.C axle_compression)
+    // 1. Sample 4-corner terrain height & surface normal (SIM.C axle_compression + bodyaxiscompression)
     // ------------------------------------------------------------------
     val centerSample = sampleGround(tileX, tileZ)
     val inOpenWater =
@@ -399,66 +386,124 @@ object SimVehicleRigidBody {
     val staticContactRR = Vec3f(halfTw, staticAxleY - radius, -halfWb)
     val staticContactRL = Vec3f(-halfTw, staticAxleY - radius, -halfWb)
 
+    // 16 chassis & undercarriage scrape points (scaled from VEHICLE.CPP sc[1..12] + belly frame rails)
+    val bodyX = (halfTw * 0.78f).coerceAtLeast(1.8f)
+    val frontZ = halfWb + 1.6f
+    val rearZ = -halfWb - 1.6f
+    val bellyY = staticAxleY + radius * 0.35f
+    val scrapePoints =
+      arrayOf(
+        Vec3f(-bodyX, -1.2f, frontZ), // 1: left front bumper
+        Vec3f(bodyX, -1.2f, frontZ), // 2: right front bumper
+        Vec3f(-bodyX, 2.2f, frontZ), // 3: left hood
+        Vec3f(bodyX, 2.2f, frontZ), // 4: right hood
+        Vec3f(-bodyX * 0.75f, 4.3f, halfWb * 0.35f), // 5: left front cab roof
+        Vec3f(bodyX * 0.75f, 4.3f, halfWb * 0.35f), // 6: right front cab roof
+        Vec3f(-bodyX, 4.6f, -halfWb * 0.25f), // 7: left rear cab roof
+        Vec3f(bodyX, 4.6f, -halfWb * 0.25f), // 8: right rear cab roof
+        Vec3f(-bodyX, 2.4f, rearZ), // 9: left tailgate
+        Vec3f(bodyX, 2.4f, rearZ), // 10: right tailgate
+        Vec3f(-bodyX, -1.2f, rearZ), // 11: left rear bumper
+        Vec3f(bodyX, -1.2f, rearZ), // 12: right rear bumper
+        Vec3f(-bodyX * 0.80f, bellyY, halfWb * 0.45f), // 13: FL belly skid
+        Vec3f(bodyX * 0.80f, bellyY, halfWb * 0.45f), // 14: FR belly skid
+        Vec3f(-bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 15: RL belly skid
+        Vec3f(bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 16: RR belly skid
+      )
+
     data class CornerSampleResult(
       val sample: GroundSample,
       val bpos: Vec3f,
       val compr: Float,
+      val rawCompr: Float,
       val prevCompr: Float,
       val dampVel: Float,
       val onGnd: Boolean,
-      val hitBumpStop: Float, // > 0 means tire penetrated past maxCompr
     )
 
-    fun evaluateCorner(
+    fun evaluateCornerAt(
       staticContact: Vec3f,
-      prevTire: TireSimState,
-      isFront: Boolean,
+      prevCompr: Float,
+      evalTileX: Float,
+      evalTileZ: Float,
+      evalWPosY: Float,
+      evalSm: Mat3,
     ): CornerSampleResult {
-      val ipos = xformB2I(staticContact, sm)
-      val cTileX = tileX + ipos.x / tileSizeFt
-      val cTileZ = tileZ - ipos.z / tileSizeFt // SIM.C +Z maps to -tileZ
+      val ipos = xformB2I(staticContact, evalSm)
+      val cTileX = evalTileX + ipos.x / tileSizeFt
+      val cTileZ = evalTileZ - ipos.z / tileSizeFt // SIM.C +Z maps to -tileZ
       val gs = sampleGround(cTileX, cTileZ)
-      val tireBottomY = prev.wPosY + ipos.y
-      val rawPen = gs.heightFt - tireBottomY
-      val bY = staticAxleY + rawPen.coerceIn(0f, maxCompr)
+      val tireBottomY = evalWPosY + ipos.y
+      val vc = gs.heightFt - tireBottomY
+      val bodyUp = Vec3f(evalSm.m2, evalSm.m5, evalSm.m8)
+      val cosTheta = dot(gs.normalSim, bodyUp)
+      // SIM.C::bodyaxiscompression(): project vertical depth onto terrain normal & body up when reasonably upright
+      val rawCompr =
+        if (vc > 0f && cosTheta > 0.15f) {
+          (vc * gs.normalSim.y) / cosTheta.coerceAtLeast(0.35f)
+        } else {
+          0f
+        }
+      val clampedCompr = rawCompr.coerceIn(0f, maxCompr)
+      val bY = staticAxleY + clampedCompr
       val bpos = Vec3f(staticContact.x, bY, staticContact.z)
-      val clampedCompr = rawPen.coerceIn(0f, maxCompr)
-      val hitStop = max(0f, rawPen - maxCompr)
       // SIM.C lines 8099 & 8300: damping_velocity = (prevCompression - newCompression) / dt
-      val dampVel = ((prevTire.compression - clampedCompr) / dt).coerceIn(-25f, 25f)
+      val dampVel = ((prevCompr - clampedCompr) / dt).coerceIn(-25f, 25f)
       return CornerSampleResult(
         sample = gs,
         bpos = bpos,
         compr = clampedCompr,
-        prevCompr = prevTire.compression,
+        rawCompr = rawCompr,
+        prevCompr = prevCompr,
         dampVel = dampVel,
-        onGnd = rawPen > 0.0f,
-        hitBumpStop = hitStop,
+        onGnd = rawCompr > 0.0f,
       )
     }
 
-    var cFR = evaluateCorner(staticContactFR, prev.fRtire, isFront = true)
-    var cFL = evaluateCorner(staticContactFL, prev.fLtire, isFront = true)
-    var cRR = evaluateCorner(staticContactRR, prev.rRtire, isFront = false)
-    var cRL = evaluateCorner(staticContactRL, prev.rLtire, isFront = false)
-
-    // Axle/bump-stop ground repositioning (prevents sinking through terrain on hard landings)
-    val maxBumpPen = max(max(cFR.hitBumpStop, cFL.hitBumpStop), max(cRR.hitBumpStop, cRL.hitBumpStop))
+    var curTileX = tileX
+    var curTileZ = tileZ
     var curWPosY = prev.wPosY
     var curBvel = prev.bvel
-    if (maxBumpPen > 0f) {
-      curWPosY += maxBumpPen
-      // Kill downward inertial velocity on hard bottom-out
+
+    // Pre-step safety pass (only triggers if external state/teleport placed wheels deeper than maxCompr)
+    repeat(2) {
+      val preFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm)
+      val preFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm)
+      val preRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm)
+      val preRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm)
+      val corners = arrayOf(preFR, preFL, preRR, preRL)
+      var worst: CornerSampleResult? = null
+      var maxExcess = 0.002f
+      for (c in corners) {
+        val ex = c.rawCompr - maxCompr
+        if (ex > maxExcess) {
+          maxExcess = ex
+          worst = c
+        }
+      }
+      if (worst == null) return@repeat
+      val sn = worst.sample.normalSim
+      val bodyUp = Vec3f(sm.m2, sm.m5, sm.m8)
+      val pushDist = maxExcess * dot(sn, bodyUp).coerceIn(0.5f, 1.0f)
+      curWPosY += sn.y * pushDist
+      curTileX += (sn.x * pushDist) / tileSizeFt
+      curTileZ -= (sn.z * pushDist) / tileSizeFt
       val ivelPre = xformB2I(curBvel, sm)
-      if (ivelPre.y < 0f) {
-        val clampedIvel = Vec3f(ivelPre.x, ivelPre.y * -0.15f, ivelPre.z)
+      val vn = dot(ivelPre, sn)
+      if (vn < 0f) {
+        val clampedIvel = Vec3f(
+          ivelPre.x - sn.x * vn * 1.05f,
+          ivelPre.y - sn.y * vn * 1.05f,
+          ivelPre.z - sn.z * vn * 1.05f,
+        )
         curBvel = xformI2B(clampedIvel, sm)
       }
-      cFR = cFR.copy(compr = maxCompr)
-      cFL = cFL.copy(compr = maxCompr)
-      cRR = cRR.copy(compr = maxCompr)
-      cRL = cRL.copy(compr = maxCompr)
     }
+
+    val cFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm)
+    val cFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm)
+    val cRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm)
+    val cRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm)
 
     // Terrain physical pitch & roll underneath the vehicle (in SIM.C radians)
     val hFrontAvg = 0.5f * (cFR.sample.heightFt + cFL.sample.heightFt)
@@ -912,7 +957,8 @@ object SimVehicleRigidBody {
       if (c.onGnd && springF > 0f) {
         val sn = c.sample.normalSim
         val forceWorld = xformB2I(Vec3f(0f, springF * sn.y, 0f), sm)
-        val proj = dot(forceWorld, sn)
+        // Clamp >= 0 so an extreme tilt angle never pulls the truck downward into terrain
+        val proj = max(0f, dot(forceWorld, sn))
         val springBody = xformI2B(Vec3f(sn.x * proj, sn.y * proj, sn.z * proj), sm)
         fx += springBody.x
         fy += springBody.y
@@ -939,11 +985,67 @@ object SimVehicleRigidBody {
     var yawMoment = profile.cnr * prev.r * (profile.refAreaSideSqFt * aeroLength) * qDyn
 
     // ------------------------------------------------------------------
-    // 11. forcesummation() (SIM.C lines 2647–2699)
+    // 11. scrapepointforce() (SIM.C lines 5016–5206) + forcesummation() (lines 2647–2699)
     // ------------------------------------------------------------------
-    bforceX += totalLatForce
-    bforceY += bfFR.y + bfFL.y + bfRR.y + bfRL.y
-    bforceZ += totalLongForce
+    var gndXForce = 0f
+    var gndYForce = 0f
+    var gndZForce = 0f
+    var gndPitchMom = 0f
+    var gndRollMom = 0f
+    var gndYawMom = 0f
+    var bodyScrapeCount = 0
+
+    for (spBody in scrapePoints) {
+      val spI = xformB2I(spBody, sm)
+      val spTileX = curTileX + spI.x / tileSizeFt
+      val spTileZ = curTileZ - spI.z / tileSizeFt
+      val gs = sampleGround(spTileX, spTileZ)
+      val depthVert = gs.heightFt - (curWPosY + spI.y)
+      val depthNorm = depthVert * gs.normalSim.y
+      if (depthNorm > -0.05f) {
+        bodyScrapeCount++
+        val sn = gs.normalSim
+        // Point velocity in body frame: curBvel + omega x spBody
+        val vPtB =
+          Vec3f(
+            x = curBvel.x - spBody.y * prev.p + spBody.z * prev.r,
+            y = curBvel.y - spBody.z * prev.q + spBody.x * prev.p,
+            z = curBvel.z + spBody.y * prev.q - spBody.x * prev.r,
+          )
+        val vPtI = xformB2I(vPtB, sm)
+        val vn = dot(vPtI, sn)
+        val fn = (max(0f, depthNorm) * weight * 1.15f + max(0f, -vn) * mass * 6.5f).coerceAtMost(weight * 2.5f)
+        if (fn > 0f) {
+          val vTanI = Vec3f(vPtI.x - sn.x * vn, vPtI.y - sn.y * vn, vPtI.z - sn.z * vn)
+          val vTanMag = mag(vTanI)
+          val scrapeCf = 0.55f * gs.gripScale
+          val maxStopF = (vTanMag / dt) * mass * 0.45f
+          val fTanMag = min(fn * scrapeCf, maxStopF)
+          val invTan = if (vTanMag > 1e-4f) fTanMag / vTanMag else 0f
+          val fTotalI =
+            Vec3f(
+              x = sn.x * fn - vTanI.x * invTan,
+              y = sn.y * fn - vTanI.y * invTan,
+              z = sn.z * fn - vTanI.z * invTan,
+            )
+          val fTotalB = xformI2B(fTotalI, sm)
+          gndXForce += fTotalB.x
+          gndYForce += fTotalB.y
+          gndZForce += fTotalB.z
+          // SIM.C::gndforcexfersum() lines 5828–5833
+          val dx = spBody.x - cgOffset.x
+          val dy = spBody.y - cgOffset.y
+          val dz = spBody.z - cgOffset.z
+          gndPitchMom += fTotalB.z * dy - fTotalB.y * dz
+          gndRollMom += fTotalB.y * dx - fTotalB.x * dy
+          gndYawMom += fTotalB.x * dz - fTotalB.z * dx
+        }
+      }
+    }
+
+    bforceX += totalLatForce + gndXForce
+    bforceY += bfFR.y + bfFL.y + bfRR.y + bfRL.y + gndYForce
+    bforceZ += totalLongForce + gndZForce
 
     val fMag = mag(Vec3f(bforceX, bforceY, bforceZ))
     if (fMag > MAX_BODY_FORCE_LBS) {
@@ -956,9 +1058,9 @@ object SimVehicleRigidBody {
     // ------------------------------------------------------------------
     // 12. momentsum() (SIM.C lines 2708–2800)
     // ------------------------------------------------------------------
-    pitchMoment += aeroForce.y * cgOffset.z - aeroForce.z * cgOffset.y
-    rollMoment += aeroForce.x * cgOffset.y - aeroForce.y * cgOffset.x
-    yawMoment += -aeroForce.x * cgOffset.z + aeroForce.z * cgOffset.x
+    pitchMoment += gndPitchMom + aeroForce.y * cgOffset.z - aeroForce.z * cgOffset.y
+    rollMoment += gndRollMom + aeroForce.x * cgOffset.y - aeroForce.y * cgOffset.x
+    yawMoment += gndYawMom - aeroForce.x * cgOffset.z + aeroForce.z * cgOffset.x
 
     val tiresBpos = arrayOf(cFR.bpos, cFL.bpos, cRR.bpos, cRL.bpos)
     val tiresBf = arrayOf(bfFR, bfFL, bfRR, bfRL)
@@ -1019,12 +1121,9 @@ object SimVehicleRigidBody {
       nextR = 0f
     }
 
-    val dSimX = ivel.x * dt
-    val dSimY = ivel.y * dt
-    val dSimZ = ivel.z * dt
-    val nextWPosY = curWPosY + dSimY
-    val dTileX = dSimX / tileSizeFt
-    val dTileZ = -dSimZ / tileSizeFt // SIM.C +Z = North = -tileZ
+    var postTileX = curTileX + (ivel.x * dt) / tileSizeFt
+    var postTileZ = curTileZ - (ivel.z * dt) / tileSizeFt // SIM.C +Z = North = -tileZ
+    var nextWPosY = curWPosY + ivel.y * dt
 
     // ------------------------------------------------------------------
     // 16. orientation() with gimbal-lock re-orthogonalization (SIM.C lines 3061–3163)
@@ -1070,6 +1169,131 @@ object SimVehicleRigidBody {
     nextPhi = SimMath.wrapPi(nextPhi)
     nextPsi = SimMath.wrap2Pi(nextPsi)
 
+    // ------------------------------------------------------------------
+    // 17. Post-integration reposition2() (axle_repo), reposition1() (chassis scrape),
+    //     and stackvelocitycancel() (SIM.C::xfermatrixgen() lines 3771–3776, 5278–5435, 8226–8315)
+    // ------------------------------------------------------------------
+    var nextSm = genMatrix(nextTheta, nextPhi, nextPsi)
+
+    // 17a. reposition2() / axle_repo(): keep all 4 tires above terrain bump-stop
+    repeat(3) {
+      val pFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm)
+      val pFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+      val pRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm)
+      val pRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+      val corners = arrayOf(pFR, pFL, pRR, pRL)
+      var worst: CornerSampleResult? = null
+      var maxExcess = 0.002f
+      for (c in corners) {
+        val ex = c.rawCompr - maxCompr
+        if (ex > maxExcess) {
+          maxExcess = ex
+          worst = c
+        }
+      }
+      if (worst == null) return@repeat
+      val sn = worst.sample.normalSim
+      val bodyUp = Vec3f(nextSm.m2, nextSm.m5, nextSm.m8)
+      val pushDist = maxExcess * dot(sn, bodyUp).coerceIn(0.5f, 1.0f)
+      nextWPosY += sn.y * pushDist
+      postTileX += (sn.x * pushDist) / tileSizeFt
+      postTileZ -= (sn.z * pushDist) / tileSizeFt
+
+      // stackvelocitycancel() — cancel velocity directed into terrain normal on bottomed-out tire
+      val curIvel = xformB2I(nextBvel, nextSm)
+      val vn = dot(curIvel, sn)
+      if (vn < 0f) {
+        val cancelled =
+          Vec3f(
+            curIvel.x - sn.x * vn * 1.04f,
+            curIvel.y - sn.y * vn * 1.04f,
+            curIvel.z - sn.z * vn * 1.04f,
+          )
+        nextBvel = xformI2B(cancelled, nextSm)
+        ivel = cancelled
+      }
+    }
+
+    // 17b. reposition1(): keep all 16 chassis & belly scrape points above terrain
+    var postBodyScrapeHit = false
+    repeat(3) {
+      var worstDepth = 0.002f
+      var worstSn = Vec3f(0f, 1f, 0f)
+      var found = false
+      for (spBody in scrapePoints) {
+        val spI = xformB2I(spBody, nextSm)
+        val gs = sampleGround(postTileX + spI.x / tileSizeFt, postTileZ - spI.z / tileSizeFt)
+        val depthVert = gs.heightFt - (nextWPosY + spI.y)
+        val depthNorm = depthVert * gs.normalSim.y
+        if (depthNorm > worstDepth) {
+          worstDepth = depthNorm
+          worstSn = gs.normalSim
+          found = true
+          postBodyScrapeHit = true
+        }
+      }
+      if (!found) return@repeat
+      nextWPosY += worstSn.y * worstDepth
+      postTileX += (worstSn.x * worstDepth) / tileSizeFt
+      postTileZ -= (worstSn.z * worstDepth) / tileSizeFt
+      val curIvel = xformB2I(nextBvel, nextSm)
+      val vn = dot(curIvel, worstSn)
+      if (vn < 0f) {
+        val cancelled =
+          Vec3f(
+            curIvel.x - worstSn.x * vn * 1.06f,
+            curIvel.y - worstSn.y * vn * 1.06f,
+            curIvel.z - worstSn.z * vn * 1.06f,
+          )
+        nextBvel = xformI2B(cancelled, nextSm)
+        ivel = cancelled
+      }
+      nextP *= 0.88f
+      nextQ *= 0.88f
+      nextR *= 0.92f
+    }
+
+    // Final post-reposition corner states for next frame's damping & telemetry
+    var postFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm)
+    var postFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+    var postRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm)
+    var postRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+
+    var postTerrainTheta =
+      -atan2((0.5f * (postFR.sample.heightFt + postFL.sample.heightFt) - 0.5f * (postRR.sample.heightFt + postRL.sample.heightFt)).toDouble(), profile.wheelbaseFt.toDouble()).toFloat()
+    var postTerrainPhi =
+      atan2((0.5f * (postFR.sample.heightFt + postRR.sample.heightFt) - 0.5f * (postFL.sample.heightFt + postRL.sample.heightFt)).toDouble(), profile.trackWidthFt.toDouble()).toFloat()
+
+    // 17c. SIM.C::positionSet() heliTimer auto-recovery if truck ends up upside-down & stalled on its roof
+    val anyWheelOnGndPost = postFR.onGnd || postFL.onGnd || postRR.onGnd || postRL.onGnd
+    var nextUpsideDownSec =
+      if (nextSm.m5 < 0.15f && !anyWheelOnGndPost && (postBodyScrapeHit || bodyScrapeCount > 0) && mag(nextBvel) < 12f) {
+        prev.upsideDownSec + dt
+      } else {
+        0f
+      }
+    if (nextUpsideDownSec >= 1.5f) {
+      val postCenter = sampleGround(postTileX, postTileZ)
+      nextTheta = postTerrainTheta
+      nextPhi = postTerrainPhi
+      nextP = 0f
+      nextQ = 0f
+      nextR = 0f
+      nextBvel = Vec3f(0f, 0f, 0f)
+      ivel = Vec3f(0f, 0f, 0f)
+      nextWPosY = postCenter.heightFt + prev.eqHeightAboveGroundFt + 0.5f
+      nextSm = genMatrix(nextTheta, nextPhi, nextPsi)
+      postFR = evaluateCornerAt(staticContactFR, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
+      postFL = evaluateCornerAt(staticContactFL, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
+      postRR = evaluateCornerAt(staticContactRR, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
+      postRL = evaluateCornerAt(staticContactRL, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
+      nextUpsideDownSec = 0f
+    }
+
+    val finalIvel = xformB2I(nextBvel, nextSm)
+    val dTileX = postTileX - tileX
+    val dTileZ = postTileZ - tileZ
+
     val nextBody =
       RigidBodyState(
         wPosY = nextWPosY,
@@ -1093,10 +1317,10 @@ object SimVehicleRigidBody {
         steeringAngleRad = steeringAngle,
         fRtire =
           TireSimState(
-            compression = cFR.compr,
-            prevCompression = cFR.prevCompr,
+            compression = postFR.compr,
+            prevCompression = cFR.compr,
             dampingVel = cFR.dampVel,
-            onGnd = cFR.onGnd,
+            onGnd = postFR.onGnd,
             slipRatio = longFR.slipRatio,
             corneringCf = latFR.corneringCf,
             slipAngle = latFR.slipAngle,
@@ -1105,20 +1329,20 @@ object SimVehicleRigidBody {
             driveForce = longFR.driveForce,
             rotationRate = longFR.rotRate,
             theta = longFR.wheelTheta,
-            bpos = cFR.bpos,
+            bpos = postFR.bpos,
             bvel = tvFR,
             gvel = longFR.gvel,
             bforce = bfFR,
-            surfNormal = cFR.sample.normalSim,
+            surfNormal = postFR.sample.normalSim,
             longAng = longFR.longAng,
             latAng = longFR.latAng,
           ),
         fLtire =
           TireSimState(
-            compression = cFL.compr,
-            prevCompression = cFL.prevCompr,
+            compression = postFL.compr,
+            prevCompression = cFL.compr,
             dampingVel = cFL.dampVel,
-            onGnd = cFL.onGnd,
+            onGnd = postFL.onGnd,
             slipRatio = longFL.slipRatio,
             corneringCf = latFL.corneringCf,
             slipAngle = latFL.slipAngle,
@@ -1127,20 +1351,20 @@ object SimVehicleRigidBody {
             driveForce = longFL.driveForce,
             rotationRate = longFL.rotRate,
             theta = longFL.wheelTheta,
-            bpos = cFL.bpos,
+            bpos = postFL.bpos,
             bvel = tvFL,
             gvel = longFL.gvel,
             bforce = bfFL,
-            surfNormal = cFL.sample.normalSim,
+            surfNormal = postFL.sample.normalSim,
             longAng = longFL.longAng,
             latAng = longFL.latAng,
           ),
         rRtire =
           TireSimState(
-            compression = cRR.compr,
-            prevCompression = cRR.prevCompr,
+            compression = postRR.compr,
+            prevCompression = cRR.compr,
             dampingVel = cRR.dampVel,
-            onGnd = cRR.onGnd,
+            onGnd = postRR.onGnd,
             slipRatio = longRR.slipRatio,
             corneringCf = latRR.corneringCf,
             slipAngle = latRR.slipAngle,
@@ -1149,20 +1373,20 @@ object SimVehicleRigidBody {
             driveForce = longRR.driveForce,
             rotationRate = longRR.rotRate,
             theta = longRR.wheelTheta,
-            bpos = cRR.bpos,
+            bpos = postRR.bpos,
             bvel = tvRR,
             gvel = longRR.gvel,
             bforce = bfRR,
-            surfNormal = cRR.sample.normalSim,
+            surfNormal = postRR.sample.normalSim,
             longAng = longRR.longAng,
             latAng = longRR.latAng,
           ),
         rLtire =
           TireSimState(
-            compression = cRL.compr,
-            prevCompression = cRL.prevCompr,
+            compression = postRL.compr,
+            prevCompression = cRL.compr,
             dampingVel = cRL.dampVel,
-            onGnd = cRL.onGnd,
+            onGnd = postRL.onGnd,
             slipRatio = longRL.slipRatio,
             corneringCf = latRL.corneringCf,
             slipAngle = latRL.slipAngle,
@@ -1171,18 +1395,19 @@ object SimVehicleRigidBody {
             driveForce = longRL.driveForce,
             rotationRate = longRL.rotRate,
             theta = longRL.wheelTheta,
-            bpos = cRL.bpos,
+            bpos = postRL.bpos,
             bvel = tvRL,
             gvel = longRL.gvel,
             bforce = bfRL,
-            surfNormal = cRL.sample.normalSim,
+            surfNormal = postRL.sample.normalSim,
             longAng = longRL.longAng,
             latAng = longRL.latAng,
           ),
-        ivel = ivel,
+        ivel = finalIvel,
         eqHeightAboveGroundFt = prev.eqHeightAboveGroundFt,
-        terrainTheta = terrainTheta,
-        terrainPhi = terrainPhi,
+        terrainTheta = postTerrainTheta,
+        terrainPhi = postTerrainPhi,
+        upsideDownSec = nextUpsideDownSec,
       )
 
     return StepResult(

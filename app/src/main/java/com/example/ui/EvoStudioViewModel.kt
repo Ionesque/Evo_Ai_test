@@ -134,6 +134,7 @@ data class EvoStudioUiState(
   val driveState: TruckDriveState = TruckDriveState(),
   val driveChaseCameraEnabled: Boolean = true,
   val driveHeadlightsEnabled: Boolean = false,
+  val driveMetricUnits: Boolean = false,
   val skidMarksVersion: Long = 0L,
 
   // Truck Assembly Preview State (.TRK)
@@ -856,6 +857,12 @@ class EvoStudioViewModel(
   fun toggleDriveHeadlights() {
     _uiState.update { st ->
       st.copy(driveHeadlightsEnabled = !st.driveHeadlightsEnabled)
+    }
+  }
+
+  fun toggleDriveUnits() {
+    _uiState.update { st ->
+      st.copy(driveMetricUnits = !st.driveMetricUnits)
     }
   }
 

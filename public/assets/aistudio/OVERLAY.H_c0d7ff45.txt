@@ -1,0 +1,253 @@
+////////////////////////////////////////////////////////////////////////////
+// overlay.h
+//
+// Purpose: Draw the onscreen overlays.
+//
+// Copyright 2000 Terminal Reality
+//
+// Programmed by: MB
+////////////////////////////////////////////////////////////////////////////
+
+#ifndef __OVERLAY__
+#define __OVERLAY__
+
+#ifndef __RACE__
+#include "race.h"
+#endif
+
+class CVehicle;
+class CBitFont;
+
+////////////////////////////////////////////////////////////////////////////
+//
+// CVehicleOverlayData
+//
+////////////////////////////////////////////////////////////////////////////
+
+class CVehicleOverlayData
+{
+public:
+
+	void		initialize();
+	void		process(float dt);
+
+	CVehicle	*vehicle;
+	int		lap;
+	int		checkpoint;
+	int		fastLapIndex;
+	float		fastLap;
+	float		leadTime;
+	float		previousLeadTime;
+	float		newLapTimer;
+	float		newLapWait;
+	float		newCheckpointTimer;
+	float		newCheckpointWait;
+
+	// Events
+
+	int		isNewLap() const { return (newLapTimer > 0); }
+	int		isNewCheckpoint() const { return (newCheckpointTimer > 0); }
+};
+
+////////////////////////////////////////////////////////////////////////////
+//
+// COverlayFadeTimer
+//
+////////////////////////////////////////////////////////////////////////////
+
+class COverlayFadeTimer
+{
+public:
+
+	void	initialize()
+	{
+		drawTimer = 0.0F;
+		drawTime  = 0.0F;
+		waitTimer = 0.0F;
+		waitTime  = 0.0F;
+		drawFlag  = 0;
+		lapDrawn  = -1;
+	}
+
+	float	drawTimer;	// Current time has been drawing
+	float	drawTime;	// Time to draw
+	float	waitTimer;	// Time have been waiting
+	float	waitTime;	// Time to wait
+	int	drawFlag;	// Is it drawing
+	int	lapDrawn;
+};
+
+////////////////////////////////////////////////////////////////////////////
+//
+// CPlayerOverlay
+//
+////////////////////////////////////////////////////////////////////////////
+
+class CPlayerOverlay
+{
+public:
+
+	void			initialize();
+	void			paint();
+	void			process(float dt);
+
+	//void			drawLapInformation();
+	//void			drawSectorInformation();
+	void			drawRaceInformation();
+	void			drawFinder();
+	void			drawSpeedometer();
+	void			drawGaugeAndNeedle(float angle, float xp, float yp, float size);
+	void			drawLapsRemaining();
+	void			drawStandings();
+	void			drawTimeUntilRaceStart();
+
+	CVehicleOverlayData	*vehicleData;
+	float			finderTimer;
+	int			raceInformationFlag;
+
+	float			positionTimer;
+	float			positionWait;
+	int			positionFlag;
+
+	COverlayFadeTimer	lapsRemainingTimer;
+
+	int			canIDisplayInformation();
+	int			drawItem;
+};
+
+////////////////////////////////////////////////////////////////////////////
+//
+// COverlay
+//
+////////////////////////////////////////////////////////////////////////////
+
+class COverlay
+{
+friend class CVehicleOverlayData;
+friend class CPlayerOverlay;
+
+public:
+
+	COverlay();
+
+	// Initialize / Shutdown
+
+	void		init();
+	void		kill();
+
+	void		setup();
+	void		cache();
+
+	// Display and update
+
+	void		paint(int playerNumber);
+	void		process(float dt);
+
+	// Toggle overlays - playerIndex 0 = player one
+
+	void		setDrawRaceInformation(int playerIndex, int oneOrZero);
+
+	void		drawRaceOverallResults();
+	void		drawRaceGraph();
+	void		drawRaceIndividualBests();
+	void		drawRaceResults(CVehicle *vehicle);
+	void		drawReplay();
+
+	// Display text
+
+	void		drawText(const char *text, int x, int y, float opacity = 1.0f);
+	void		drawTextC(const char *text, int x, int y, float opacity = 1.0f);
+	void		drawTextR(const char *text, int x, int y, float opacity = 1.0f);
+	void		drawTextCHV(const char *text, int x, int y, float opacity = 1.0f);
+	int		getCharacterHeight() const;
+	int		getCharacterWidth() const;
+	int		getTextWidth(const char *text) const;
+
+	// Shade the screen
+
+	void		drawShade(int x1, int y1, int x2, int y2, int color, float dist = 0.0F);
+	void		drawShadeFromTop(int size, int color);
+	void		drawShadeFromBottom(int size, int color);
+
+	// Text color
+
+	void		setColor(int red, int green, int blue);
+	void		setColorBlack();
+	void		setColorWhite();
+	void		setColorRed();
+	void		setColorGreen();
+	void		setColorBlue();
+	void		setColorYellow();
+	void		setColorAqua();
+
+	// Overlay mode
+
+	void		setModeFreeRun();
+	void		setModeSeries();
+	void		setModeSplitScreen();
+	void		setModeMultiplayer();
+
+	// Utility
+
+	enum
+	{
+		MODE_FREE_RUN,
+		MODE_SERIES,
+		MODE_SPLIT_SCREEN,
+		MODE_MULTIPLAYER,
+	};
+
+	int		isMode(int index) { return (index == mode); }
+	float		getDifferenceInLapTime(CVehicle *vehicle);
+	float		getLeadTime(CVehicle *vehicle);
+
+	void		getBestTotalLapTime(char *name, float &value) const;
+	void		getBestFastLapTime(char *name, float &value) const;
+	void		getBestAverageLapTime(char *name, float &value) const;
+	void		getBestLongestHangTime(char *name, float &value) const;
+	void		getBestLongestJump(char *name, float &value) const;
+	void		getBestTopSpeed(char *name, float &value) const;
+	void		getBestAverageSpeed(char *name, float &value) const;
+	void		getBestFullBrakePercent(char *name, float &value) const;
+	void		getBestFullThrottlePercent(char *name, float &value) const;
+	void		getBestShortestLapDistance(char *name, float &value) const;
+
+	void		getTimeString(float time, char *text, int includePlusOrMinus = 0);
+	void		getTimeString2(float time, char *text, int includePlusOrMinus = 0);
+	void		getTimeString3(float time, char *text, int includePlusOrMinus = 0);
+
+private:
+
+	void		drawGridPositions();
+	//void		drawTrackInformation();
+	float		getFadePercent(float timer, float wait, float fadeTime);
+
+	int		getVehicleIndex(CVehicle *vehicle);
+	CVehicle	*getPlayerOne() const;
+	CVehicle	*getPlayerTwo() const;
+	CVehicle	*getPlayer(int index) const;
+
+	enum { MESSAGE_COUNT = 10 };
+
+	CVehicleOverlayData	vehicleList[MAX_DRIVERS];
+	int			trueColorR;
+	int			trueColorG;
+	int			trueColorB;
+	float			trackDistance;
+	int			characterHeight;
+	int			characterWidth;
+	int			columnOffset;
+	int			mode;
+	float			raceInformationTimer;
+	float			raceInformationWait;
+
+	enum { MAX_PLAYER_COUNT = 2 };
+
+	CPlayerOverlay playerList[MAX_PLAYER_COUNT];
+};
+
+extern COverlay *gOverlay;
+
+#endif // __OVERLAY__
+
+

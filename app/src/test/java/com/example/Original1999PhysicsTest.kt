@@ -815,5 +815,97 @@ class Original1999PhysicsTest {
     assertTrue("Truck should settle near ground (y=${st.verticalPosFt})", abs(st.verticalPosFt) < 1.0f)
     assertTrue("All values must remain finite", st.verticalPosFt.isFinite() && st.pitchDeg.isFinite() && st.rollDeg.isFinite())
   }
+
+  @Test
+  fun simC_6dof_neverClipsOrGetsStuckUnderTerrain() {
+    val grid = 32
+    val heights = FloatArray(grid * grid)
+    var minH = Float.POSITIVE_INFINITY
+    var maxH = Float.NEGATIVE_INFINITY
+    for (z in 0 until grid) {
+      for (x in 0 until grid) {
+        // Steep berm/ridge (10 ft -> 36 ft over 2 tiles) plus undulating valley
+        val ridge = if (z in 10..14) 26f * kotlin.math.sin(((z - 10) / 4.0) * PI).toFloat() else 0f
+        val h = 10f + ridge + 3.5f * kotlin.math.sin(x * 0.6f)
+        heights[z * grid + x] = h
+        if (h < minH) minH = h
+        if (h > maxH) maxH = h
+      }
+    }
+    val terrain =
+      TrackTerrainData(
+        gridSize = grid,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = minH,
+        maxHeightFt = maxH,
+        clrIndices = null,
+        sdwIndices = null,
+        texEntries = emptyList(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+    val track =
+      makeSyntheticTrack(gridSize = grid).copy(
+        heights = heights,
+        terrainData = terrain,
+        startWorldPos = Vec3(16f * 32f, 0f, 16f * 32f),
+      )
+    val profile = TruckPhysicsProfile.fromSpec(null)
+
+    // 1. Charge full-throttle straight into the steep ridge and over the crest (120 steps = 4 s)
+    var driveSt = TruckDrivePhysics.initialStateForTrack(track)
+    val maxAllowedPen = profile.maxCompressionFt.coerceAtLeast(1.4f) + 0.35f
+    repeat(120) { stepIdx ->
+      driveSt = TruckDrivePhysics.step(driveSt, TruckDriveInput(throttle = 1f), profile, track, 1f / 30f)
+      val rb = driveSt.rigidBody!!
+      val groundAtCenter = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, driveSt.tileX, driveSt.tileZ)
+      assertTrue("Step $stepIdx: body origin fell under terrain (wPosY=${rb.wPosY}, ground=$groundAtCenter)", rb.wPosY > groundAtCenter - 0.5f)
+      assertTrue("Step $stepIdx: visual verticalPosFt sunk deeply (${driveSt.verticalPosFt})", driveSt.verticalPosFt > -maxAllowedPen)
+      assertTrue("Step $stepIdx: non-finite physics state", rb.wPosY.isFinite() && driveSt.speedFtPerSec.isFinite())
+    }
+    assertTrue("Truck must continue driving after crossing steep ridge (speed=${driveSt.speedFtPerSec})", driveSt.speedFtPerSec > 8f)
+
+    // 2. Hard 18 ft drop onto a sloped hill must not tunnel below bump stops or get stuck
+    var dropSt =
+      TruckDrivePhysics.initialStateForTrack(track).let { base ->
+        val groundH = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, 12f, 12f)
+        val resting = SimVehicleRigidBody.createRestingState(profile, groundH, 0f, 0f, 0f)
+        base.copy(
+          tileX = 12f,
+          tileZ = 12f,
+          rigidBody = resting.copy(wPosY = resting.wPosY + 18f, bvel = SimVehicleRigidBody.Vec3f(0f, -20f, 35f)),
+          speedFtPerSec = 35f,
+          verticalPosFt = 18f,
+          isAirborne = true,
+        )
+      }
+    repeat(60) { stepIdx ->
+      dropSt = TruckDrivePhysics.step(dropSt, TruckDriveInput(throttle = 0.8f), profile, track, 1f / 30f)
+      val rb = dropSt.rigidBody!!
+      val groundH = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, dropSt.tileX, dropSt.tileZ)
+      assertTrue("Hard drop step $stepIdx clipped underground (wPosY=${rb.wPosY}, ground=$groundH)", rb.wPosY > groundH - 0.5f)
+      assertTrue("Hard drop step $stepIdx visual offset sunk (${dropSt.verticalPosFt})", dropSt.verticalPosFt > -maxAllowedPen)
+    }
+    assertTrue("Truck must recover and keep driving after hard landing (speed=${dropSt.speedFtPerSec})", dropSt.speedFtPerSec > 10f)
+
+    // 3. Inverted vehicle (rolled 155 deg upside-down) must NOT get sucked underground and must auto-right
+    val flatGround = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, 8f, 8f)
+    val baseRest = SimVehicleRigidBody.createRestingState(profile, flatGround, 0f, 0f, 0f)
+    var invertedSt =
+      TruckDrivePhysics.initialStateForTrack(track).copy(
+        tileX = 8f,
+        tileZ = 8f,
+        rigidBody = baseRest.copy(phi = 2.7f, wPosY = flatGround + 3.5f),
+      )
+    repeat(55) { stepIdx ->
+      invertedSt = TruckDrivePhysics.step(invertedSt, TruckDriveInput(), profile, track, 1f / 30f)
+      val rb = invertedSt.rigidBody!!
+      val g = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, invertedSt.tileX, invertedSt.tileZ)
+      assertTrue("Inverted step $stepIdx must not clip under terrain (wPosY=${rb.wPosY}, ground=$g)", rb.wPosY >= g - 0.2f)
+    }
+    val recoveredSm = SimVehicleRigidBody.genMatrix(invertedSt.rigidBody!!.theta, invertedSt.rigidBody!!.phi, invertedSt.rigidBody!!.psi)
+    assertTrue("Upside-down truck must self-right via heliTimer (m5=${recoveredSm.m5})", recoveredSm.m5 > 0.7f)
+  }
 }
 

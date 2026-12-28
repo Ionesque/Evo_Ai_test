@@ -1131,7 +1131,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           sitVersion = trackToUpload.sitVersion,
           scratch25 = playerScratch25,
         )
-      centerGroundWorldY = (hInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+      val effectiveHInterp =
+        if (activeWeather == WeatherType.SNOW && trackToUpload.hasActiveWaterPlane && trackToUpload.waterHeightFt != null) {
+          max(hInterp, trackToUpload.waterHeightFt)
+        } else {
+          hInterp
+        }
+      centerGroundWorldY = (effectiveHInterp - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
     }
 
     val camX: Float
