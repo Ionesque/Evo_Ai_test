@@ -1,0 +1,172 @@
+/*
+
+WEATHER.H - Maintain status of current weather and time conditions
+
+Revision History:
+
+03/25/97	MR	Initial version
+10/24/97	FD	Moved from Indy
+11/04/99	AB	Moved light code to ENVLIGHT.CPP/H
+02/04/00	MR	Separate weather and time of day
+
+*/
+
+#ifndef __WEATHER__
+#define __WEATHER__
+
+#ifndef __SIM__
+#include "sim.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Weather enums and defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+enum weatherType {
+	WEATHER_CLEAR,
+	WEATHER_FOGGY,
+	WEATHER_DENSE_FOG,
+	WEATHER_RAIN,
+	WEATHER_SNOW
+};
+
+enum todType {
+	TOD_MIDDAY,
+	TOD_DUSK,
+	TOD_NIGHT,
+	TOD_PITCH_BLACK
+};
+
+#define WEATHER_MIN WEATHER_CLEAR
+#define WEATHER_MAX WEATHER_SNOW
+
+#define TOD_MIN	TOD_MIDDAY
+#define TOD_MAX	TOD_PITCH_BLACK
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CWeather class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CWeather {
+
+public:
+	// Constructor/destructor
+
+	CWeather();
+	~CWeather();
+
+	// Init/kill
+
+	void	init();
+	void	kill();
+
+	// Get/set the current weather condition
+
+	void	setWeather(weatherType w);
+	inline weatherType	getWeather() const { return weather; }
+
+	// Get/set the current time
+
+	void	setTime(todType t);
+	inline todType	getTime() const { return tod; }
+
+	// Hook to get everything ready for a race
+
+	void	getReady();
+
+	// Frame processing and rendering code
+
+	void	process(float dt = 0.0);
+	void	setupRender();
+	void	render();
+
+	// Sound hooks
+
+	void	processSounds();
+	void	killSounds();
+
+	// Return ambient light level (0..1) based on weather
+	// conditions.
+
+	float	getAmbientLight();
+
+	// Return light vector scalar (0..1) based on weather conditions.
+	// Note that this is different from ambient light.
+
+	float	getLightScalar();
+
+	// Return the light source vector (normalized) based on weather
+	// conditions.
+
+	CVector	getLightVector();
+	void	setLightVector(CVector *v);
+	void	setDefaultLightVector();
+
+	// Return current lightning flash level (0.0 .. 1.0)
+
+	float	getLightning();
+
+	// Get a good color to use on top of the ground and sky, soince the weather
+	// makes things light and dark and there isn't one color that shows up
+	// good against all of the weather types
+
+	int	getOverlayColor();
+	int	getOverlayShadowColor();
+
+	// Return nonzero if light cones would be visible and
+	// the ground would be lit up by vehicle headlights
+
+	inline int wouldLightsShowUp() { return lightsWouldShowUp; }
+
+	// Return ray object intersection through display list
+
+	int	rayObjectIntersect(CVector &p1,CVector &p2);
+
+protected:
+
+	// Master setting of weather
+
+	weatherType	weather;
+
+	// Master time of day setting
+
+	todType		tod;
+
+	// Will headlights show up
+
+	int	lightsWouldShowUp;
+
+	// Should we be fogging
+
+	int	useHazeFlag;
+
+	// Hooks when loading a level
+
+	void	setFogDistance();
+	void	setFogTable();
+
+	// Lens flare
+
+	void	renderLensFlare();
+
+	// Light source vector
+
+	CVector	lightVector;
+
+};
+
+// Our global weather object
+
+extern CWeather	*gWeather;
+
+// Function to get the name of a weather condition
+
+extern const char *getWeatherName(weatherType w);
+extern const char *getTimeName(todType w);
+
+#endif // __WEATHER__
+

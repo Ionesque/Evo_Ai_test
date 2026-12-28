@@ -1,0 +1,127 @@
+/*
+
+TRUCK.H - Truck Default/Loading/Saving System
+
+Revision History:
+
+01/16/95	GS/MR	Initial Version
+
+*/
+
+#ifndef __TRUCK__
+#define __TRUCK__
+
+#ifndef __SIM__
+#include "sim.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern int	allowCrashDamage;
+extern int	forceAllTruckModelPartsOn;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class	C3DModel;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Consts
+//
+/////////////////////////////////////////////////////////////////////////////
+
+const int	MAX_TRUCK_DETAIL_LEVELS = 3;
+const int	MAX_TIRE_DETAIL_LEVELS  = 3;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Enums
+//
+/////////////////////////////////////////////////////////////////////////////
+
+enum { LOW_DETAIL_TRUCK, MEDIUM_DETAIL_TRUCK, HIGH_DETAIL_TRUCK };
+enum { LOW_DETAIL_TIRE,  MEDIUM_DETAIL_TIRE,  HIGH_DETAIL_TIRE  };
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/* Body Styles */
+
+#define MAX_BODY	3
+
+#define BODY_FORD	0
+#define BODY_CHEVY	1
+#define BODY_DODGE	2
+
+/* Wheel Styles */
+
+#define WHEEL_1		0
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Prototypes
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern void	initTruck();
+extern void	killTruck();
+extern void	resetTruckModels();
+//extern void	setupVehicle(vehicle *vptr);
+//extern void	loadTruck(vehicle *p, FILE *f);
+//extern void	saveTruck(vehicle *p, FILE *f);
+//extern void	loadTruckFile(vehicle *v);
+//extern void	saveTruckFile(vehicle *v);
+//extern void	setTruckTireCut(vehicle *v, int tireCut);
+//extern void	setTruckSuspension(vehicle *v, float tireSuspension);
+//extern void	setTruckTransferGear(vehicle *v, float transferGear);
+extern int	exportTruckTextures(vehicle *v, char *name);
+extern int	createUserTruckPod(vehicle *v, char *BMPName, char *waveName);
+extern void	loadTruckTextures();
+extern void	drawTruckNames();
+
+extern int	detailLevelModelExists(vehicle *v, int detailLevel);
+
+extern C3DModel	*getTruckModel(vehicle *v, int detailLevel = HIGH_DETAIL_TRUCK);
+extern C3DModel	*getBackupTruckModel(vehicle *v, int detailLevel = HIGH_DETAIL_TRUCK);
+extern C3DModel	*getTireModel(const char *name);
+extern C3DModel	*getAxleModel(const char *name);
+extern point	*getTruckVertexList(vehicle *v, int *numVertices, int detailLevel, int backupModel = 0);
+extern point	**getTruckDamageableVertexList(vehicle *v, int scrapePoint, int detailLevel);
+
+extern void	resetTruckModelParts(CVehicle *v);
+extern void	turnOnAllTruckModelParts(CVehicle *v);
+extern void	addTruckFogLight(CVehicle *v, const char *partName);
+extern void	setupTruckModelLightList(CVehicle *v);
+extern void	setupTruckModelLightParts(CVehicle *v);
+
+extern float	getTruckBodyLength(vehicle *v);
+extern float	getTruckBodyWidth(vehicle *v);
+extern float	getTruckBodyHeight(vehicle *v);
+extern float	getTruckUndercarriageHeight(vehicle *v);
+extern float	getTruckTotalLength(vehicle *v);
+extern float	getTruckTotalWidth(vehicle *v);
+extern float	getTruckTotalHeight(vehicle *v);
+extern float	getTruckWheelbase(vehicle *v);
+
+extern void	repairTruck(vehicle *v);
+extern void	repairAllTrucks();
+extern void	resetTruckLights(vehicle *v);
+extern void	defaultTruckLights(vehicle *v);
+
+extern void	generateTruckStaticTotalBoundingBox(vehicle *v, vector *pointArray);
+extern void	drawTruckBoundingBox(vehicle *v, vector *pointArray, int drawColor);
+extern void	drawTruckBodyShell(vehicle *v, vector *pointArray, int drawColor);
+
+#endif	// __TRUCK__
+

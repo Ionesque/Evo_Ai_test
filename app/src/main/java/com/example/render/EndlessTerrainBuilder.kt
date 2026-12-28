@@ -1,5 +1,6 @@
 package com.example.render
 
+import com.example.data.GroundTypes
 import com.example.model.EvoTrackData
 import com.example.model.TerrainSubdivision
 import com.example.model.TerrainSurfaceMode
@@ -35,6 +36,8 @@ data class EndlessTerrainMesh(
   val cullStats: TerrainCullStats = TerrainCullStats(),
   val anchorTileX: Int = 0,
   val anchorTileZ: Int = 0,
+  val detailUvOffsetX: Float = 0f,
+  val detailUvOffsetZ: Float = 0f,
 )
 
 /**
@@ -60,6 +63,19 @@ object EndlessTerrainBuilder {
 
   /** Lower the full unculled distant mesh below the detail mesh to prevent clipping and Z-fighting. */
   const val DISTANT_WORLD_Y_OFFSET = -0.032f
+
+  /**
+   * Atlas UV inset fraction matching `GROUND.CPP::setRotatedUVs`:
+   * - 256×256 textures: `0.025 / 256`
+   * - <=128px, `sitVersion == 1`: `2 / 256`
+   * - <=128px, `sitVersion >= 2` (4x4 Evo): `8 / 256`
+   */
+  fun computeAtlasUvInset(tileTexturePx: Int, sitVersion: Int): Float =
+    when {
+      tileTexturePx >= 256 -> 0.025f / 256.0f
+      sitVersion == 1 -> 2.0f / 256.0f
+      else -> 8.0f / 256.0f
+    }
 
   fun effectiveSubdivisionSteps(
     @Suppress("UNUSED_PARAMETER") surfaceMode: TerrainSurfaceMode,
@@ -126,6 +142,13 @@ object EndlessTerrainBuilder {
         null
       }
 
+    // Precompute smooth 4×4 sub-grid normals directly from the SubGridPatch in a single flat pass
+    // (replaces 256 redundant wrapped lookups & Triple allocations per tile).
+    val subNormals: FloatArray? =
+      subGridPatch?.let { patch ->
+        computeSubGridNormals(patch)
+      }
+
     // Detail ring optional visibility mask
     val tileBoundRadius = TILE_WORLD_SIZE * 0.78f
     val detailVisMask = BooleanArray(detailSide * detailSide)
@@ -168,8 +191,9 @@ object EndlessTerrainBuilder {
     val hasAtlas = atlasCols > 0 && atlasRows > 0 && tileToSlot.isNotEmpty()
     val cellU = if (hasAtlas) 1f / atlasCols else 1f
     val cellV = if (hasAtlas) 1f / atlasRows else 1f
-    val insetU = if (hasAtlas) cellU * 0.04f else 0f
-    val insetV = if (hasAtlas) cellV * 0.04f else 0f
+    val insetFrac = computeAtlasUvInset(tileTexturePx = 64, sitVersion = track.sitVersion)
+    val insetU = if (hasAtlas) cellU * insetFrac else 0f
+    val insetV = if (hasAtlas) cellV * insetFrac else 0f
 
     // 4 rotated UV corners for a detail tile (0=0°, 1=90°, 2=180°, 3=270°)
     val uvCorners = FloatArray(8)
@@ -238,8 +262,13 @@ object EndlessTerrainBuilder {
 
         val clrIdx = terrain.clrIndexAt(tx, tz)
         val sdwIdx = if (applyShadows) terrain.sdwIndexAt(tx, tz) else TrackTerrainData.UNSHADOWED_MARKER
-        val hasShadow = applyShadows && sdwIdx != TrackTerrainData.UNSHADOWED_MARKER && sdwIdx in terrain.texEntries.indices
-        if (hasShadow) shadowedTiles++
+        val isFullShadow = applyShadows && sdwIdx == TrackTerrainData.FULL_GROUND_SHADOW
+        val hasShadow =
+          applyShadows &&
+            sdwIdx != TrackTerrainData.UNSHADOWED_MARKER &&
+            !isFullShadow &&
+            sdwIdx in terrain.texEntries.indices
+        if (hasShadow || isFullShadow) shadowedTiles++
 
         val chosenEntryIdx =
           when {
@@ -252,24 +281,33 @@ object EndlessTerrainBuilder {
         if (slot != null) texturedTiles++
         fillTileUvs(slot, rot)
 
+        val waterH = if (track.hasActiveWaterPlane) track.waterHeightFt else null
         val colR: Float
         val colG: Float
         val colB: Float
         if (slot != null) {
-          val tint = if (hasShadow && chosenEntryIdx != sdwIdx) 0.58f else 1.0f
+          val tint =
+            when {
+              isFullShadow -> GroundTypes.FULL_SHADOW_SCALAR
+              hasShadow && chosenEntryIdx != sdwIdx -> 0.58f
+              else -> 1.0f
+            }
           colR = tint
           colG = tint
           colB = tint
         } else {
           val hAvg =
             (terrain.heightAt(tx, tz) + terrain.heightAt(tx + 1, tz) + terrain.heightAt(tx, tz + 1) + terrain.heightAt(tx + 1, tz + 1)) * 0.25f
-          val fallback = DistantTerrainTextureBuilder.fallbackTileColorRgb(terrain, heightRange, hAvg, clrIdx, hasShadow)
-          colR = fallback.first
-          colG = fallback.second
-          colB = fallback.third
+          val fallback = DistantTerrainTextureBuilder.fallbackTileColorRgb(terrain, heightRange, hAvg, clrIdx, hasShadow || isFullShadow)
+          val fullMul = if (isFullShadow) 0.55f else 1.0f
+          colR = fallback.first * fullMul
+          colG = fallback.second * fullMul
+          colB = fallback.third * fullMul
         }
 
-        val useDiag00To11 = (worldTx and 1) == (worldTz and 1)
+        val patchStride = subGridPatch?.strideX ?: 0
+        val subBaseX = tileRelX * TerrainSplineProcessor.SUB_GRID
+        val subBaseZ = tileRelZ * TerrainSplineProcessor.SUB_GRID
 
         for (sz in 0 until subSteps) {
           val s0z = sz * subStride
@@ -278,6 +316,7 @@ object EndlessTerrainBuilder {
           val fz1 = s1z / 4f
           val wz0 = (rz + fz0 - fracZ) * TILE_WORLD_SIZE
           val wz1 = (rz + fz1 - fracZ) * TILE_WORLD_SIZE
+          val zp = worldTz * TerrainSplineProcessor.SUB_GRID + s0z
           for (sx in 0 until subSteps) {
             val s0x = sx * subStride
             val s1x = s0x + subStride
@@ -286,18 +325,50 @@ object EndlessTerrainBuilder {
             val wx0 = (rx + fx0 - fracX) * TILE_WORLD_SIZE
             val wx1 = (rx + fx1 - fracX) * TILE_WORLD_SIZE
 
-            val h00 =
-              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s0x, s0z)
-              else terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
-            val h10 =
-              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s1x, s0z)
-              else terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
-            val h01 =
-              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s0x, s1z)
-              else terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
-            val h11 =
-              if (subGridPatch != null) subGridPatch.heightAtSub(tileRelX, tileRelZ, s1x, s1z)
-              else terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+            // GROUND.CPP parity: sub-tile split ((xp & 1) == (zp & 1))
+            val xp = worldTx * TerrainSplineProcessor.SUB_GRID + s0x
+            val useDiag00To11 = (xp and 1) == (zp and 1)
+
+            val h00: Float
+            val h10: Float
+            val h01: Float
+            val h11: Float
+            val n00x: Float; val n00y: Float; val n00z: Float
+            val n10x: Float; val n10y: Float; val n10z: Float
+            val n01x: Float; val n01y: Float; val n01z: Float
+            val n11x: Float; val n11y: Float; val n11z: Float
+
+            if (subGridPatch != null && subNormals != null) {
+              val i00 = (subBaseZ + s0z) * patchStride + (subBaseX + s0x)
+              val i10 = (subBaseZ + s0z) * patchStride + (subBaseX + s1x)
+              val i01 = (subBaseZ + s1z) * patchStride + (subBaseX + s0x)
+              val i11 = (subBaseZ + s1z) * patchStride + (subBaseX + s1x)
+              h00 = subGridPatch.heightsFt[i00]
+              h10 = subGridPatch.heightsFt[i10]
+              h01 = subGridPatch.heightsFt[i01]
+              h11 = subGridPatch.heightsFt[i11]
+              val ni00 = i00 * 3
+              val ni10 = i10 * 3
+              val ni01 = i01 * 3
+              val ni11 = i11 * 3
+              n00x = subNormals[ni00]; n00y = subNormals[ni00 + 1]; n00z = subNormals[ni00 + 2]
+              n10x = subNormals[ni10]; n10y = subNormals[ni10 + 1]; n10z = subNormals[ni10 + 2]
+              n01x = subNormals[ni01]; n01y = subNormals[ni01 + 1]; n01z = subNormals[ni01 + 2]
+              n11x = subNormals[ni11]; n11y = subNormals[ni11 + 1]; n11z = subNormals[ni11 + 2]
+            } else {
+              h00 = terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+              h10 = terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+              h01 = terrain.heightAt(worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+              h11 = terrain.heightAt(worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+              val n00 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+              val n10 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
+              val n01 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+              val n11 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+              n00x = n00.first; n00y = n00.second; n00z = n00.third
+              n10x = n10.first; n10y = n10.second; n10z = n10.third
+              n01x = n01.first; n01y = n01.second; n01z = n01.third
+              n11x = n11.first; n11y = n11.second; n11z = n11.third
+            }
 
             val wy00 = (h00 - refHeightFt) * HEIGHT_WORLD_SCALE
             val wy10 = (h10 - refHeightFt) * HEIGHT_WORLD_SCALE
@@ -313,21 +384,21 @@ object EndlessTerrainBuilder {
             val u11 = bilerp(uvCorners[0], uvCorners[2], uvCorners[4], uvCorners[6], fx1, fz1)
             val v11 = bilerp(uvCorners[1], uvCorners[3], uvCorners[5], uvCorners[7], fx1, fz1)
 
-            val n00 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
-            val n10 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s0z >= 4) 1 else 0))
-            val n01 = computeVertexNormal(terrain, worldTx + (if (s0x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
-            val n11 = computeVertexNormal(terrain, worldTx + (if (s1x >= 4) 1 else 0), worldTz + (if (s1z >= 4) 1 else 0))
+            val w00 = GroundTypes.underwaterTintScalar(h00, waterH)
+            val w10 = GroundTypes.underwaterTintScalar(h10, waterH)
+            val w01 = GroundTypes.underwaterTintScalar(h01, waterH)
+            val w11 = GroundTypes.underwaterTintScalar(h11, waterH)
 
             if (useDiag00To11) {
-              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, colR, colG, colB)
-              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, colR, colG, colB)
+              tIdx = writeTriSmoothColored(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00x, n00y, n00z, colR * w00, colG * w00, colB * w00, wx0, wy01, wz1, u01, v01, n01x, n01y, n01z, colR * w01, colG * w01, colB * w01, wx1, wy11, wz1, u11, v11, n11x, n11y, n11z, colR * w11, colG * w11, colB * w11)
+              tIdx = writeTriSmoothColored(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00x, n00y, n00z, colR * w00, colG * w00, colB * w00, wx1, wy11, wz1, u11, v11, n11x, n11y, n11z, colR * w11, colG * w11, colB * w11, wx1, wy10, wz0, u10, v10, n10x, n10y, n10z, colR * w10, colG * w10, colB * w10)
 
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy11, wz1)
             } else {
-              tIdx = writeTriSmooth(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00.first, n00.second, n00.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, colR, colG, colB)
-              tIdx = writeTriSmooth(triFloats, tIdx, wx1, wy10, wz0, u10, v10, n10.first, n10.second, n10.third, wx0, wy01, wz1, u01, v01, n01.first, n01.second, n01.third, wx1, wy11, wz1, u11, v11, n11.first, n11.second, n11.third, colR, colG, colB)
+              tIdx = writeTriSmoothColored(triFloats, tIdx, wx0, wy00, wz0, u00, v00, n00x, n00y, n00z, colR * w00, colG * w00, colB * w00, wx0, wy01, wz1, u01, v01, n01x, n01y, n01z, colR * w01, colG * w01, colB * w01, wx1, wy10, wz0, u10, v10, n10x, n10y, n10z, colR * w10, colG * w10, colB * w10)
+              tIdx = writeTriSmoothColored(triFloats, tIdx, wx1, wy10, wz0, u10, v10, n10x, n10y, n10z, colR * w10, colG * w10, colB * w10, wx0, wy01, wz1, u01, v01, n01x, n01y, n01z, colR * w01, colG * w01, colB * w01, wx1, wy11, wz1, u11, v11, n11x, n11y, n11z, colR * w11, colG * w11, colB * w11)
 
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx1, wy10, wz0)
               wIdx = writeEdgeRaw(wireFloats, wIdx, wx0, wy00, wz0, wx0, wy01, wz1)
@@ -467,7 +538,49 @@ object EndlessTerrainBuilder {
         ),
       anchorTileX = baseTileX,
       anchorTileZ = baseTileZ,
+      detailUvOffsetX = fracX,
+      detailUvOffsetZ = fracZ,
     )
+  }
+
+  /**
+   * Computes smooth unit normals for every vertex in `patch` in one flat pass with zero allocations
+   * inside the tile emission loop (major CPU win & true 4×4 Gouraud shading).
+   */
+  private fun computeSubGridNormals(patch: TerrainSplineProcessor.SubGridPatch): FloatArray {
+    val sx = patch.strideX
+    val sz = patch.strideZ
+    val h = patch.heightsFt
+    val normals = FloatArray(sx * sz * 3)
+    val subTileWorld = TILE_WORLD_SIZE / TerrainSplineProcessor.SUB_GRID.toFloat()
+    val twoSubWorld = subTileWorld * 2f
+    val nyConst = 1f
+
+    for (vz in 0 until sz) {
+      val zPrev = (vz - 1).coerceAtLeast(0)
+      val zNext = (vz + 1).coerceAtMost(sz - 1)
+      val invSpanZ = if (zNext == zPrev) 0f else if (zNext - zPrev == 2) 1f / twoSubWorld else 1f / subTileWorld
+      val rowOff = vz * sx
+      val rowPrevOff = zPrev * sx
+      val rowNextOff = zNext * sx
+
+      for (vx in 0 until sx) {
+        val xPrev = (vx - 1).coerceAtLeast(0)
+        val xNext = (vx + 1).coerceAtMost(sx - 1)
+        val invSpanX = if (xNext == xPrev) 0f else if (xNext - xPrev == 2) 1f / twoSubWorld else 1f / subTileWorld
+
+        val dhdx = (h[rowOff + xNext] - h[rowOff + xPrev]) * HEIGHT_WORLD_SCALE * invSpanX
+        val dhdz = (h[rowNextOff + vx] - h[rowPrevOff + vx]) * HEIGHT_WORLD_SCALE * invSpanZ
+        val nx = -dhdx
+        val nz = -dhdz
+        val len = sqrt(nx * nx + nyConst * nyConst + nz * nz).coerceAtLeast(1e-4f)
+        val outIdx = (rowOff + vx) * 3
+        normals[outIdx] = nx / len
+        normals[outIdx + 1] = nyConst / len
+        normals[outIdx + 2] = nz / len
+      }
+    }
+    return normals
   }
 
   private fun computeVertexNormal(
@@ -486,6 +599,20 @@ object EndlessTerrainBuilder {
     val nz = -dhdz
     val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-4f)
     return Triple(nx / len, ny / len, nz / len)
+  }
+
+  private fun writeTriSmoothColored(
+    arr: FloatArray,
+    startIdx: Int,
+    ax: Float, ay: Float, az: Float, au: Float, av: Float, anx: Float, any: Float, anz: Float, acr: Float, acg: Float, acb: Float,
+    bx: Float, by: Float, bz: Float, bu: Float, bv: Float, bnx: Float, bny: Float, bnz: Float, bcr: Float, bcg: Float, bcb: Float,
+    cx: Float, cy: Float, cz: Float, cu: Float, cv: Float, cnx: Float, cny: Float, cnz: Float, ccr: Float, ccg: Float, ccb: Float,
+  ): Int {
+    var i = startIdx
+    arr[i++] = ax; arr[i++] = ay; arr[i++] = az; arr[i++] = anx; arr[i++] = any; arr[i++] = anz; arr[i++] = au; arr[i++] = av; arr[i++] = acr; arr[i++] = acg; arr[i++] = acb
+    arr[i++] = bx; arr[i++] = by; arr[i++] = bz; arr[i++] = bnx; arr[i++] = bny; arr[i++] = bnz; arr[i++] = bu; arr[i++] = bv; arr[i++] = bcr; arr[i++] = bcg; arr[i++] = bcb
+    arr[i++] = cx; arr[i++] = cy; arr[i++] = cz; arr[i++] = cnx; arr[i++] = cny; arr[i++] = cnz; arr[i++] = cu; arr[i++] = cv; arr[i++] = ccr; arr[i++] = ccg; arr[i++] = ccb
+    return i
   }
 
   private fun writeTriSmooth(

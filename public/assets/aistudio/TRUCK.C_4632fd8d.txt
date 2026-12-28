@@ -1,0 +1,3029 @@
+/*
+
+TRUCK.C - Truck Default/Loading/Saving System
+
+Revision History:
+
+01/16/95	GS/MR	Initial Version
+11/06/97	AB	MTM2
+
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+
+#include "global.h"
+#include "truck.h"
+#include "sim.h"
+#include "ground.h"
+#include "matrix.h"
+#include "2d.h"
+#include "3d.h"
+#include "main.h"
+#include "model.h"
+#include "simmodel.h"
+#include "simobj.h"
+#include "dosio.h"
+#include "pod.h"
+#include "weather.h"
+#include "truckdmg.h"
+#include "demo.h"
+#include "race.h"
+#include "netgame.h"
+#include "smodel.h"
+#include "colorvar.h"
+#include "engine.h"
+#include "visual.h"
+#include "modeled.h"
+#include "envlgt.h"
+#include "simmath.h"
+#include "triangle.h"
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+int	allowCrashDamage = 0;
+int	forceAllTruckModelPartsOn = 0;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Externs
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern char	*fordBody;
+extern char	*chevyBody;
+extern char	*dodgeBody;
+extern char	*tireModel;
+
+extern int		showNamesFlag;
+
+extern unsigned char	vgapal[];
+
+//extern groundBoxStruct	groundBoxArray[maxGroundZ][maxGroundX];
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Consts
+//
+/////////////////////////////////////////////////////////////////////////////
+
+const int	MAX_TRUCK_MODEL = MAX_VEHICLES;
+const int	MAX_TIRE_MODEL  = MAX_VEHICLES * 6;  // MAX_VEHICLES * (2 high + 2 med + 2 low)
+const int	MAX_AXLE_MODEL  = MAX_VEHICLES;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Model managers
+//
+/////////////////////////////////////////////////////////////////////////////
+
+//int	truckModelSlot = 0;
+//int	tireModelSlot  = 0;
+//int	axleModelSlot  = 0;
+
+struct	truckStruct {
+	char		modelName[32];
+	C3DModel	*model[MAX_TRUCK_DETAIL_LEVELS];
+//	C3DModel	*backupModel[MAX_TRUCK_DETAIL_LEVELS];
+	unsigned int	memAllocated;
+	int		modelSize[MAX_TRUCK_DETAIL_LEVELS];
+	point		**damageableVertices[MAX_TRUCK_DETAIL_LEVELS][1+12];
+} truckList[MAX_TRUCK_MODEL];
+
+//struct	tireStruct {
+//	char	modelName[32];
+//	char	*model;
+//} tireList[MAX_TIRE_MODEL];
+
+//struct	axleStruct {
+//	char	modelName[32];
+//	char	*model;
+//} axleList[MAX_AXLE_MODEL];
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// C routines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	initTruck - Initialize truck system
+
+*/
+
+void	initTruck() {
+
+	/* Load default database models */
+
+	// @AB 11.23.99 - Whacked this stuff - these models dated back to MTM1
+
+}
+
+/*
+
+	killTruck - Shutdown truck system
+
+*/
+
+void	killTruck() {
+
+	// Free up truck list model memory
+
+	resetTruckModels();
+
+}
+
+/*
+
+	detailLevelModelAllocated - Is this detail level model allocated (or 
+	                            just set to another model pointer)?
+
+*/
+
+int	detailLevelModelAllocated(const C3DModel *model, int index, int detailLevel) {
+	return ((model != NULL) && (truckList[index].memAllocated & (1 << detailLevel)));
+}
+
+/*
+
+	detailLevelModelExists - Does this detail level model exist?
+
+*/
+
+int	detailLevelModelExists(vehicle *v, int detailLevel) {
+	return (v->detailLevelCode & (1 << detailLevel));
+}
+
+/*
+
+	resetTruckModel - Free truck memory for one truck
+
+*/
+
+void	resetTruckModel(int i) {
+	int	j,k;
+
+	/* Free up truck model and vertex pointer memory */
+
+	for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+		if (detailLevelModelAllocated(truckList[i].model[j],i,j)) {
+			delete truckList[i].model[j];
+		}
+		truckList[i].model[j] = NULL;
+
+//		if (detailLevelModelAllocated(truckList[i].backupModel[j],i,j)) {
+//			delete truckList[i].backupModel[j];
+//		}
+//		truckList[i].backupModel[j] = NULL;
+
+		for (k = 1; k <= 12; k++) {
+			delete [] truckList[i].damageableVertices[j][k];
+			truckList[i].damageableVertices[j][k] = NULL;
+		}
+	}
+}
+
+/*
+
+	resetTruckModels - Free truck memory for all trucks
+
+*/
+
+void	resetTruckModels() {
+	int	i;
+
+	for (i = 0; i < MAX_TRUCK_MODEL; i++) {
+		resetTruckModel(i);
+	}
+}
+
+/*
+
+	getTruckModel - Return a pointer to MRGL structure for a given truck
+
+*/
+
+C3DModel	*getTruckModel(vehicle *v, int detailLevel /* = HIGH_DETAIL_TRUCK */) {
+	int	i, j, k;
+
+	/* Check if valid vehicle */
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	i = v->number;
+	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+
+	/* Check if this model has been loaded in this slot, and if so return it */
+
+	if (strcmp(v->truckModelBaseName,truckList[i].modelName) == 0 && 
+	    truckList[i].model[detailLevel] != NULL) {
+		return truckList[i].model[detailLevel];
+	}
+
+	/* Check if any model has been loaded in this slot, and if so free it */
+
+	resetTruckModel(i);
+
+	/* Load high detail model */
+
+	{
+		/* Load model */
+
+		j = MAX_TRUCK_DETAIL_LEVELS - 1;
+
+		truckList[i].model[j] = new C3DModel;
+		if (truckList[i].model[j] == 0) GTFO("getTruckModel - Out of memory");
+		truckList[i].model[j]->load(v->truckModelName[j]);
+
+		/* Load backup copy */
+
+//		truckList[i].backupModel[j] = new C3DModel;
+//		if (truckList[i].backupModel[j] == 0) GTFO("getTruckModel - Out of memory");
+//		truckList[i].backupModel[j]->load(v->truckModelName[j]);
+
+		/* Get model size */
+
+		truckList[i].modelSize[j] = dosFileLength("models",v->truckModelName[j]);
+
+		/* Get model name */
+
+		strcpy(truckList[i].modelName,v->truckModelBaseName);
+
+		/* Set detail level and memory allocation code */
+
+		v->detailLevelCode = (truckList[i].memAllocated = (1 << j));
+	}
+
+	/* Load any lower detail models, from next highest detail to lowest detail */
+
+	for (j = MAX_TRUCK_DETAIL_LEVELS - 2; j >= 0; j--) {
+
+		int	fileLength;
+
+		/* If it exists load it, otherwise load higher detail model */
+
+		for (k = j; k < MAX_TRUCK_DETAIL_LEVELS; k++) {
+			fileLength = dosFileLength("models",v->truckModelName[k]);
+			if (fileLength != -1) break;
+		}
+
+		/* Load model */
+
+		truckList[i].model[j] = new C3DModel;
+		if (truckList[i].model[j] == 0) GTFO("getTruckModel - Out of memory");
+		truckList[i].model[j]->load(v->truckModelName[k]);
+
+		/* Load backup copy */
+
+//		truckList[i].backupModel[j] = new C3DModel;
+//		if (truckList[i].backupModel[j] == 0) GTFO("getTruckModel - Out of memory");
+//		truckList[i].backupModel[j]->load(v->truckModelName[k]);
+
+		/* Get model size */
+
+		truckList[i].modelSize[j] = fileLength;
+
+		/* Set detail level and memory allocation code */
+
+		v->detailLevelCode = (truckList[i].memAllocated |= (1 << j));
+
+	}
+
+	/* Set up detail levels by turning on and modifying certain parts */
+
+	if (forceAllTruckModelPartsOn) {
+		turnOnAllTruckModelParts(v);
+	} else {
+		resetTruckModelParts(v);
+	}
+
+	/* Set up lights */
+
+	v->lightBrakeC   = NULL;
+	v->lightBrakeL   = NULL;
+	v->lightBrakeR   = NULL;
+	v->lightFogL     = NULL;
+	v->lightFogR     = NULL;
+	v->lightHeadL    = NULL;
+	v->lightHeadR    = NULL;
+	v->lightReverseL = NULL;
+	v->lightReverseR = NULL;
+
+	if (detailLevelModelExists(v,HIGH_DETAIL_TRUCK)/* && v->numLights > 0*/) {
+		int	part;
+		char	partName[80];
+		C3DModel *model = truckList[i].model[HIGH_DETAIL_TRUCK];
+
+		for (part = 0; part < model->getPartCount(); part++) {
+			CSimpleModel *p = model->getPart(part);
+			strcpy(partName,model->getPartName(part));
+			if (stricmp(partName,"LIGHTBC") == 0) { v->lightBrakeC   = p; continue; }
+			if (stricmp(partName,"LIGHTBL") == 0) { v->lightBrakeL   = p; continue; }
+			if (stricmp(partName,"LIGHTBR") == 0) { v->lightBrakeR   = p; continue; }
+			if (stricmp(partName,"LIGHTFL") == 0) { v->lightFogL     = p; continue; }
+			if (stricmp(partName,"LIGHTFR") == 0) { v->lightFogR     = p; continue; }
+			if (stricmp(partName,"LIGHTHL") == 0) { v->lightHeadL    = p; continue; }
+			if (stricmp(partName,"LIGHTHR") == 0) { v->lightHeadR    = p; continue; }
+			if (stricmp(partName,"LIGHTRL") == 0) { v->lightReverseL = p; continue; }
+			if (stricmp(partName,"LIGHTRR") == 0) { v->lightReverseR = p; continue; }
+		}
+
+		setupTruckModelLightParts(v);
+	}
+
+	/* Set up axles */
+
+	for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+		int	part;
+		C3DModel *model = truckList[i].model[j];
+		v->frontAxleModel[j] = v->rearAxleModel[j] = NULL;
+
+		for (part = 0; part < model->getPartCount(); part++) {
+			if ((stricmp(model->getPartName(part),"AXLEF") == 0) || (stricmp(model->getPartName(part),"AXLEFL") == 0)) {
+				v->frontAxleModel[j] = model->getPart(part);
+				// Center axle
+				CVector min = CVector(99999,99999,99999);
+				CVector max = CVector(-99999,-99999,-99999);
+				v->frontAxleModel[j]->computeSize(&min,&max);
+				v->frontAxleModel[j]->center(min,max);
+				// Scale axle to track width
+				float width = v->faxle.rtire.static_bpos.x - v->faxle.ltire.static_bpos.x;
+				v->frontAxleModel[j]->scale(width / (max.x - min.x));
+			} else if ((stricmp(model->getPartName(part),"AXLER") == 0) || (stricmp(model->getPartName(part),"AXLERL") == 0)) {
+				v->rearAxleModel[j] = model->getPart(part);
+				// Center axle
+				CVector min = CVector(99999,99999,99999);
+				CVector max = CVector(-99999,-99999,-99999);
+				v->rearAxleModel[j]->computeSize(&min,&max);
+				v->rearAxleModel[j]->center(min,max);
+				// Scale axle to track width
+				float width = v->raxle.rtire.static_bpos.x - v->raxle.ltire.static_bpos.x;
+				v->rearAxleModel[j]->scale(width / (max.x - min.x));
+			}
+		}
+	}
+
+	// Find pointer to low detail body
+
+	{
+		v->lowDetailBody = 0;
+		v->lowDetailBed = 0;
+		C3DModel *m = truckList[v->number].model[LOW_DETAIL_TRUCK];
+		for (j = 0; j < m->getPartCount(); j++) {
+			if (stricmp("BODYL",m->getPartName(j)) == 0) {
+				v->lowDetailBody = m->getPart(j);
+				break;
+			}
+		}
+#ifdef LEVEL_EDITOR
+		// ...So the artists can test out new trucks easily
+		if (v->lowDetailBody == 0) {
+			for (j = 0; j < m->getPartCount(); j++) {
+				if (stricmp("BODY",m->getPartName(j)) == 0) {
+					v->lowDetailBody = m->getPart(j);
+					break;
+				}
+			}
+		}
+#endif
+		if (v->lowDetailBody == 0) {
+			GTFO("Unable to find low detail body part");
+		}
+		for (j = 0; j < m->getPartCount(); j++) {
+			if (stricmp("BEDCOVRL",m->getPartName(j)) == 0) {
+				v->lowDetailBed = m->getPart(j);
+				break;
+			}
+		}
+	}
+
+
+	/* Initialize damageable vertices */
+
+	for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+		if (truckList[i].memAllocated & (1 << j)) {
+			initDamageableVertices(v,truckList[i].damageableVertices[j],j);
+		}
+	}
+
+	/* Return model */
+
+	return truckList[i].model[detailLevel];
+
+}
+
+
+/*
+
+	resetTruckModelParts - Reset all truck body model parts
+
+*/
+
+static char *stockPartList[] = {
+	"BEDCOVR",
+	"BODY",
+	"BUMPERF",
+	"BUMPERR",
+	"CLADFR",
+	"CLADLT",
+	"CLADRR",
+	"CLADRT",
+	"GLASSE",
+	"MIRRORL",
+	"MIRRORR",
+	"UNDBODY",
+	"WIPERLT",
+	"WIPERRR",
+	"WIPERRT",
+	"XHAUST",
+	"RFRACK",  // !KLUDGE! - Make these stock for now since vehicle.cpp was checked out...
+	"SPARE",
+	"SPARE2",
+	"STEPS",
+	"SUPPORT",
+};
+
+void	resetTruckModelParts(CVehicle *v) {
+	int	i, j, k, l;
+
+	// Check if valid vehicle
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	i = v->number;
+	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+
+	// Set up detail levels
+
+	for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+		char     partName[80];
+		char     stockPartName[80];
+		C3DModel *model;
+//		C3DModel *backupModel;
+
+		// Get pointers to models
+
+		if (detailLevelModelExists(v,j) == 0) continue;
+
+		model = truckList[i].model[j];
+//		backupModel = truckList[i].backupModel[j];
+
+		// First turn off all parts
+
+		for (k = 0; k < model->getPartCount(); k++) {
+			model->setPartStatus(k,0);
+//			backupModel->setPartStatus(k,0);
+		}
+
+		// Now only turn on parts that come with a "stock" truck
+
+		for (k = 0; k < model->getPartCount(); k++) {
+			strcpy(partName,model->getPartName(k));
+			// Look for this part in the stock part list
+			int stockPartCount = sizeof(stockPartList) / sizeof(stockPartList[0]);
+			for (l = 0; l < stockPartCount; l++) {
+				// If low-detail model, only allow low-detail parts
+				sprintf(stockPartName,"%s%s",stockPartList[l],(j == LOW_DETAIL_TRUCK) ? "L" : "");
+				// If this is a stock part, turn it on
+				if (stricmp(partName,stockPartName) == 0) {
+					model->setPartStatus(k,1);
+//					backupModel->setPartStatus(k,1);
+					break;
+				}
+			}
+			// High detail
+			if (j == HIGH_DETAIL_TRUCK) {
+				// Turn on any interior parts
+				if (stricmp(partName,"COCKPIT") == 0 || 
+				    stricmp(partName,"GLASSI") == 0) {
+					model->setPartStatus(k,1);
+//					backupModel->setPartStatus(k,1);
+				}
+			}
+			// Get material for this part
+			SMaterial material = *model->getPart(k)->getMaterial();
+			// Medium or low detail
+			if (j == MEDIUM_DETAIL_TRUCK || j == LOW_DETAIL_TRUCK) {
+				// Turn off all transparency
+				material.transparent = 0;
+			}
+			// Set material with any changes
+			model->getPart(k)->setMaterial(
+				material.kd,
+				material.ks,
+				material.power,
+				material.transparent,
+				material.envMap
+			);
+//			backupModel->getPart(k)->setMaterial(
+//				material.kd,
+//				material.ks,
+//				material.power,
+//				material.transparent,
+//				material.envMap
+//			);
+		}
+
+		// Set material for entire model if .BIN file model
+
+		char modelName[80];
+		strcpy(modelName,v->truckModelName[j]);
+		strupr(modelName);
+		if (strstr(modelName,".BIN")) {
+			model->setMaterial(1.0,0.0,0.0,0,1);
+//			backupModel->setMaterial(1.0,0.0,0.0,0,1);
+		}
+	}
+
+}
+
+
+/*
+
+	turnOnAllTruckModelParts - Turn on all truck body model parts
+
+*/
+
+void	turnOnAllTruckModelParts(CVehicle *v) {
+	int	i, j, k, l;
+
+	// Check if valid vehicle
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	i = v->number;
+	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+
+	// Set up detail levels
+
+	for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+		char     partName[80];
+		char     partListName[80];
+		C3DModel *model;
+//		C3DModel *backupModel;
+
+		// Get pointers to models
+
+		if (detailLevelModelExists(v,j) == 0) continue;
+
+		model = truckList[i].model[j];
+//		backupModel = truckList[i].backupModel[j];
+
+		// First turn on all parts
+
+		for (k = 0; k < model->getPartCount(); k++) {
+			model->setPartStatus(k,1);
+//			backupModel->setPartStatus(k,1);
+		}
+
+		// Now only turn off certain parts
+
+		for (k = 0; k < model->getPartCount(); k++) {
+			strcpy(partName,model->getPartName(k));
+			strupr(partName);
+			// !TEST! Turn off snorkels for Sega demo
+			if (strstr(partName,"SNORKEL")) {
+				model->setPartStatus(k,0);
+//				backupModel->setPartStatus(k,0);
+			}
+			// Turn off all axles
+			if (strstr(partName,"AX")) {
+				model->setPartStatus(k,0);
+//				backupModel->setPartStatus(k,0);
+			}
+			// Turn off all lights
+			if (strstr(partName,"LIGHT")) {
+				model->setPartStatus(k,0);
+//				backupModel->setPartStatus(k,0);
+			}
+			// Get material for this part
+			SMaterial material = *model->getPart(k)->getMaterial();
+			// Medium or low detail
+			if (j == MEDIUM_DETAIL_TRUCK || j == LOW_DETAIL_TRUCK) {
+				// Turn off all transparency
+				material.transparent = 0;
+				// Turn off any interior parts
+				if (strstr(partName,"COCKPIT") || 
+				    strstr(partName,"GLASSI")) {
+					model->setPartStatus(k,0);
+//					backupModel->setPartStatus(k,0);
+				}
+			}
+			// Low detail
+			if (j == LOW_DETAIL_TRUCK) {
+				// Turn off all environment mapping
+//				material.envMap = 0;
+				// Look for this part in the part list
+				for (l = 0; l < getVehiclePartCount(); l++) {
+					// If this is not a low-detail part, turn it off
+					// (The part list names don't have an extra "L" at the end)
+					if (stricmp(partName,partListName) == 0) {
+						model->setPartStatus(k,0);
+//						backupModel->setPartStatus(k,0);
+						break;
+					}
+				}
+			}
+			// Set material with any changes
+			model->getPart(k)->setMaterial(
+				material.kd,
+				material.ks,
+				material.power,
+				material.transparent,
+				material.envMap
+			);
+//			backupModel->getPart(k)->setMaterial(
+//				material.kd,
+//				material.ks,
+//				material.power,
+//				material.transparent,
+//				material.envMap
+//			);
+		}
+
+		// Set material for entire model if .BIN file model
+
+		char modelName[80];
+		strcpy(modelName,v->truckModelName[j]);
+		strupr(modelName);
+		if (strstr(modelName,".BIN")) {
+			model->setMaterial(1.0,0.0,0.0,0,1);
+//			backupModel->setMaterial(1.0,0.0,0.0,0,1);
+		}
+	}
+
+}
+
+
+/*
+
+	setupTruckModelLightParts - Position all truck body model light parts
+
+*/
+
+static void	translateTruckModelPart(const CSimpleModel *part, const CVector &t) {
+	SVertex *s = part->getVertexList();
+	for (int i = 0; i < part->getVertexCount(); i++, s++) {
+		s->x += t.x;
+		s->y += t.y;
+		s->z += t.z;
+	}
+}
+
+static int	getTruckModelPartPosition(const C3DModel *model, const char *partName, CVector *pos) {
+	for (int i = 0; i < model->getPartCount(); i++) {
+		if (stricmp(model->getPartName(i),partName) == 0) {
+			CVector min = CVector(99999,99999,99999);
+			CVector max = CVector(-99999,-99999,-99999);
+			model->getPart(i)->computeSize(&min,&max);
+			pos->x = (min.x + max.x) * 0.5f;
+			pos->y = (min.y + max.y) * 0.5f;
+			pos->z = (min.z + max.z) * 0.5f;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int	vectorEqual(CVector &a, CVector &b, float cosOfToleranceAngleInRadians) {
+	if (a.x * b.x + a.y * b.y + a.z * b.z >= cosOfToleranceAngleInRadians) return 1;
+	return 0;
+}
+
+static int	getTruckModelHeadLightPosition(const C3DModel *model, const char *partName, CVector *pos) {
+	int	i, j;
+	// Find the headlight part
+	for (i = 0; i < model->getPartCount(); i++) {
+		if (stricmp(model->getPartName(i),partName) == 0) {
+			if (model->getPart(i)->getVertexCount() <= 0) return 0;
+			if (model->getPart(i)->getFaceCount() <= 0) return 0;
+			// Select the texture used for headlight part
+			g3D->texture(model->getPart(i)->getTexture());
+			if (opacity_base == NULL) return 0;
+			// Compute headlight center pixel UV
+			CVector headlight = CVector(0.0,0.1,1.0);
+			headlight.normalize();
+			const float headlightTol = DEG2RAD(20.0);
+			SVertex *vlist = model->getPart(i)->getVertexList();
+			unsigned short *f = model->getPart(i)->getFaceList();
+			float minTriU = 256.0f;
+			float maxTriU = 0.0f;
+			float minTriV = 256.0f;
+			float maxTriV = 0.0f;
+			// For each triangle in headlight part...
+			for (j = 0; j < model->getPart(i)->getFaceCount(); j++, f+=3) {
+				// Get vertex coordinates
+				CVector p[3];
+				int p0 = *(f + 2);
+				int p1 = *(f + 1);
+				int p2 = *(f + 0);
+				p[0].x = vlist[p0].x;
+				p[0].y = vlist[p0].y;
+				p[0].z = vlist[p0].z;
+				p[1].x = vlist[p1].x;
+				p[1].y = vlist[p1].y;
+				p[1].z = vlist[p1].z;
+				p[2].x = vlist[p2].x;
+				p[2].y = vlist[p2].y;
+				p[2].z = vlist[p2].z;
+				// Compute surface normal
+				CVector	n;
+				float	d;
+				float	dx1, dy1, dz1, dx2, dy2, dz2, l;
+				dx1 = p[1].x - p[0].x;
+				dy1 = p[1].y - p[0].y;
+				dz1 = p[1].z - p[0].z;
+				dx2 = p[2].x - p[1].x;
+				dy2 = p[2].y - p[1].y;
+				dz2 = p[2].z - p[1].z;
+				n.x = dy1 * dz2 - dy2 * dz1;
+				n.y = dx2 * dz1 - dx1 * dz2;
+				n.z = dx1 * dy2 - dx2 * dy1;
+				l = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+				if (l == 0.0f) l = 1.0f;
+				n.x = -n.x / l;
+				n.y = -n.y / l;
+				n.z = -n.z / l;
+				// Check if face is somewhat parallel to direction of headlight
+				if (!vectorEqual(headlight,n,cos(headlightTol))) continue;
+				// Get triangle UV coordinates
+				float u[4], v[4];
+				u[2] = vlist[*(f + 0)].u * 256.0f;
+				u[1] = vlist[*(f + 1)].u * 256.0f;
+				u[0] = vlist[*(f + 2)].u * 256.0f;
+				v[2] = vlist[*(f + 0)].v * 256.0f;
+				v[1] = vlist[*(f + 1)].v * 256.0f;
+				v[0] = vlist[*(f + 2)].v * 256.0f;
+				// Check for new min,max triangle UVs
+				if (u[2] < minTriU) minTriU = u[2];
+				if (u[1] < minTriU) minTriU = u[1];
+				if (u[0] < minTriU) minTriU = u[0];
+				if (u[2] > maxTriU) maxTriU = u[2];
+				if (u[1] > maxTriU) maxTriU = u[1];
+				if (u[0] > maxTriU) maxTriU = u[0];
+				if (v[2] < minTriV) minTriV = v[2];
+				if (v[1] < minTriV) minTriV = v[1];
+				if (v[0] < minTriV) minTriV = v[0];
+				if (v[2] > maxTriV) maxTriV = v[2];
+				if (v[1] > maxTriV) maxTriV = v[1];
+				if (v[0] > maxTriV) maxTriV = v[0];
+			}
+			// Push in the min,max triangle UVs a bit
+			minTriU += 2.0f;
+			maxTriU -= 2.0f;
+			minTriV += 2.0f;
+			maxTriV -= 2.0f;
+			if (minTriU > maxTriU || minTriV > maxTriV) {
+				return 0;
+			}
+			// Scan the opacity map used for headlight part
+			float minOpaU = 256.0f;
+			float maxOpaU = 0.0f;
+			float minOpaV = 256.0f;
+			float maxOpaV = 0.0f;
+			for (int uu = minTriU; uu <= maxTriU; uu++) {
+				for (int vv = minTriV; vv <= maxTriV; vv++) {
+					// Clamp UV
+					int x2s = int(uu * (textureSizeFlag - 1) * (1.0f / 256.0f));
+					int y2s = int(vv * (textureSizeFlag - 1) * (1.0f / 256.0f));
+					if (x2s < 0) x2s = 0;
+					if (y2s < 0) y2s = 0;
+					if (x2s > textureSizeFlag - 1) x2s = textureSizeFlag - 1;
+					if (y2s > textureSizeFlag - 1) y2s = textureSizeFlag - 1;
+					// Check if pixel has opacity of 128
+					unsigned char o = opacity_base[y2s * textureSizeFlag + x2s];
+					if (o >= 128 - 1 && o <= 128 + 1) {
+						// Check for new min,max opacity map UVs
+						if (uu < minOpaU) minOpaU = uu;
+						if (uu > maxOpaU) maxOpaU = uu;
+						if (vv < minOpaV) minOpaV = vv;
+						if (vv > maxOpaV) maxOpaV = vv;
+					}
+				}
+			}
+			if (minOpaU == 256.0f && maxOpaU == 0.0f && minOpaV == 256.0f && maxOpaV == 0.0f) {
+				return 0;
+			}
+			// Get center pixel UV
+			float Cu = (minOpaU + maxOpaU) * 0.5f;
+			float Cv = (minOpaV + maxOpaV) * 0.5f;
+			// Compute 3D coordinate of center pixel
+			f = model->getPart(i)->getFaceList();
+			const int maxTris = 10;
+			CVector Q[maxTris];
+			int numQs = 0;
+			int numTris = model->getPart(i)->getFaceCount();
+			if (numTris > maxTris) numTris = maxTris;
+			// For each triangle in headlight part...
+			for (j = 0; j < numTris; j++, f+=3) {
+				// Get vertex coordinates
+				CVector p[3];
+				int p0 = *(f + 2);
+				int p1 = *(f + 1);
+				int p2 = *(f + 0);
+				p[0].x = vlist[p0].x;
+				p[0].y = vlist[p0].y;
+				p[0].z = vlist[p0].z;
+				p[1].x = vlist[p1].x;
+				p[1].y = vlist[p1].y;
+				p[1].z = vlist[p1].z;
+				p[2].x = vlist[p2].x;
+				p[2].y = vlist[p2].y;
+				p[2].z = vlist[p2].z;
+				// Compute surface normal
+				CVector	n;
+				float	d;
+				float	dx1, dy1, dz1, dx2, dy2, dz2, l;
+				dx1 = p[1].x - p[0].x;
+				dy1 = p[1].y - p[0].y;
+				dz1 = p[1].z - p[0].z;
+				dx2 = p[2].x - p[1].x;
+				dy2 = p[2].y - p[1].y;
+				dz2 = p[2].z - p[1].z;
+				n.x = dy1 * dz2 - dy2 * dz1;
+				n.y = dx2 * dz1 - dx1 * dz2;
+				n.z = dx1 * dy2 - dx2 * dy1;
+				l = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+				if (l == 0.0f) l = 1.0f;
+				n.x = -n.x / l;
+				n.y = -n.y / l;
+				n.z = -n.z / l;
+				// Check if face is somewhat parallel to direction of headlight
+				if (!vectorEqual(headlight,n,cos(headlightTol))) continue;
+				d = 0.0f - p[0].x * n.x - p[0].y * n.y - p[0].z * n.z;
+				// Get UV coordinates
+				float u[4], v[4];
+				u[2] = vlist[*(f + 0)].u * 256.0f;
+				u[1] = vlist[*(f + 1)].u * 256.0f;
+				u[0] = vlist[*(f + 2)].u * 256.0f;
+				v[2] = vlist[*(f + 0)].v * 256.0f;
+				v[1] = vlist[*(f + 1)].v * 256.0f;
+				v[0] = vlist[*(f + 2)].v * 256.0f;
+				// Set up for UV mapping
+				CVector	Mu, Mv;
+				float	Bu, Bv;
+				// Compute U mapping
+				generatePlanarMapping(3,p,u,n,&Mu,&Bu);
+				// Compute V mapping
+				generatePlanarMapping(3,p,v,n,&Mv,&Bv);
+				// Solve for 3D intersection of center pixel
+				float den = -Mu.x*n.y*Mv.z-Mu.y*Mv.x*n.z+n.x*Mu.y*Mv.z+Mu.x*n.z*Mv.y+Mu.z*Mv.x*n.y-Mu.z*n.x*Mv.y;
+				if (den != 0.0f) {
+					d = -d;
+					Q[numQs].x = (-n.z*Bu*Mv.y+n.z*Cu*Mv.y+Mv.z*Bu*n.y-Mv.z*Cu*n.y-d*Mu.z*Mv.y-Bv*Mu.z*n.y+Cv*Mu.z*n.y+n.z*Mu.y*Bv-n.z*Mu.y*Cv+d*Mu.y*Mv.z) / den;
+					Q[numQs].y = -(-Mv.x*n.z*Bu+Mv.x*n.z*Cu-Mv.x*d*Mu.z-Mv.z*n.x*Cu-n.z*Mu.x*Cv+Mv.z*n.x*Bu+d*Mu.x*Mv.z-Bv*n.x*Mu.z+Cv*n.x*Mu.z+n.z*Mu.x*Bv) / den;
+					Q[numQs].z = (Mu.x*n.y*Bv-Mu.x*n.y*Cv-Mu.y*Mv.x*d-n.x*Mu.y*Bv+n.x*Mu.y*Cv+Mu.x*d*Mv.y-Bu*Mv.x*n.y+Bu*n.x*Mv.y+Cu*Mv.x*n.y-Cu*n.x*Mv.y) / den;
+					numQs++;
+				} else {
+					return 0;
+				}
+			}
+			// Average 3D coordinates
+			if (numQs == 0) return 0;
+			*pos = vzero;
+			for (j = 0; j < numQs; j++) {
+				*pos += Q[j];
+			}
+			*pos /= numQs;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int	getTruckModelFogLightPositionAndRadius(const C3DModel *model, const char *partName, CVector *pos, float *rad, float *xyRatio) {
+	for (int i = 0; i < model->getPartCount(); i++) {
+		if (stricmp(model->getPartName(i),partName) == 0) {
+			CSimpleModel *part = model->getPart(i);
+			CVector min = CVector(99999,99999,99999);
+			CVector max = CVector(-99999,-99999,-99999);
+			part->computeSize(&min,&max);
+			float maxZ = max.z;
+			min = CVector(99999,99999,99999);
+			max = CVector(-99999,-99999,-99999);
+			SVertex *s = part->getVertexList();
+			for (int j = 0; j < part->getVertexCount(); j++, s++) {
+				// Use only vertices that make up front of fog light
+				if (s->z >= maxZ - 0.08f) {
+					if (s->x < min.x) min.x = s->x;
+					if (s->y < min.y) min.y = s->y;
+					if (s->z < min.z) min.z = s->z;
+					if (s->x > max.x) max.x = s->x;
+					if (s->y > max.y) max.y = s->y;
+					if (s->z > max.z) max.z = s->z;
+				}
+			}
+			pos->x = (min.x + max.x) * 0.5f;
+			pos->y = (min.y + max.y) * 0.5f;
+			pos->z = max.z;
+			*rad = fabs((max.x - min.x) * 0.5f);
+			*xyRatio = 0.0f;
+			if (max.y - min.y != 0.0f) *xyRatio = (max.x - min.x) / (max.y - min.y);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void	addTruckLight(CVehicle *v, const char *partName, int type, float initHeading) {
+	CVector	pos;
+	if (getTruckModelPartPosition(getTruckModel(v,HIGH_DETAIL_TRUCK),partName,&pos)) {
+		if (type == TRUCK_LIGHT_BRAKE && abs(pos.x) < 0.1f) pos.x = 0.0f;
+		memset(&v->lightList[v->numLights],0,sizeof(v->lightList[0]));
+		v->lightList[v->numLights].type = type;
+		v->lightList[v->numLights].initbpos = pos;
+		v->lightList[v->numLights].bpos = pos;
+		v->lightList[v->numLights].initHeading = initHeading;
+		v->lightList[v->numLights].heading = initHeading;
+		v->lightList[v->numLights].sourceTexture.name[0] = '\0';
+		v->lightList[v->numLights].coneTexture.name[0] = '\0';
+		v->numLights++;
+	}
+}
+
+static void	addTruckHeadLight(CVehicle *v, const char *partName) {
+	CVector	pos;
+	if (getTruckModelHeadLightPosition(getTruckModel(v,HIGH_DETAIL_TRUCK),partName,&pos) || 
+	    getTruckModelPartPosition(getTruckModel(v,HIGH_DETAIL_TRUCK),partName,&pos)) {
+		memset(&v->lightList[v->numLights],0,sizeof(v->lightList[0]));
+		v->lightList[v->numLights].type = TRUCK_LIGHT_HEAD;
+		v->lightList[v->numLights].initbpos = pos;
+		v->lightList[v->numLights].bpos = pos;
+		v->lightList[v->numLights].initHeading = 0.0f;
+		v->lightList[v->numLights].heading = 0.0f;
+		v->lightList[v->numLights].initPitch = DEG2RAD(-10.0);
+		v->lightList[v->numLights].pitch = DEG2RAD(-10.0);
+		v->lightList[v->numLights].coneLength = 75.0f;
+		v->lightList[v->numLights].coneBaseRadius = 0.65f;
+		v->lightList[v->numLights].coneRimRadius = 11.0f;
+		v->lightList[v->numLights].sourceTexture.name[0] = '\0';
+		strcpy(v->lightList[v->numLights].coneTexture.name,"lgtcnew1.raw");
+		v->numLights++;
+	}
+}
+
+void	addTruckFogLight(CVehicle *v, const char *partName) {
+	CVector	pos;
+	float	rad;
+	float	xyRatio;
+	if (getTruckModelFogLightPositionAndRadius(getTruckModel(v,HIGH_DETAIL_TRUCK),partName,&pos,&rad,&xyRatio)) {
+		memset(&v->lightList[v->numLights],0,sizeof(v->lightList[0]));
+		v->lightList[v->numLights].type = TRUCK_LIGHT_FOG;
+		v->lightList[v->numLights].initbpos = pos;
+		v->lightList[v->numLights].initbpos.z += 0.01f;
+		v->lightList[v->numLights].bpos = v->lightList[v->numLights].initbpos;
+		v->lightList[v->numLights].radius = rad * 1.5f;
+		if (xyRatio >= 4.0f / 3.0f) {
+			strcpy(v->lightList[v->numLights].sourceTexture.name,"FogS.raw");
+		} else {
+			strcpy(v->lightList[v->numLights].sourceTexture.name,"FogR.raw");
+		}
+		v->lightList[v->numLights].coneTexture.name[0] = '\0';
+		v->numLights++;
+	}
+}
+
+void	setupTruckModelLightList(CVehicle *v) {
+	if (v->lightList[0].initbpos.z <= 0.0f) addTruckHeadLight(v,"LIGHTHL");
+	if (v->lightList[1].initbpos.z <= 0.0f) addTruckHeadLight(v,"LIGHTHR");
+	addTruckLight(v,"LIGHTBL",TRUCK_LIGHT_BRAKE,PI);
+	addTruckLight(v,"LIGHTBR",TRUCK_LIGHT_BRAKE,PI);
+	addTruckLight(v,"LIGHTBC",TRUCK_LIGHT_BRAKE,PI);
+	addTruckLight(v,"LIGHTRL",TRUCK_LIGHT_REVERSE,PI);
+	addTruckLight(v,"LIGHTRR",TRUCK_LIGHT_REVERSE,PI);
+}
+
+void	setupTruckModelLightParts(CVehicle *v) {
+	// Set stock light part positions
+	CVector foglightTranslation = CVector(0.0,0.0,+0.02);
+	if (v->lightBrakeC)   translateTruckModelPart(v->lightBrakeC,CVector(0.0,0.0,-0.04));
+	if (v->lightBrakeL)   translateTruckModelPart(v->lightBrakeL,CVector(-0.02,0.0,-0.04));
+	if (v->lightBrakeR)   translateTruckModelPart(v->lightBrakeR,CVector(+0.02,0.0,-0.04));
+	if (v->lightFogL)     translateTruckModelPart(v->lightFogL,foglightTranslation);
+	if (v->lightFogR)     translateTruckModelPart(v->lightFogR,foglightTranslation);
+	if (v->lightHeadL)    translateTruckModelPart(v->lightHeadL,CVector(-0.02,0.0,+0.04));
+	if (v->lightHeadR)    translateTruckModelPart(v->lightHeadR,CVector(+0.02,0.0,+0.04));
+	if (v->lightReverseL) translateTruckModelPart(v->lightReverseL,CVector(-0.02,0.0,-0.04));
+	if (v->lightReverseR) translateTruckModelPart(v->lightReverseR,CVector(+0.02,0.0,-0.04));
+	// Set stock light list positions
+//	setupTruckModelLightList(v);
+	// Set light list pointers to appropriate lights
+	v->lightListBrakeC   = NULL;
+	v->lightListBrakeL   = NULL;
+	v->lightListBrakeR   = NULL;
+	v->lightListHeadL    = NULL;
+	v->lightListHeadR    = NULL;
+	v->lightListReverseL = NULL;
+	v->lightListReverseR = NULL;
+	for (int i = 0; i < v->numLights; i++) {
+		truckLightStruct *l = &v->lightList[i];
+		if (l->type == TRUCK_LIGHT_BRAKE) {
+			if (l->initbpos.x > -0.1f && l->initbpos.x < 0.1f) {
+				v->lightListBrakeC = l;
+			} else if (l->initbpos.x < 0.0f) {
+				v->lightListBrakeL = l;
+			} else {
+				v->lightListBrakeR = l;
+			}
+		} else if (l->type == TRUCK_LIGHT_HEAD) {
+			if (l->initbpos.x < 0.0f) {
+				v->lightListHeadL = l;
+			} else {
+				v->lightListHeadR = l;
+			}
+		} else if (l->type == TRUCK_LIGHT_REVERSE) {
+			if (l->initbpos.x < 0.0f) {
+				v->lightListReverseL = l;
+			} else {
+				v->lightListReverseR = l;
+			}
+		}
+	}
+	return;
+	// Set add-on fog light positions
+//	if (stricmp(v->staticName,"XTERRAC.TRK") == 0) {
+//		addTruckFogLight(v,"FOGB2","FogS.raw");
+//		addTruckFogLight(v,"FOGB3","FogS.raw");
+//	} else if (stricmp(v->staticName,"RAV4C.TRK"   ) == 0 || 
+//	           stricmp(v->staticName,"4RUNLIMC.TRK") == 0 || 
+//	           stricmp(v->staticName,"4RUNSR5C.TRK") == 0 || 
+//	           stricmp(v->staticName,"LNDCRSRC.TRK") == 0 || 
+//	           stricmp(v->staticName,"LEX300C.TRK" ) == 0 || 
+//	           stricmp(v->staticName,"LEX470C.TRK" ) == 0) {
+//		addTruckFogLight(v,"FOGR1","FogR.raw");
+//		addTruckFogLight(v,"FOGR2","FogR.raw");
+//		addTruckFogLight(v,"FOGR3","FogR.raw");
+//		addTruckFogLight(v,"FOGR4","FogR.raw");
+//		addTruckFogLight(v,"FOGB2","FogR.raw");
+//		addTruckFogLight(v,"FOGB3","FogR.raw");
+//	} else if (stricmp(v->staticName,"PATHLEC.TRK") == 0) {
+//		addTruckFogLight(v,"FOGR1","FogR.raw");
+//		addTruckFogLight(v,"FOGR2","FogR.raw");
+//		addTruckFogLight(v,"FOGR3","FogR.raw");
+//		addTruckFogLight(v,"FOGR4","FogR.raw");
+//		addTruckFogLight(v,"FOGB2","FogS.raw");
+//		addTruckFogLight(v,"FOGB3","FogS.raw");
+//	}
+}
+
+
+///*
+//
+//	getBackupTruckModel - Return a pointer to MRGL structure for a given truck
+//
+//*/
+//
+//C3DModel	*getBackupTruckModel(vehicle *v, int detailLevel /* = HIGH_DETAIL_TRUCK */) {
+//	int	i;
+//
+//	/* Check if valid vehicle */
+//
+//	if (v == NULL) GTFO("Null vehicle pointer!");
+//	i = v->number;
+//	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+//
+//	/* Check if a model has been loaded in this slot, and if so return it */
+//
+//	if (truckList[i].backupModel[detailLevel] != NULL) {
+//		return truckList[i].backupModel[detailLevel];
+//	}
+//
+//	/* Model not loaded */
+//
+//	GTFO("Backup model not loaded!");
+//
+//	return NULL;
+//
+//}
+
+
+/*
+
+	getTireModel - Return a pointer to a tire model given its ASCII name
+
+*/
+
+C3DModel	*getTireModel(const char *name) {
+	return gTireModelManager->getModel(name);
+}
+
+
+/*
+
+	getAxleModel - Return a pointer to an axle model given its ASCII name
+
+*/
+
+C3DModel	*getAxleModel(const char *name) {
+	return gAxleModelManager->getModel(name);
+}
+
+
+/*
+
+	getTruckVertexList - Return a pointer to a truck model vertex list
+
+*/
+
+point	*getTruckVertexList(vehicle *v, int *numVertices, int detailLevel, int backupModel /* = 0 */) {
+//	char	*m;
+//	int	*op;
+//	vlistStruct	*vl;
+//	point	*vlist = NULL;
+//
+//	// Get model
+//
+//	if (backupModel) {
+//		m = getBackupTruckModel(v,detailLevel);
+//	} else {
+//		m = getTruckModel(v,detailLevel);
+//	}
+//
+//	// Find vertex list in model
+//
+//	op = (int*)m;
+//
+//	while (*op != 0) {
+//		if (*op == MRGL_VLIST) {
+//			vl = (vlistStruct*)op;
+//			vlist = (point*)((char*)op + sizeof(vlistStruct));
+//			break;
+//		}
+//		op += MRGLSize(op) / sizeof(int);
+//	}
+//
+//	if (vlist == NULL) GTFO("getTruckVertexList - Bad model!");
+//
+//	// Set number of vertices
+//
+//	*numVertices = vl->n;
+//
+//	// Return pointer to vertex list
+//
+//	return vlist;
+
+	return(0);
+
+}
+
+/*
+
+	getTruckDamageableVertexList - Return a pointer to damageable vertices 
+	                               for given scrape point
+
+*/
+
+point	**getTruckDamageableVertexList(vehicle *v, int scrapePoint, int detailLevel) {
+//	int	i;
+//
+//	/* Check if valid vehicle */
+//
+//	if (v == NULL) GTFO("Null vehicle pointer!");
+//	i = v->number;
+//	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+//
+//	/* Check if vertex pointer list has been allocated, and if so return it */
+//
+//	if (truckList[i].damageableVertices[detailLevel][scrapePoint] != NULL) {
+//		return truckList[i].damageableVertices[detailLevel][scrapePoint];
+//	}
+//
+//	/* Vertex pointer list not allocated */
+//
+//	GTFO("Vertex pointer list not allocated!");
+//
+//	return NULL;
+
+	return(0);
+
+}
+
+/*
+
+	Functions to get truck dimensions
+
+	Note: All truck bodies are centered on the X and Z axis and biased on the 
+	      Y axis around the bottommost vertex of the truck bed (so y = 0.0 is 
+	      actually the bottom of the truck body)
+
+	      All return values are in feet (type = float)
+
+	      11.21.97 - AB
+
+*/
+
+float	getTruckBodyLength(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	return(max.z - min.z);
+}
+
+float	getTruckBodyWidth(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	return(max.x - min.x);
+}
+
+// Note: Returns height of truck body only - does not include height of undercarriage
+float	getTruckBodyHeight(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	return(max.y - min.y);
+}
+
+// Note: Returns height of truck undercarriage only - does not include height of body
+float	getTruckUndercarriageHeight(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	return(-min.y);
+}
+
+// Note: Includes suspension and tires
+float	getTruckTotalLength(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	float truckBodyMaxZ = max.z;
+	float truckBodyMinZ = min.z;
+	float truckTireMaxZ = v->faxle.rtire.static_bpos.z + v->faxle.rtire.radius;
+	float truckTireMinZ = v->raxle.rtire.static_bpos.z - v->faxle.rtire.radius;
+	float maxZ = (truckTireMaxZ >= truckBodyMaxZ) ? truckTireMaxZ : truckBodyMaxZ;
+	float minZ = (truckTireMinZ <= truckBodyMinZ) ? truckTireMinZ : truckBodyMinZ;
+	return maxZ + (-minZ);
+}
+
+// Note: Includes suspension and tires
+float	getTruckTotalWidth(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	// !KLUDGE! - Because original MTM1 truck tire widths are set to 4.0
+	float tireWidthCorrection = (v->truckVersion == 1 && 
+	                             v->faxle.rtire.width == 4.0) ? -1.0 : 0.0;
+	return (v->faxle.rtire.static_bpos.x * 2.0) + v->faxle.rtire.width + tireWidthCorrection;
+}
+
+// Note: Includes suspension and tires
+float	getTruckTotalHeight(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	CVector	min,max;
+	getTruckModel(v)->computeSize(&min,&max);
+	return (max.y - v->faxle.rtire.static_bpos.y + v->faxle.rtire.radius);
+}
+
+// Note: Returns distance between center of front axle and center of rear axle
+float	getTruckWheelbase(vehicle *v) {
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	return v->faxle.rtire.static_bpos.z + (-(v->raxle.rtire.static_bpos.z));
+}
+
+/*
+
+	getTruckUndercarriageMinYVertex - Returns bottommost vertex of truck body
+	
+	Note: If sign is less than zero, it returns the vertex with min x at 
+	      min y, otherwise it returns the vertex with max x at min y (this 
+	      vertex should be where two axlebars attach to the undercarriage)
+
+*/
+
+vector	getTruckUndercarriageMinYVertex(vehicle *v, int sign) {
+	point	*vlist = NULL, *tempvlist;
+	int	numVertices = 0;
+	int	minYVertexIndex = 0;
+	vector	minYVertex;
+	float	minY = 999.0, X = 999.0;
+	int	i;
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+
+	// Get vertex list
+
+	vlist = getTruckVertexList(v,&numVertices,HIGH_DETAIL_TRUCK);
+
+	// Save copy of vertex list pointer
+
+	tempvlist = vlist;
+
+	// Go through vertex list and find min y
+
+	for (i = 0; i < numVertices; i++, vlist++) {
+		if (((float)vlist->y / 256.0) < minY) {
+			minY = (float)vlist->y / 256.0;
+		}
+	}
+
+	// Reset vertex list pointer
+
+	vlist = tempvlist;
+
+	// Go through vertex list again and find min/max x at min y
+
+	if (sign < 0) {
+		for (i = 0; i < numVertices; i++, vlist++) {
+			if (((float)vlist->y / 256.0) == minY) {
+				if (((float)vlist->x / 256.0) < X) {
+					X = (float)vlist->x / 256.0;
+					minYVertexIndex = i;
+				}
+			}
+		}
+	} else {
+		X = -X;
+		for (i = 0; i < numVertices; i++, vlist++) {
+			if (((float)vlist->y / 256.0) == minY) {
+				if (((float)vlist->x / 256.0) > X) {
+					X = (float)vlist->x / 256.0;
+					minYVertexIndex = i;
+				}
+			}
+		}
+	}
+
+	// Return value of min y vertex
+
+	minYVertex.x = (float)(tempvlist + minYVertexIndex)->x / 256.0;
+	minYVertex.y = (float)(tempvlist + minYVertexIndex)->y / 256.0;
+	minYVertex.z = (float)(tempvlist + minYVertexIndex)->z / 256.0;
+
+	return minYVertex;
+
+}
+
+///*
+//
+//	buildTruckTextureList - Build list of used truck textures
+//
+//*/
+//
+//void	buildTruckTextureList(vehicle *v) {
+//	char	*truckModel;
+//	int	*p;
+//	textureStruct	*t;
+//
+//	// Get pointer to actual truck model
+//
+//	truckModel = getTruckModel(v);
+//
+//	// Clear texture count
+//
+//	truckTextureCount = 0;
+//
+//	// Set pointer to beginning of model
+//
+//	p = (int*)truckModel;
+//
+//	// Step through the truck model, search for all its texture maps
+//
+//	while (*p != 0) {
+//
+//		// Check for the texture structure
+//
+//		if (*p == MRGL_TEXTURE) {
+//			t = (textureStruct*)p;
+//			strcpy(truckTextureList[truckTextureCount],t->name);
+//			truckTextureCount++;
+//			if (truckTextureCount > MAX_TRUCK_TEXTURE_LIST) {
+//				GTFO("Too many textures in truck!");
+//			}
+//		}
+//
+//		// Advance to next MRGL structure in packed database
+//
+//		p += MRGLSize(p) / sizeof(int);
+//
+//	}
+//	GTFO("Stubbed out");
+//}
+
+/*
+
+	exportTruckTextures - Export the truck textures into a .BMP file
+
+*/
+
+//#pragma pack(1)
+//
+//typedef struct {
+//
+//	// BITMAPFILEHEADER
+//
+//	char	bfType[2];		// The letters "BM"
+//	int	bfSize;			// The file size
+//	short	bfReserved1;		// Reserved, must be zero
+//	short	bfReserved2;		// Reserved, must be zero
+//	int	bfOffBits;		// Offset into file of data (0x436)
+//
+//	// BITMAPINFOHEADER
+//
+//	int	biSize;			// Size of this part, 0x28
+//	int	biWidth;		// Width of image
+//	int	biHeight;		// Height of image
+//	short	biPlanes;		// Number planes, 0x01
+//	short	biBitCount;		// Bit count, 0x08
+//	int	biCompression;		// Compression, 0x00
+//	int	biSizeImage;		// Number of bytes (width * height)
+//	int	biXpelsPerMeter;	// Can be 0x00
+//	int	biYPelsPerMeter;	// Can be 0x00
+//	int	biClrUsed;		// Can be 0x00
+//	int	biClrImportant;		// Can be 0x00
+//
+//	char	colorTable[256][4];	// The palette
+//} BMPHeaderStruct;
+//
+//#pragma pack(4)
+//
+//static	BMPHeaderStruct	BMPHeader;
+//static	unsigned char scanline[256];
+
+int	exportTruckTextures(vehicle *v,char *name) {
+//	int	i,j,k;
+//	FILE	*f;
+//
+//	int	xsize,ysize;
+//	int	xdest,ydest;
+//	unsigned char	*bitmap;
+//
+//	unsigned char	*d;
+//
+//	//!KLUDGE! Fix size at 1024x1024
+//
+//	xsize = 1024;
+//	ysize = 1024;
+//
+//	// Setup the BMP header structure
+//
+//	memset(&BMPHeader,0,sizeof(BMPHeader));
+//
+//	BMPHeader.bfType[0] = 'B';
+//	BMPHeader.bfType[1] = 'M';
+//	BMPHeader.bfOffBits = 0x436;
+//	BMPHeader.biSize = 0x28;
+//	BMPHeader.biPlanes = 1;
+//	BMPHeader.biBitCount = 8;
+//
+//	BMPHeader.biWidth = xsize;
+//	BMPHeader.biHeight = ysize;
+//	BMPHeader.biSizeImage = BMPHeader.biWidth * BMPHeader.biHeight;
+//
+//	BMPHeader.bfSize = 0x436 + xsize + ysize;
+//
+//	// Setup the palette
+//
+//	for (i = 0; i < 240; i++) {
+//		BMPHeader.colorTable[i][0] = vgapal[i * 3 + 2];
+//		BMPHeader.colorTable[i][1] = vgapal[i * 3 + 1];
+//		BMPHeader.colorTable[i][2] = vgapal[i * 3 + 0];
+//	}
+//
+//	// Create the list of texture maps
+//
+//	buildTruckTextureList(v);
+//
+//	//!KLUDGE! Use the groundBoxArray as memory for the bitmap.  Since
+//	//	   this array is over 1MB, we can get away with this
+//
+//	bitmap = (char*)&groundBoxArray[0][0];
+//
+//	memset(bitmap,0,xsize * ysize);
+//
+//	// Copy the textures into the bitmap
+//
+//	xdest = 0;
+//	ydest = 0;
+//
+//	for (i = 0; i < truckTextureCount; i++) {
+//
+//		// Copy the RAW texture into the .BMP memory file
+//
+//		f = dopen("art",truckTextureList[i],"rb");
+//		if (f == 0) GTFO("Cannot find truck texture!");
+//		for (j = 0; j < 256; j++) {
+//			fread(
+//				scanline,
+//				256,
+//				1,
+//				f
+//			);
+//			d = bitmap + (ysize - (ydest + j)) * xsize + xdest;
+//			for (k = 0; k < 256; k++) {
+//				d[k] = scanline[255 - k];
+//			}
+//		}
+//		fclose(f);
+//
+//		// Advance location of destination
+//
+//		xdest += 256;
+//		if (xdest >= xsize) {
+//			xdest = 0;
+//			ydest += 256;
+//			if (ydest >= ysize) {
+//				GTFO("Bitmap overflow!");
+//			}
+//		}
+//
+//	}
+//
+//	// Write out bitmap to disk
+//
+//	f = fopen(name,"wb");
+//	if (f == 0) GTFO("Unable to write bitmap.bmp");
+//
+//	// Write out the header
+//
+//	fwrite(&BMPHeader,1,sizeof(BMPHeader),f);
+//
+//	// Write out the memory
+//
+//	fwrite(bitmap,xsize,ysize,f);
+//
+//	// Close up the file
+//
+//	fclose(f);
+
+	// Return nonzero to indicate that this function worked
+
+	return(1);
+
+}
+
+/*
+
+	createUserTruckPod - Create a .POD file with the user's truck
+
+	Entry:  v->staticName is the new .TRK file to use
+		v->truckModelName is the original .BIN to use
+		v->truckName is the .POD file to create and the base
+		name for all the bitmaps
+
+	NOTE: The pod file contains the .TRK file, the .BIN model file
+	      and the .RAW texture maps created from the .BMP
+
+	NOTE: This routine currently assumes that v->truckName is filtered
+	      for DOS file usage.  This will have to change for the release
+	      build.
+
+*/
+
+//static char	*digitList = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+//
+////static podFileStruct	podFile;
+//static fileEntryStruct	fileEntryList[MAX_TRUCK_TEXTURE_LIST + 2];
+//
+//#define	TEMP_POD	"test.pod"
+//
+//#define	BASE_FILE_COUNT	3	// Number of files besides textures in the pod
+
+int	createUserTruckPod(vehicle *v,char *BMPName,char *waveName) {
+//	int	i,l,x,y;
+//	FILE	*f,*f2;
+//
+//	int	xsize,ysize;
+//	int	xdest,ydest;
+//	unsigned char	*bitmap;
+//
+//	unsigned char	*s;
+//
+//	char	podName[256];
+//	char	baseName[256];
+//
+//	char	*model;
+//	char	*truckModel;
+//	int	modelLength;
+//	int	*p;
+//
+//	textureStruct	*t;
+//
+//	//!KLUDGE! Fix size at 1024x1024
+//
+//	xsize = 1024;
+//	ysize = 1024;
+//
+//	// Open up the .BMP file, and read in the header
+//
+//	f = fopen(BMPName,"rb");
+//	if (f == 0) GTFO("Unable to open BMP for read!");
+//
+//	fread(&BMPHeader,1,sizeof(BMPHeader),f);
+//
+//	// Test the header to make sure things are still dandy dandy dandy
+//
+//	if ((BMPHeader.biWidth != xsize) || (BMPHeader.biHeight != ysize)) {
+//		return(0);
+//	}
+//
+//	// Make sure the BMP is still in our palette
+//
+///////////////////////////////////////////////////////////////////////////////
+////
+////!HELP! Somebody please add some code here to colormap if the
+////	 file goes out of our palette!
+////
+///////////////////////////////////////////////////////////////////////////////
+//
+//	// Create the list of texture maps
+//
+//	buildTruckTextureList(v);
+//
+//	//!KLUDGE! Use the groundBoxArray as memory for the bitmap.  Since
+//	//	   this array is over 1MB, we can get away with this
+//
+//	bitmap = (char*)&groundBoxArray[0][0];
+//
+//	// Load the BMP data
+//
+//	fseek(f,BMPHeader.bfOffBits,SEEK_SET);
+//
+//	fread(bitmap,xsize,ysize,f);
+//
+//	// Close the file
+//
+//	fclose(f);
+//
+//	// Create the name of the .POD file
+//
+//	strcpy(podName,v->truckName);
+//	strcat(podName,".POD");
+//
+//	// Create the base name of the textures, make sure it is no longer
+//	// than 7 characters long
+//
+//	strcpy(baseName,v->truckName);
+//	baseName[7] = 0;
+//
+//	// Uppercase it
+//
+//	for (i = 0; i < strlen(baseName); i++) {
+//		baseName[i] = toupper(baseName[i]);
+//	}
+//
+///////////////////////////////////////////////////////////////////////////////
+////
+//// !HELP! This is a stupid way to filter the name.  This DOS name generation
+////	  must be idiot-proof, and produce a valid, 7 character filename
+////
+///////////////////////////////////////////////////////////////////////////////
+//
+//	// Get the length and pointer to original truck model
+//
+//	modelLength = dosFileLength("models",v->truckModelName);
+//	truckModel = getTruckModel(v->truckModelName);
+//
+//	// Create a new .TRK and new .BIN name in the structure
+//
+//	sprintf(v->staticName,"%s.TRK",baseName);
+//	sprintf(v->truckModelName,"%s.BIN",baseName);
+//
+//	// Create the .POD file
+//
+//	//!TEST! Use the base name as the pod name
+//
+//	sprintf(podName,"%s.POD",baseName);
+//
+////	f = fopen(podName,"wb");
+//	f = fopen(TEMP_POD,"wb");
+//	if (f == 0) {
+//
+//		//!TEST! Leave this in for debugging
+//		GTFO("Cannot write .POD");
+//
+//		return(0);
+//	}
+//
+//	memset(&podFile,0,sizeof(podFile));
+//
+//	// Set the number of files in the pod to be .TRK + .BIN + .RAW + .WAV
+//
+//	podFile.n = truckTextureCount +  BASE_FILE_COUNT;
+//
+//	// Set the volume name of the .POD file to be that of the truck name
+//
+//	strcpy(podFile.volumeName,v->truckName);
+//
+//	// Write out the header
+//
+//	fwrite(&podFile,1,sizeof(podFile),f);
+//
+//	// Build the file list
+//
+//	memset(&fileEntryList,0,sizeof(fileEntryList));
+//
+//	sprintf(fileEntryList[0].name,"TRUCK\\%s.TRK",baseName);
+//	sprintf(fileEntryList[1].name,"MODELS\\%s.BIN",baseName);
+//	sprintf(fileEntryList[2].name,"SOUND\\%s.WAV",baseName);
+//
+//	for (i = 0; i < truckTextureCount; i++) {
+//		sprintf(
+//			fileEntryList[i + BASE_FILE_COUNT].name,
+//			"ART\\%s%c.RAW",
+//			baseName,
+//			digitList[i]
+//		);
+//	}
+//
+//	// Write out the file list
+//
+//	fwrite(fileEntryList,sizeof(fileEntryStruct),truckTextureCount + BASE_FILE_COUNT,f);
+//
+//	// Write out the .TRK file to the pod, mid-stream, and update the
+//	// size and pointers in the .POD file
+//
+//	fileEntryList[0].ptr = ftell(f);
+//	fileEntryList[0].size = ftell(f);
+//	fclose(f);
+//	f = fopen(TEMP_POD,"a");
+//	fseek(f,0,SEEK_END);
+//	saveTruckFileStream(v,f);
+//	fclose(f);
+//	f = fopen(TEMP_POD,"ab");
+//	fseek(f,0,SEEK_END);
+//	fileEntryList[0].size = ftell(f) - fileEntryList[0].size;
+//
+//	// Create a new .BIN model in memory, with the new texture names
+//
+//	model = (char*)malloc(modelLength);
+//
+//	if (model == 0) {
+//
+//		//!TEST! Leave this in for debugging
+//		GTFO("Cannot malloc extra memory!");
+//
+//		// Close the .POD file
+//
+//		fclose(f);
+//
+//		// Remove it from existance
+//
+//		remove(TEMP_POD);
+//
+//		// Return no bueno
+//
+//		return(0);
+//	}
+//
+//	memcpy(model,truckModel,modelLength);
+//
+//	// Go through and fixup texture names
+//
+//	p = (int*)model;
+//
+//	i = 0;
+//	while (*p != 0) {
+//		if (*p == MRGL_TEXTURE) {
+//			t = (textureStruct*)p;
+//			sprintf(t->name,"%s%c.RAW",baseName,digitList[i]);
+//			i++;
+//		}
+//		p += MRGLSize(p) / sizeof(int);
+//	}
+//
+//	// Write it out to disk
+//
+//	fileEntryList[1].ptr = ftell(f);
+//	fileEntryList[1].size = modelLength;
+//	fwrite(model,1,modelLength,f);
+//
+//	// Free up the memory we allocated
+//
+//	free(model);
+//	model = 0;
+//
+//	// Write out the .WAV file to the .POD
+//
+//	fileEntryList[2].ptr = ftell(f);
+//
+//	l = 0;
+//	f2 = fopen(waveName,"rb");
+//	if (f2 == 0) GTFO("Cannot read wave to pod");
+//	while ((i = getc(f2)) != EOF) {
+//		putc(i,f);
+//		l++;
+//	}
+//	fclose(f2);
+//
+//	fileEntryList[2].size = l;
+//
+//	// Write out each texture map, pixel by pixel, to disk
+//
+//	xdest = 0;
+//	ydest = 0;
+//
+//	for (i = 0; i < truckTextureCount; i++) {
+//		fileEntryList[i + BASE_FILE_COUNT].size = 65536;
+//		fileEntryList[i + BASE_FILE_COUNT].ptr = ftell(f);
+//		for (y = 0; y < 256; y++) {
+//			s = bitmap + (ysize - (ydest + y)) * xsize + xdest;
+//			for (x = 0; x < 256; x++) {
+//				fputc(s[255 - x],f);
+//			}
+//		}
+//		xdest += 256;
+//		if (xdest >= xsize) {
+//			xdest = 0;
+//			ydest += 256;
+//			if (ydest >= ysize) {
+//				GTFO("Bad Y on write!");
+//			}
+//		}
+//	}
+//
+//	// Close the .POD file
+//
+//	fclose(f);
+//
+//	// Write out the table of contents
+//
+//	f = fopen(TEMP_POD,"rb+");
+//	if (f == 0) GTFO("Cannot write table of contents to user truck pod!");
+//
+//	// Rewrite out the volume name
+//
+//	fwrite(&podFile,1,sizeof(podFile),f);
+//
+//	// Rewrite out the file names, and positions
+//
+//	fwrite(fileEntryList,sizeof(fileEntryStruct),truckTextureCount + BASE_FILE_COUNT,f);
+//
+//	// Close it for good.
+//
+//	fclose(f);
+//
+//	// Remove the old pod if it existed
+//
+//	remove(podName);
+//	rename(TEMP_POD,podName);
+//
+//	// We are sucessful!
+//
+//	//!TEST! Unmount an old version of this pod, and mount the new one!
+//	unmountPodVolume(podName);
+//	mountPodVolume(podName);
+
+	return(1);
+
+}
+
+/*
+
+	loadTruckTextures - Load up the truck texture maps
+
+*/
+
+void	loadTruckTextures() {
+	int	i, j;
+
+	// Remap textures of all trucks
+
+	for (i = 0; i < gSit->vehicleCount; i++) {
+		float	dh,ds,dv;
+		CVehicle *v = &gSit->vehicleList[i];
+
+		// Check if we have any colors, and if so, store their
+		// deltas in temporary variables.
+
+		int	newColor = 0;
+		if (v->numColors == 0) {
+			dh = 0.0;
+			ds = 0.0;
+			dv = 0.0;
+			v->currentColor = 0;
+		} else {
+			newColor = v->currentColor;
+			if (newColor < 0 || newColor >= v->numColors) {
+				GTFO("loadTruckTextures - Inavlid color index!");
+			}
+			dh = v->colorList[newColor].dh / 360.0;
+			ds = v->colorList[newColor].ds / 100.0;
+			dv = v->colorList[newColor].dv / 100.0;
+		}
+
+		// Modify high detail bitmap
+
+		C3DModel *m = truckList[i].model[HIGH_DETAIL_TRUCK];
+		char	oldName[256];
+		textureStruct *t = m->getTexture();
+		strcpy(oldName,t->name);
+		char	newName[256];
+		sprintf(newName,"TRUCK%d512.RAW",i);
+		if (strcmp(oldName,newName) == 0) {
+			t = m->getTexture();
+			g3D->texture(t);
+		} else {
+			m->setTexture(newName);
+			t = m->getTexture();
+			colorAdjustTexture(t,oldName,dh,ds,dv,512,v->staticName,v->currentColor);
+		}
+		m->cache();
+
+		// Modify medium detail bitmap
+
+		m = truckList[i].model[MEDIUM_DETAIL_TRUCK];
+		m->setTexture(newName);
+		m->cache();
+
+		// Modify low detail bitmap
+
+		m = truckList[i].model[LOW_DETAIL_TRUCK];
+		t = m->getTexture();
+		strcpy(oldName,t->name);
+		sprintf(newName,"TRUCK%d256.RAW",i);
+		if (strcmp(oldName,newName) == 0) {
+			t = m->getTexture();
+			g3D->texture(t);
+		} else {
+			m->setTexture(newName);
+			t = m->getTexture();
+			recolorAdjustTexture(t,oldName,dh,ds,dv,256,v->staticName,v->currentColor);
+		}
+		m->cache();
+
+	}
+
+	// Load tire textures
+
+	for (i = 0; i < gSit->vehicleCount; i++) {
+		CVehicle *v = &gSit->vehicleList[i];
+		for (int detail = MAX_TIRE_DETAIL_LEVELS - 1; detail >= 0; detail--) {
+			v->tireListL[detail] = getTireModel(v->tireModelNameL[detail]);
+			v->tireListR[detail] = getTireModel(v->tireModelNameR[detail]);
+			v->tireListL[detail]->cache();
+			v->tireListR[detail]->cache();
+		}
+	}
+
+	// Load the helmet textures
+
+	helmetModel = getSceneryModel("helmet.smf");
+	helmetModel->cache();
+
+	// Load the driver body textures
+
+	driverModel[0] = getSceneryModel("LArmSt.smf");
+	driverModel[1] = getSceneryModel("RArmShB.smf");
+	driverModel[2] = getSceneryModel("RArmShF.smf");
+	driverModel[3] = getSceneryModel("RArmSt.smf");
+	driverModel[4] = getSceneryModel("StWheel.smf");
+	driverModel[5] = getSceneryModel("Torso.smf");
+
+	driverModel[0]->cache();
+	driverModel[1]->cache();
+	driverModel[2]->cache();
+	driverModel[3]->cache();
+	driverModel[4]->cache();
+	driverModel[5]->cache();
+
+//@MR 5/18/00 - I draw antenna now as a black polygon, so it uses whatever
+//		texture is currently selected into the render context
+//
+//	// !KLUDGE! This texture name is duplicated in visual.cpp, but I need to shove this in for now
+//
+//	static textureStruct	antennaTexture = { MRGL_TEXTURE,0,"ANTENNA.RAW" };
+//	g3D->texture(&antennaTexture);
+
+	// Cache visual suspension pieces
+
+	cacheVisualSuspension();
+
+}
+
+/*
+
+	drawTruckNames - Draw truck names, if showNamesFlag is turned on
+
+*/
+
+void	drawTruckNames() {
+	int	i;
+
+	// Run through each vehicle, and plot
+
+	for (i = 0; i < gSit->vehicleCount; i++) {
+		gSit->vehicleList[i].drawName();
+	}
+
+}
+
+
+/*
+
+	repairTruck - Repair a truck body model
+
+*/
+
+void	repairTruck(vehicle *v) {
+	int	i,j;
+
+	// Check if valid vehicle
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	i = v->number;
+	if (i < 0 || i >= MAX_TRUCK_MODEL) GTFO("Invalid vehicle number!");
+
+//	// Don't repair if we are in a net game and this is not your truck
+//
+//	if (!(gNetwork->HasConnection() && (v != yourTruck))) {
+//
+//		// Re-load the backup copy of the model
+//
+//		for (j = 0; j < MAX_TRUCK_DETAIL_LEVELS; j++) {
+//			if (truckList[i].model[j] == 0) continue;
+//			if (truckList[i].backupModel[j] == 0) continue;
+//
+//			if (detailLevelModelExists(v,j)) {
+//				memcpy(truckList[i].model[j],truckList[i].backupModel[j],truckList[i].modelSize[j]);
+//			}
+//		}
+
+		// Restore lights to their original luster...
+
+		resetTruckLights(v);
+
+//	}
+
+	// Reset damage codes?
+
+	if (demoMode == 0) {
+//		if (gNetwork->HasConnection()) {
+//			// Net game - only reset codes for your truck
+//			if (v == yourTruck) {
+//				v->damageCode     = 0;
+//				v->prevDamageCode = 1;
+//			}
+//		} else {
+			// Single player game - reset codes for all trucks
+			v->damageCode     = 0;
+			v->prevDamageCode = 1;
+//		}
+	}
+
+}
+
+/*
+
+	repairAllTrucks - Repair all truck body models
+
+*/
+
+void	repairAllTrucks() {
+	int	i;
+
+	for (i = 0; i < gSit->vehicleCount; i++) {
+		repairTruck(&gSit->vehicleList[i]);
+	}
+}
+
+/*
+
+	resetTruckLights - Set lights to initial values (repair)
+
+*/
+
+void	resetTruckLights(vehicle *v) {
+
+	for (int i = 0 ; i < v->numLights ; ++i) {
+		v->lightList[i].bpos = v->lightList[i].initbpos;
+		v->lightList[i].pitch = v->lightList[i].initPitch;
+		v->lightList[i].heading = v->lightList[i].initHeading;
+	}
+
+}
+
+/*
+
+	defaultTruckLights - Set up headlights and taillights based on scrape points
+
+*/
+
+// type 0 -> headlight
+// type 1 -> brakelight
+// type 2 -> parking light
+// type 3 -> fog light
+// type 4 -> other light
+// type 5 -> reverse light
+
+void	defaultTruckLights(vehicle *v) {
+
+	memset(v->lightList, 0, sizeof(v->lightList));
+
+	v->numLights = 4;
+
+	// Left headlight
+	v->lightList[0].type = 0;
+	v->lightList[0].initbpos.x = v->sc[3].pt.x + .7;
+	v->lightList[0].initbpos.y = v->sc[3].pt.y - .7;
+	v->lightList[0].initbpos.z = v->sc[3].pt.z + .1;
+	v->lightList[0].radius = 1.25;
+	v->lightList[0].initHeading = 0.0;
+	v->lightList[0].initPitch = -10.0 * pi/180;
+	v->lightList[0].headingSpinSpeed = 0.0;
+	v->lightList[0].coneLength = 75.0;
+	v->lightList[0].coneBaseRadius = .7;
+	v->lightList[0].coneRimRadius = 11.0;
+	strcpy(v->lightList[0].coneTexture.name, "lgtcnew1.raw");
+	strcpy(v->lightList[0].sourceTexture.name, "lgtsrcw1.raw");
+
+	// Right headlight
+	v->lightList[1].type = 0;
+	v->lightList[1].initbpos.x = v->sc[4].pt.x - .7;
+	v->lightList[1].initbpos.y = v->sc[4].pt.y - .7;
+	v->lightList[1].initbpos.z = v->sc[4].pt.z + .1;
+	v->lightList[1].radius = 1.25;
+	v->lightList[1].initHeading = 0.0;
+	v->lightList[1].initPitch = -10.0 * pi/180;
+	v->lightList[1].headingSpinSpeed = 0.0;
+	v->lightList[1].coneLength = 75.0;
+	v->lightList[1].coneBaseRadius = .7;
+	v->lightList[1].coneRimRadius = 11.0;
+	strcpy(v->lightList[1].coneTexture.name, "lgtcnew1.raw");
+	strcpy(v->lightList[1].sourceTexture.name, "lgtsrcw1.raw");
+
+	// Left brakelight
+	v->lightList[2].type = 1;
+	v->lightList[2].initbpos.x = v->sc[11].pt.x +  .2;
+	v->lightList[2].initbpos.y = v->sc[11].pt.y + 1.8;
+	v->lightList[2].initbpos.z = v->sc[11].pt.z -  .1;
+	v->lightList[2].radius = .8;
+	v->lightList[2].initHeading = (180.0 + 15.0) * pi/180;
+	v->lightList[2].initPitch = 0.0;
+	v->lightList[2].headingSpinSpeed = 0.0;
+	v->lightList[2].coneLength = 0.0;
+	v->lightList[2].coneBaseRadius = 0.0;
+	v->lightList[2].coneRimRadius = 0.0;
+	strcpy(v->lightList[2].coneTexture.name, "lgtcner1.raw");
+	strcpy(v->lightList[2].sourceTexture.name, "lgtsrcr1.raw");
+
+	// Right brakelight
+	v->lightList[3].type = 1;
+	v->lightList[3].initbpos.x = v->sc[12].pt.x -  .2;
+	v->lightList[3].initbpos.y = v->sc[12].pt.y + 1.8;
+	v->lightList[3].initbpos.z = v->sc[12].pt.z -  .1;
+	v->lightList[3].radius = .8;
+	v->lightList[3].initHeading = (180.0 - 15.0) * pi/180;
+	v->lightList[3].initPitch = 0.0;
+	v->lightList[3].headingSpinSpeed = 0.0;
+	v->lightList[3].coneLength = 0.0;
+	v->lightList[3].coneBaseRadius = 0.0;
+	v->lightList[3].coneRimRadius = 0.0;
+	strcpy(v->lightList[3].coneTexture.name, "lgtcner1.raw");
+	strcpy(v->lightList[3].sourceTexture.name, "lgtsrcr1.raw");
+
+	goto reset;
+
+	// !FIXME! - Let's put in some of the MTM2 truck lights, for now...
+	//           These values really need to be saved in the .TRK files!!
+
+//	// Put the top rear cab brakelights on
+//
+//	// Ford trucks
+//	if ((stricmp(v->staticName, "bigfoot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "firestn.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "hitman.trk"  ) == 0) || 
+//	    (stricmp(v->staticName, "overkill.trk") == 0) || 
+//	    (stricmp(v->staticName, "snakebit.trk") == 0) || 
+//	    (stricmp(v->staticName, "stallion.trk") == 0) || 
+//	    (stricmp(v->staticName, "wildfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "patriot.trk" ) == 0)) {
+//
+//		v->lightList[v->numLights].type = 1;
+//		v->lightList[v->numLights].initbpos.x =  0.0;
+//		v->lightList[v->numLights].initbpos.y = +4.645;
+//		v->lightList[v->numLights].initbpos.z = -0.492;
+//		if (stricmp(v->staticName, "overkill.trk") == 0) {
+//			v->lightList[v->numLights].initbpos.y = +4.358;
+//			v->lightList[v->numLights].initbpos.z = -1.335;
+//		}
+//		if (stricmp(v->staticName, "snakebit.trk") == 0) {
+//			v->lightList[v->numLights].initbpos.y = +4.661;
+//			v->lightList[v->numLights].initbpos.z = -0.827;
+//		}
+//		v->lightList[v->numLights].radius = .8;
+//		v->lightList[v->numLights].initHeading = pi;
+//		v->lightList[v->numLights].initPitch = 20.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brlttcab.raw");
+//		++v->numLights;
+//	}
+//
+//	// Chevy trucks
+//	if ((stricmp(v->staticName, "crusher.trk") == 0) || 
+//	    (stricmp(v->staticName, "execute.trk") == 0) || 
+//	    (stricmp(v->staticName, "monster.trk") == 0) || 
+//	    (stricmp(v->staticName, "samson.trk" ) == 0)) {
+//
+//		v->lightList[v->numLights].type = 1;
+//		v->lightList[v->numLights].initbpos.x =  0.0;
+//		v->lightList[v->numLights].initbpos.y = +4.500;
+//		v->lightList[v->numLights].initbpos.z = -0.078;
+//		if (stricmp(v->staticName, "crusher.trk") == 0) {
+//			v->lightList[v->numLights].initbpos.y = +4.550;
+//			v->lightList[v->numLights].initbpos.z = -0.15;
+//		}
+//		if (stricmp(v->staticName, "samson.trk") == 0) {
+//			v->lightList[v->numLights].initbpos.y = +4.700;
+//			v->lightList[v->numLights].initbpos.z = -0.030;
+//		}
+//		v->lightList[v->numLights].radius = .8;
+//		v->lightList[v->numLights].initHeading = pi;
+//		v->lightList[v->numLights].initPitch = 20.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brlttcab.raw");
+//		++v->numLights;
+//	}
+//
+//	// Dodge trucks
+//	if ((stricmp(v->staticName, "bearfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "nitemare.trk") == 0) || 
+//	    (stricmp(v->staticName, "rampage.trk" ) == 0)) {
+//
+//		v->lightList[v->numLights].type = 1;
+//		v->lightList[v->numLights].initbpos.x =  0.0;
+//		v->lightList[v->numLights].initbpos.y = +4.440;
+//		v->lightList[v->numLights].initbpos.z = -0.500;
+//		if (stricmp(v->staticName, "rampage.trk") == 0) {
+//			v->lightList[v->numLights].initbpos.y = +4.500;
+//			v->lightList[v->numLights].initbpos.z = -0.540;
+//		}
+//		v->lightList[v->numLights].radius = .8;
+//		v->lightList[v->numLights].initHeading = pi;
+//		v->lightList[v->numLights].initPitch = 20.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brlttcab.raw");
+//		++v->numLights;
+//	}
+//
+//	// Boogey Van
+//	if (stricmp(v->staticName, "boogey.trk") == 0) {
+//
+//		v->lightList[v->numLights].type = 1;
+//		v->lightList[v->numLights].initbpos.x =  0.0;
+//		v->lightList[v->numLights].initbpos.y = +4.540;
+//		v->lightList[v->numLights].initbpos.z = v->sc[10].pt.z + 1.0;
+//		v->lightList[v->numLights].radius = .8;
+//		v->lightList[v->numLights].initHeading = pi;
+//		v->lightList[v->numLights].initPitch = 20.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brlttcab.raw");
+//		++v->numLights;
+//	}
+//
+//	// Put the spinning lights on top of Monster Patrol
+//
+//	if (stricmp(v->staticName, "monster.trk") == 0) {
+//
+//		// Truck facing +Z, left to right
+//
+//		float y = (v->sc[5].pt.y + v->sc[7].pt.y) / 2.0 - 2.25/*+ .4*/;
+//		float z = (v->sc[5].pt.z + v->sc[7].pt.z) / 2.0 + 2.15;
+//
+//		v->lightList[v->numLights].type = 4;
+//		v->lightList[v->numLights].initbpos.x = -1.85;
+//		v->lightList[v->numLights].initbpos.y = y;
+//		v->lightList[v->numLights].initbpos.z = z;
+//		v->lightList[v->numLights].radius = .3;
+//		v->lightList[v->numLights].initHeading = 0.0;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].headingSpinSpeed = 2*pi;
+//		v->lightList[v->numLights].coneLength = 7.0;
+//		v->lightList[v->numLights].coneBaseRadius = .25;
+//		v->lightList[v->numLights].coneRimRadius = 1.4;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "braklite.raw");		
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = -1.35;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = -0.85;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +0.85;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "bluefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "headlite.raw");		
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +1.35;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +1.85;
+//		++v->numLights;
+//
+//	}
+//
+//	// Put in Snake Bite's eyes
+//
+//	if (stricmp(v->staticName, "snakebit.trk") == 0) {
+//
+//		// Left side
+//		v->lightList[v->numLights].type = 4;
+//		v->lightList[v->numLights].initbpos.x = -getTruckBodyWidth(v) * .515;
+//		v->lightList[v->numLights].initbpos.y = v->sc[3].pt.y + 0.03;
+//		v->lightList[v->numLights].initbpos.z = v->sc[3].pt.z - 4.18;
+//		v->lightList[v->numLights].radius = .7;
+//		v->lightList[v->numLights].initHeading = -pi/2;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		v->lightList[v->numLights].msOn = 300;
+//		v->lightList[v->numLights].msOff = 700;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "braklite.raw"); // !HEY! This ain't no snake eye!
+//		++v->numLights;
+//
+//		// Right side
+//		v->lightList[v->numLights].type = 4;
+//		v->lightList[v->numLights].initbpos.x = +getTruckBodyWidth(v) * .515;
+//		v->lightList[v->numLights].initbpos.y = v->sc[4].pt.y + 0.29;
+//		v->lightList[v->numLights].initbpos.z = v->sc[4].pt.z - 4.25;
+//		v->lightList[v->numLights].radius = .7;
+//		v->lightList[v->numLights].initHeading = pi/2;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		v->lightList[v->numLights].msOn = 300;
+//		v->lightList[v->numLights].msOff = 700;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "braklite.raw"); // !HEY! This ain't no snake eye!
+//		++v->numLights;
+//
+//	}
+//
+//	// Put the fog lights on top
+//
+//	// Ford trucks
+//	if ((stricmp(v->staticName, "bigfoot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "firestn.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "wildfoot.trk") == 0)) {
+//
+//		// Truck facing +Z, left to right
+//		v->lightList[v->numLights].type = 3;
+//		v->lightList[v->numLights].initbpos.x = -1.9;
+//		v->lightList[v->numLights].initbpos.y = +5.0;
+//		v->lightList[v->numLights].initbpos.z = -0.5;
+//		v->lightList[v->numLights].radius = .7;
+//		v->lightList[v->numLights].initHeading = -6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 40.0;
+//		v->lightList[v->numLights].coneBaseRadius = .4;
+//		v->lightList[v->numLights].coneRimRadius = 3;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "headlite.raw");
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = -0.7;
+//		v->lightList[v->numLights].initbpos.y = +5.1;
+//		v->lightList[v->numLights].initbpos.z = -0.5;
+//		v->lightList[v->numLights].initHeading = -3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +0.7;
+//		v->lightList[v->numLights].initbpos.y = +5.1;
+//		v->lightList[v->numLights].initbpos.z = -0.5;
+//		v->lightList[v->numLights].initHeading = +3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +1.85;
+//		v->lightList[v->numLights].initbpos.y = +5.0;
+//		v->lightList[v->numLights].initbpos.z = -0.5;
+//		v->lightList[v->numLights].initHeading = +6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		++v->numLights;
+//
+//	}
+//	if (stricmp(v->staticName, "snakebit.trk") == 0) {
+//
+//		// Truck facing +Z, left to right
+//		v->lightList[v->numLights].type = 3;
+//		v->lightList[v->numLights].initbpos.x = -1.85;
+//		v->lightList[v->numLights].initbpos.y = +5.04;
+//		v->lightList[v->numLights].initbpos.z = -0.55;
+//		v->lightList[v->numLights].radius = .7;
+//		v->lightList[v->numLights].initHeading = -6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 40.0;
+//		v->lightList[v->numLights].coneBaseRadius = .4;
+//		v->lightList[v->numLights].coneRimRadius = 3;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "headlite.raw");
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = -0.65;
+//		v->lightList[v->numLights].initbpos.y = +5.14;
+//		v->lightList[v->numLights].initbpos.z = -0.55;
+//		v->lightList[v->numLights].initHeading = -3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +0.75;
+//		v->lightList[v->numLights].initbpos.y = +5.14;
+//		v->lightList[v->numLights].initbpos.z = -0.55;
+//		v->lightList[v->numLights].initHeading = +3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +1.90;
+//		v->lightList[v->numLights].initbpos.y = +5.04;
+//		v->lightList[v->numLights].initbpos.z = -0.55;
+//		v->lightList[v->numLights].initHeading = +6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		++v->numLights;
+//
+//	}
+//
+//	// Chevy trucks
+//	if (stricmp(v->staticName, "execute.trk") == 0) {
+//
+//		// Truck facing +Z, left to right
+//		v->lightList[v->numLights].type = 3;
+//		v->lightList[v->numLights].initbpos.x = -1.75;
+//		v->lightList[v->numLights].initbpos.y = +4.9;
+//		v->lightList[v->numLights].initbpos.z = -0.05;
+//		v->lightList[v->numLights].radius = .7;
+//		v->lightList[v->numLights].initHeading = -6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 40.0;
+//		v->lightList[v->numLights].coneBaseRadius = .4;
+//		v->lightList[v->numLights].coneRimRadius = 3;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "headlite.raw");
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = -0.55;
+//		v->lightList[v->numLights].initbpos.y = +5.0;
+//		v->lightList[v->numLights].initbpos.z = -0.05;
+//		v->lightList[v->numLights].initHeading = -3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +0.55;
+//		v->lightList[v->numLights].initbpos.y = +5.0;
+//		v->lightList[v->numLights].initbpos.z = -0.05;
+//		v->lightList[v->numLights].initHeading = +3.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -3.0 * pi/180;
+//		++v->numLights;
+//
+//		v->lightList[v->numLights] = v->lightList[v->numLights - 1];
+//		v->lightList[v->numLights].initbpos.x = +1.75;
+//		v->lightList[v->numLights].initbpos.y = +4.9;
+//		v->lightList[v->numLights].initbpos.z = -0.05;
+//		v->lightList[v->numLights].initHeading = +6.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = -4.0 * pi/180;
+//		++v->numLights;
+//
+//	}
+//
+//	// Adjust headlights
+//
+//	// Ford trucks
+//	if ((stricmp(v->staticName, "bigfoot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "firestn.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "hitman.trk"  ) == 0) || 
+//	    (stricmp(v->staticName, "overkill.trk") == 0) || 
+//	    (stricmp(v->staticName, "stallion.trk") == 0) || 
+//	    (stricmp(v->staticName, "wildfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "patriot.trk" ) == 0)) {
+//		v->lightList[0].initbpos.x += .55;
+//		v->lightList[1].initbpos.x -= .55;
+//		v->lightList[0].initbpos.z -= .6;
+//		v->lightList[1].initbpos.z -= .6;
+//	}
+//	if (stricmp(v->staticName, "hogan.trk") == 0) {
+//		v->lightList[0].initbpos.x += 1.1;
+//		v->lightList[1].initbpos.x -= 1.1;
+//		v->lightList[0].initbpos.y +=  .3;
+//		v->lightList[1].initbpos.y +=  .3;
+//		v->lightList[0].initbpos.z -=  .3;
+//		v->lightList[1].initbpos.z -=  .3;
+//	}
+//	if ((stricmp(v->staticName, "outsdr.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "outsdr1.trk") == 0) || 
+//	    (stricmp(v->staticName, "outsdr2.trk") == 0)) {
+//		strcpy(v->lightList[0].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[1].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[0].sourceTexture.name, "braklite.raw");
+//		strcpy(v->lightList[1].sourceTexture.name, "braklite.raw");
+//		v->lightList[0].initbpos.x += 1.2;
+//		v->lightList[1].initbpos.x -= 1.2;
+//		v->lightList[0].initbpos.y +=  .2;
+//		v->lightList[1].initbpos.y +=  .2;
+//		v->lightList[0].initbpos.z -=  .5;
+//		v->lightList[1].initbpos.z -=  .5;
+//	}
+//	if (stricmp(v->staticName, "snakebit.trk") == 0) {
+//		v->lightList[0].initbpos.x += 1.1;
+//		v->lightList[1].initbpos.x -= 0.95;
+//		v->lightList[0].initbpos.y +=  .3;
+//		v->lightList[1].initbpos.y +=  .5;
+//		v->lightList[0].initbpos.z -=  .15;
+//		v->lightList[1].initbpos.z -=  .15;
+//	}
+//	if (stricmp(v->staticName, "stinger.trk") == 0) {
+//		v->lightList[0].initbpos.x += .6;
+//		v->lightList[1].initbpos.x -= .6;
+//		v->lightList[0].initbpos.y += .45;
+//		v->lightList[1].initbpos.y += .45;
+//		v->lightList[0].initbpos.z -= .6;
+//		v->lightList[1].initbpos.z -= .6;
+//	}
+//	// Chevy trucks
+//	if ((stricmp(v->staticName, "crusher.trk") == 0) || 
+//	    (stricmp(v->staticName, "execute.trk") == 0) || 
+//	    (stricmp(v->staticName, "monster.trk") == 0)) {
+//		v->lightList[0].initbpos.x += .0;
+//		v->lightList[1].initbpos.x -= .0;
+//		v->lightList[0].initbpos.y += .4;
+//		v->lightList[1].initbpos.y += .4;
+//		v->lightList[0].initbpos.z -= .35;
+//		v->lightList[1].initbpos.z -= .35;
+//	}
+//	if (stricmp(v->staticName, "samson.trk") == 0) {
+//		v->lightList[0].initbpos.x += .52;//.3;
+//		v->lightList[1].initbpos.x -= .52;//.3;
+//		v->lightList[0].initbpos.y += .05;//.35;
+//		v->lightList[1].initbpos.y += .05;//.35;
+//		v->lightList[0].initbpos.z -= .05;//+= .05;
+//		v->lightList[1].initbpos.z -= .05;//+= .05;
+//	}
+//	if (stricmp(v->staticName, "bulldzr.trk") == 0) {
+//		v->lightList[0].initbpos.x += 1.1;
+//		v->lightList[1].initbpos.x -= 1.1;
+//		v->lightList[0].initbpos.y +=  .5;
+//		v->lightList[1].initbpos.y +=  .5;
+//		v->lightList[0].initbpos.z -=  .05;
+//		v->lightList[1].initbpos.z -=  .05;
+//	}
+//	// Dodge trucks
+//	if ((stricmp(v->staticName, "bearfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "nitemare.trk") == 0) || 
+//	    (stricmp(v->staticName, "rampage.trk" ) == 0)) {
+//		v->lightList[0].initbpos.x += .3;
+//		v->lightList[1].initbpos.x -= .3;
+//		v->lightList[0].initbpos.y += .45;
+//		v->lightList[1].initbpos.y += .45;
+//		v->lightList[0].initbpos.z -= .2;
+//		v->lightList[1].initbpos.z -= .2;
+//	}
+//	// Boogey Van
+//	if (stricmp(v->staticName, "boogey.trk") == 0) {
+//		v->lightList[0].initbpos.x += .35;
+//		v->lightList[1].initbpos.x -= .35;
+//		v->lightList[0].initbpos.y += .2;
+//		v->lightList[1].initbpos.y += .2;
+//		v->lightList[0].initbpos.z -= .2;
+//		v->lightList[1].initbpos.z -= .2;
+//	}
+//	// Grave Digger
+//	if (stricmp(v->staticName, "digger.trk") == 0) {
+//		strcpy(v->lightList[0].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[1].coneTexture.name, "redfuzz.raw");
+//		strcpy(v->lightList[0].sourceTexture.name, "braklite.raw");
+//		strcpy(v->lightList[1].sourceTexture.name, "braklite.raw");
+//		v->lightList[0].initbpos.x -= .08;
+//		v->lightList[1].initbpos.x += .05;
+//		v->lightList[0].initbpos.y += .4;
+//		v->lightList[1].initbpos.y += .4;
+//		v->lightList[0].initbpos.z -= .33;
+//		v->lightList[1].initbpos.z -= .33;
+//	}
+//
+//	// Adjust brakelights
+//
+//	// Ford trucks
+//	if ((stricmp(v->staticName, "bigfoot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "firestn.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "hitman.trk"  ) == 0) || 
+//	    (stricmp(v->staticName, "overkill.trk") == 0) || 
+//	    (stricmp(v->staticName, "snakebit.trk") == 0) || 
+//	    (stricmp(v->staticName, "stallion.trk") == 0) || 
+//	    (stricmp(v->staticName, "wildfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "patriot.trk" ) == 0)) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltford.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltford.raw");
+//		v->lightList[2].initbpos.x += .1;
+//		v->lightList[3].initbpos.x -= .1;
+//		v->lightList[2].initbpos.y -= .15;
+//		v->lightList[3].initbpos.y -= .15;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//	if (stricmp(v->staticName, "hogan.trk") == 0) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltford.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltford.raw");
+//		v->lightList[2].initbpos.x += .55;
+//		v->lightList[3].initbpos.x -= .55;
+//		v->lightList[2].initbpos.y -= .15;
+//		v->lightList[3].initbpos.y -= .15;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//	if ((stricmp(v->staticName, "outsdr.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "outsdr1.trk") == 0) || 
+//	    (stricmp(v->staticName, "outsdr2.trk") == 0)) {
+//		v->lightList[2].initbpos.x += 1.55;
+//		v->lightList[3].initbpos.x -= 1.55;
+//		v->lightList[2].initbpos.y +=  .85;
+//		v->lightList[3].initbpos.y +=  .85;
+//		v->lightList[2].initbpos.z -=  .0;
+//		v->lightList[3].initbpos.z -=  .0;
+//	}
+//	if (stricmp(v->staticName, "snakebit.trk") == 0) {
+//		v->lightList[2].initbpos.x += .4;
+//		v->lightList[3].initbpos.x -= .4;
+//		v->lightList[2].initbpos.y -= .0;
+//		v->lightList[3].initbpos.y -= .0;
+//		v->lightList[2].initbpos.z += .0;
+//		v->lightList[3].initbpos.z += .0;
+//	}
+//	if (stricmp(v->staticName, "stinger.trk") == 0) {
+//		v->lightList[2].initbpos.x += 2.05;
+//		v->lightList[3].initbpos.x -= 2.05;
+//		v->lightList[2].initbpos.y -=  .5;
+//		v->lightList[3].initbpos.y -=  .5;
+//		v->lightList[2].initbpos.z += 1.0;
+//		v->lightList[3].initbpos.z += 1.0;
+//	}
+//	// Chevy trucks
+//	if ((stricmp(v->staticName, "crusher.trk") == 0) || 
+//	    (stricmp(v->staticName, "execute.trk") == 0) || 
+//	    (stricmp(v->staticName, "monster.trk") == 0)) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltchev.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltchev.raw");
+//		v->lightList[2].initbpos.x += .05;
+//		v->lightList[3].initbpos.x -= .05;
+//		v->lightList[2].initbpos.y += .35;
+//		v->lightList[3].initbpos.y += .35;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//		if (stricmp(v->staticName, "monster.trk") == 0) {
+//			v->lightList[2].initbpos.z += .05;
+//			v->lightList[3].initbpos.z += .05;
+//		}
+//	}
+//	if (stricmp(v->staticName, "bulldzr.trk") == 0) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltchev.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltchev.raw");
+//		v->lightList[2].initbpos.x += 1.05;
+//		v->lightList[3].initbpos.x -= 1.0;
+//		v->lightList[2].initbpos.y +=  .1;
+//		v->lightList[3].initbpos.y +=  .1;
+//		v->lightList[2].initbpos.z -=  .0;
+//		v->lightList[3].initbpos.z -=  .0;
+//	}
+//	if (stricmp(v->staticName, "samson.trk") == 0) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltchev.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltchev.raw");
+//		v->lightList[2].initbpos.x += .35;
+//		v->lightList[3].initbpos.x -= .35;
+//		v->lightList[2].initbpos.y += .4;
+//		v->lightList[3].initbpos.y += .4;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//	// Dodge trucks
+//	if ((stricmp(v->staticName, "bearfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "nitemare.trk") == 0) || 
+//	    (stricmp(v->staticName, "rampage.trk" ) == 0)) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltdodg.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltdodg.raw");
+//		v->lightList[2].initbpos.x += .05;
+//		v->lightList[3].initbpos.x -= .05;
+//		v->lightList[2].initbpos.y += .0;
+//		v->lightList[3].initbpos.y += .0;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//	// Boogey Van
+//	if (stricmp(v->staticName, "boogey.trk") == 0) {
+//		strcpy(v->lightList[2].sourceTexture.name,"brltford.raw");
+//		strcpy(v->lightList[3].sourceTexture.name,"brltford.raw");
+//		v->lightList[2].initbpos.x += .3;
+//		v->lightList[3].initbpos.x -= .3;
+//		v->lightList[2].initbpos.y += .5;
+//		v->lightList[3].initbpos.y += .5;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//	// Grave Digger
+//	if (stricmp(v->staticName, "digger.trk") == 0) {
+//		v->lightList[2].initbpos.x += .5;
+//		v->lightList[3].initbpos.x -= .5;
+//		v->lightList[2].initbpos.y -= .4;
+//		v->lightList[3].initbpos.y -= .4;
+//		v->lightList[2].initbpos.z -= .0;
+//		v->lightList[3].initbpos.z -= .0;
+//	}
+//
+//	// Add reverse lights
+//
+//	{
+//		// Left
+//		v->lightList[v->numLights].type = 5;
+//		v->lightList[v->numLights].initbpos.x = v->lightList[2].initbpos.x;
+//		v->lightList[v->numLights].initbpos.y = v->lightList[2].initbpos.y - 0.6;
+//		v->lightList[v->numLights].initbpos.z = v->lightList[2].initbpos.z;
+//		v->lightList[v->numLights].radius = .6;
+//		v->lightList[v->numLights].initHeading = (180.0 + 15.0) * pi/180;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brltrv.raw");
+//		++v->numLights;
+//
+//		// Right
+//		v->lightList[v->numLights].type = 5;
+//		v->lightList[v->numLights].initbpos.x = v->lightList[3].initbpos.x;
+//		v->lightList[v->numLights].initbpos.y = v->lightList[3].initbpos.y - 0.6;
+//		v->lightList[v->numLights].initbpos.z = v->lightList[3].initbpos.z;
+//		v->lightList[v->numLights].radius = .6;
+//		v->lightList[v->numLights].initHeading = (180.0 - 15.0) * pi/180;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brltrv.raw");
+//		++v->numLights;
+//
+//		if (strcmp(v->lightList[2].sourceTexture.name,"brltford.raw") == 0) {
+//			v->lightList[v->numLights-2].initbpos.y -= .1;
+//			v->lightList[v->numLights-1].initbpos.y -= .1;
+//		}
+//		if (strcmp(v->lightList[2].sourceTexture.name,"brltchev.raw") == 0) {
+//			v->lightList[v->numLights-2].initbpos.y -= .0;
+//			v->lightList[v->numLights-1].initbpos.y -= .0;
+//		}
+//		if (strcmp(v->lightList[2].sourceTexture.name,"brltdodg.raw") == 0) {
+//			v->lightList[v->numLights-2].initbpos.y += .44;
+//			v->lightList[v->numLights-1].initbpos.y += .44;
+//		}
+//		if (strcmp(v->lightList[2].sourceTexture.name,"brltroun.raw") == 0) {
+//			v->lightList[v->numLights-2].initbpos.y += .15;
+//			v->lightList[v->numLights-1].initbpos.y += .15;
+//		}
+//	}
+
+	// Add top rear cab reverse lights
+
+//	if ((stricmp(v->staticName, "bigfoot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "firestn.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "hitman.trk"  ) == 0) || 
+//	    (stricmp(v->staticName, "overkill.trk") == 0) || 
+//	    (stricmp(v->staticName, "snakebit.trk") == 0) || 
+//	    (stricmp(v->staticName, "stallion.trk") == 0) || 
+//	    (stricmp(v->staticName, "wildfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "patriot.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "crusher.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "execute.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "monster.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "samson.trk"  ) == 0) || 
+//	    (stricmp(v->staticName, "bearfoot.trk") == 0) || 
+//	    (stricmp(v->staticName, "nitemare.trk") == 0) || 
+//	    (stricmp(v->staticName, "rampage.trk" ) == 0) || 
+//	    (stricmp(v->staticName, "boogey.trk"  ) == 0)) {
+//
+//		// Left
+//		v->lightList[v->numLights].type = 5;
+//		v->lightList[v->numLights].initbpos.x = v->lightList[4].initbpos.x - 0.57;
+//		v->lightList[v->numLights].initbpos.y = v->lightList[4].initbpos.y;
+//		v->lightList[v->numLights].initbpos.z = v->lightList[4].initbpos.z;
+//		v->lightList[v->numLights].radius = .4;
+//		v->lightList[v->numLights].initHeading = 180.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brltrvtc.raw");
+//		++v->numLights;
+//
+//		// Right
+//		v->lightList[v->numLights].type = 5;
+//		v->lightList[v->numLights].initbpos.x = v->lightList[4].initbpos.x + 0.57;
+//		v->lightList[v->numLights].initbpos.y = v->lightList[4].initbpos.y;
+//		v->lightList[v->numLights].initbpos.z = v->lightList[4].initbpos.z;
+//		v->lightList[v->numLights].radius = .4;
+//		v->lightList[v->numLights].initHeading = 180.0 * pi/180;
+//		v->lightList[v->numLights].initPitch = 0.0;
+//		v->lightList[v->numLights].headingSpinSpeed = 0.0;
+//		v->lightList[v->numLights].coneLength = 0.0;
+//		v->lightList[v->numLights].coneBaseRadius = 0.0;
+//		v->lightList[v->numLights].coneRimRadius = 0.0;
+//		strcpy(v->lightList[v->numLights].coneTexture.name, "litefuzz.raw");
+//		strcpy(v->lightList[v->numLights].sourceTexture.name, "brltrvtc.raw");
+//		++v->numLights;
+//	}
+
+	if (v->numLights > MAX_TRUCK_LIGHTS) {
+		char text[80];
+		sprintf(text,"Too many lights on %s!  Max = %d.",v->truckName,MAX_TRUCK_LIGHTS);
+		GTFO(text);
+	}
+reset:
+	resetTruckLights(v);
+
+}
+
+/*
+
+	generateTruckStaticTotalBoundingBox - Generate a truck static total bounding box
+
+	Note: "Static" means that the bounding box is created from the initial, 
+	      static (non-moving) model that is loaded at initialization - so 
+	      moving tires will not always remain inside this box
+
+	      "Total" means that the bounding box includes the truck body (and 
+	      undercarriage), suspension, and tires
+
+*/
+
+void	generateTruckStaticTotalBoundingBox(vehicle *v, vector *pointArray) {
+
+	// Note: pointArray is assumed to have AT LEAST 9 elements
+	//
+	//       The 8 bounding box points are copied into indices 1-8 
+	//       (zero empty, odds = left side, evens = right side)
+
+}
+
+/*
+
+	drawTruckBoundingBox -  Draw a truck bounding box
+
+*/
+
+void	drawTruckBoundingBox(vehicle *v, vector *pointArray, int drawColor) {
+
+	// Note: pointArray is assumed to have AT LEAST 9 elements
+
+	colorStruct	c;
+	point		p;
+	orginStruct	o;
+	outline2Struct	ol;
+	int		i;
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	if (pointArray == NULL) GTFO("Null vector pointer!");
+
+	// Set line color
+
+	c.color = drawColor;
+	color(&c);
+
+	// Set up matrix
+
+	o.x3 = v->wPos.x * 256.0;
+	o.y3 = v->wPos.y * 256.0;
+	o.z3 = v->wPos.z * 256.0;
+	orgin(&o);
+
+	instance(v->wOrient.p * 32768.0 / pi,v->wOrient.b * 32768.0 / pi,v->wOrient.h * 32768.0 / pi,0,0,0);
+	
+	// Rotate bounding box points into view space
+
+	for (i = 0; i < 9; i++) {
+		p.x = pointArray[i].x * 256.0;
+		p.y = pointArray[i].y * 256.0;
+		p.z = pointArray[i].z * 256.0;
+		rotatePoint(i,&p);
+	}
+
+	// Draw outline
+
+	ol.n = 2;
+
+	ol.plist[0] = 1; ol.plist[1] = 3; outline((outlineStruct*)&ol);  // left side...
+	ol.plist[0] = 3; ol.plist[1] = 5; outline((outlineStruct*)&ol);
+	ol.plist[0] = 5; ol.plist[1] = 7; outline((outlineStruct*)&ol);
+	ol.plist[0] = 7; ol.plist[1] = 1; outline((outlineStruct*)&ol);
+
+	ol.plist[0] = 2; ol.plist[1] = 4; outline((outlineStruct*)&ol);  // right side...
+	ol.plist[0] = 4; ol.plist[1] = 6; outline((outlineStruct*)&ol);
+	ol.plist[0] = 6; ol.plist[1] = 8; outline((outlineStruct*)&ol);
+	ol.plist[0] = 8; ol.plist[1] = 2; outline((outlineStruct*)&ol);
+
+	ol.plist[0] = 1; ol.plist[1] = 2; outline((outlineStruct*)&ol);  // connect from 
+	ol.plist[0] = 3; ol.plist[1] = 4; outline((outlineStruct*)&ol);  //   front to back...
+	ol.plist[0] = 5; ol.plist[1] = 6; outline((outlineStruct*)&ol);
+	ol.plist[0] = 7; ol.plist[1] = 8; outline((outlineStruct*)&ol);
+
+	instanceRestore();
+
+}
+
+/*
+
+	drawTruckBodyShell -  Draw a truck's body shell
+
+*/
+
+void	drawTruckBodyShell(vehicle *v, vector *pointArray, int drawColor) {
+
+	// Note: pointArray is assumed to have AT LEAST 13 elements
+
+	colorStruct	c;
+	point		p;
+	orginStruct	o;
+	outline2Struct	ol;
+	int		i;
+
+	if (v == NULL) GTFO("Null vehicle pointer!");
+	if (pointArray == NULL) GTFO("Null vector pointer!");
+
+	// Set line color
+
+	c.color = drawColor;
+	color(&c);
+
+	// Set up matrix
+
+	o.x3 = v->wPos.x * 256.0;
+	o.y3 = v->wPos.y * 256.0;
+	o.z3 = v->wPos.z * 256.0;
+	orgin(&o);
+
+	instance(v->wOrient.p * 32768.0 / pi,v->wOrient.b * 32768.0 / pi,v->wOrient.h * 32768.0 / pi,0,0,0);
+	
+	// Rotate bounding box points into view space
+
+	for (i = 0; i < 13; i++) {
+		p.x = pointArray[i].x * 256.0;
+		p.y = pointArray[i].y * 256.0;
+		p.z = pointArray[i].z * 256.0;
+		rotatePoint(i,&p);
+	}
+
+	// Draw outline
+
+	ol.n = 2;
+
+	ol.plist[0] =  1; ol.plist[1] =  3; outline((outlineStruct*)&ol);  // left side...
+	ol.plist[0] =  3; ol.plist[1] =  5; outline((outlineStruct*)&ol);
+	ol.plist[0] =  5; ol.plist[1] =  7; outline((outlineStruct*)&ol);
+	ol.plist[0] =  7; ol.plist[1] =  9; outline((outlineStruct*)&ol);
+	ol.plist[0] =  9; ol.plist[1] = 11; outline((outlineStruct*)&ol);
+	ol.plist[0] = 11; ol.plist[1] =  1; outline((outlineStruct*)&ol);
+
+	ol.plist[0] =  2; ol.plist[1] =  4; outline((outlineStruct*)&ol);  // right side...
+	ol.plist[0] =  4; ol.plist[1] =  6; outline((outlineStruct*)&ol);
+	ol.plist[0] =  6; ol.plist[1] =  8; outline((outlineStruct*)&ol);
+	ol.plist[0] =  8; ol.plist[1] = 10; outline((outlineStruct*)&ol);
+	ol.plist[0] = 10; ol.plist[1] = 12; outline((outlineStruct*)&ol);
+	ol.plist[0] = 12; ol.plist[1] =  2; outline((outlineStruct*)&ol);
+
+	ol.plist[0] =  1; ol.plist[1] =  2; outline((outlineStruct*)&ol);  // connect from 
+	ol.plist[0] =  3; ol.plist[1] =  4; outline((outlineStruct*)&ol);  //   front to back...
+	ol.plist[0] =  5; ol.plist[1] =  6; outline((outlineStruct*)&ol);
+	ol.plist[0] =  7; ol.plist[1] =  8; outline((outlineStruct*)&ol);
+	ol.plist[0] =  9; ol.plist[1] = 10; outline((outlineStruct*)&ol);
+	ol.plist[0] = 11; ol.plist[1] = 12; outline((outlineStruct*)&ol);
+
+	instanceRestore();
+
+}

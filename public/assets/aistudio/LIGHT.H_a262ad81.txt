@@ -1,0 +1,31 @@
+/*
+
+LIGHT.C - MRGL polygon lighting model
+
+Revision History:
+
+08/18/95	MR	Initial Version
+
+*/
+
+#ifndef __LIGHT__
+#define __LIGHT__
+
+#define	LIGHT_MODEL_DIFFUSE	0
+#define	LIGHT_MODEL_SPECULAR	1
+
+extern void	initLight();
+extern void	killLight();
+
+extern int	lightCalc(int x,int y,int z);
+extern int	lightCalcDiffuse(int x,int y,int z);
+extern void	setAmbientLight(int a);
+extern int	getAmbientLight();
+extern void	setLightSourceVector(int x,int y,int z);
+extern int	lightCalcSpec(point *p,point *n);
+extern void	setVertexLight(int i,point *n);
+extern void	setLightModel(int t = LIGHT_MODEL_SPECULAR);
+extern void	setLightConstants(int kd = 0x10000,int ks = 0x10000);
+
+#endif
+

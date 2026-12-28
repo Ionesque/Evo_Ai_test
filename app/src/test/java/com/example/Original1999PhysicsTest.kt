@@ -1,0 +1,690 @@
+package com.example
+
+import com.example.data.GroundTypes
+import com.example.data.SimAntenna
+import com.example.data.SimAntennaState
+import com.example.data.SimBox3D
+import com.example.data.SimBoxTypes
+import com.example.data.SimDriverHead
+import com.example.data.SimDriverHeadState
+import com.example.data.SimLight
+import com.example.data.SimMath
+import com.example.data.SimTireModel
+import com.example.data.SimTruckSpecs
+import com.example.data.SimVehicleDefaults
+import com.example.data.SimWeather
+import com.example.data.SkidList
+import com.example.data.SkidMarkTracker
+import com.example.data.TruckDriveInput
+import com.example.data.TruckDrivePhysics
+import com.example.data.TruckLightingState
+import com.example.data.TruckPhysicsProfile
+import com.example.model.EngineAspiration
+import com.example.model.EvoTrackData
+import com.example.model.EvoTruckSpec
+import com.example.model.SlipDiffType
+import com.example.model.TerrainSurfaceMode
+import com.example.model.TimeOfDay
+import com.example.model.TrackCollisionBox
+import com.example.model.TrackTerrainData
+import com.example.model.TransferCaseType
+import com.example.model.Vec3
+import com.example.model.WeatherType
+import com.example.parser.EvoSitTrackParser
+import com.example.parser.TrackAndTruckParser
+import com.example.render.EndlessTerrainBuilder
+import com.example.render.TerrainSplineProcessor
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sqrt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Original1999PhysicsTest {
+
+  private fun makeSyntheticTrack(gridSize: Int = 16, waterHeightFt: Float? = null): EvoTrackData {
+    val heights = FloatArray(gridSize * gridSize)
+    var minH = Float.POSITIVE_INFINITY
+    var maxH = Float.NEGATIVE_INFINITY
+    for (z in 0 until gridSize) {
+      for (x in 0 until gridSize) {
+        val h = 10f + 4f * kotlin.math.sin(x * 0.55f) + 3f * kotlin.math.cos(z * 0.55f)
+        heights[z * gridSize + x] = h
+        if (h < minH) minH = h
+        if (h > maxH) maxH = h
+      }
+    }
+    val terrain =
+      TrackTerrainData(
+        gridSize = gridSize,
+        tileSizeFt = 32f,
+        heightMapFt = heights,
+        minHeightFt = minH,
+        maxHeightFt = maxH,
+        clrIndices = null,
+        sdwIndices = null,
+        texEntries = emptyList(),
+        baseTextureCount = 0,
+        shadowTextureCount = 0,
+      )
+    return EvoTrackData(
+      name = "Test",
+      formatLabel = "Test",
+      heightmapName = null,
+      groundTextureName = null,
+      skyboxName = null,
+      sunColor = null,
+      fogColor = null,
+      fogDistance = null,
+      terrainGridSize = gridSize,
+      terrainScaleXZ = 32f,
+      terrainScaleY = 1f,
+      heights = heights,
+      hasRealHeightmap = true,
+      placedObjects = emptyList(),
+      waypoints = emptyList(),
+      metadataPairs = emptyList(),
+      terrainData = terrain,
+      sitVersion = 3,
+      waterHeightFt = waterHeightFt,
+    )
+  }
+
+  @Test
+  fun simMath_wrapAndClampedInverseTrig() {
+    assertEquals(0f, SimMath.wrapPi(SimMath.TWO_PI_F * 3f), 1e-4f)
+    assertTrue(SimMath.wrapPi(4.0f) in -SimMath.PI_F..SimMath.PI_F)
+    assertTrue(SimMath.wrap2Pi(-0.5f) in 0f..SimMath.TWO_PI_F)
+    assertEquals(SimMath.PI_OVER_TWO_F, SimMath.simAsin(5f), 1e-4f)
+    assertEquals(-SimMath.PI_OVER_TWO_F, SimMath.simAsin(-5f), 1e-4f)
+    assertEquals(0f, SimMath.simAcos(5f), 1e-4f)
+    assertEquals(SimMath.PI_F, SimMath.simAcos(-5f), 1e-4f)
+    assertEquals(SimMath.PI_F, SimMath.simAtan2(0f, -1f), 1e-4f)
+    assertEquals(0f, SimMath.simAtan2(0f, 1f), 1e-4f)
+    assertEquals(SimMath.PI_OVER_TWO_F, SimMath.simAtan2(2f, 0f), 1e-4f)
+    assertEquals(-SimMath.PI_OVER_TWO_F, SimMath.simAtan2(-2f, 0f), 1e-4f)
+  }
+
+  @Test
+  fun groundCpp_uvInsetAndClrMasking() {
+    assertEquals(0.025f / 256f, EndlessTerrainBuilder.computeAtlasUvInset(256, 3), 1e-7f)
+    assertEquals(2f / 256f, EndlessTerrainBuilder.computeAtlasUvInset(64, 1), 1e-7f)
+    assertEquals(8f / 256f, EndlessTerrainBuilder.computeAtlasUvInset(64, 3), 1e-7f)
+
+    val grid = 16
+    val rawBytes = ByteArray(grid * grid * 2)
+    val clrBytes = ByteArray(grid * grid * 2)
+    // Encode value 0x3025 (rotation/flag upper nibble 0x3 + texture index 0x025)
+    for (i in 0 until grid * grid) {
+      clrBytes[i * 2] = 0x25.toByte()
+      clrBytes[i * 2 + 1] = 0x30.toByte()
+    }
+    val evoTerrain = EvoSitTrackParser.buildTerrainData(rawBytes, clrBytes, null, null, sitVersion = 3)
+    assertNotNull(evoTerrain)
+    assertEquals(0x0025, evoTerrain!!.clrIndexAt(0, 0))
+
+    val mtmTerrain = EvoSitTrackParser.buildTerrainData(rawBytes, clrBytes, null, null, sitVersion = 2)
+    assertNotNull(mtmTerrain)
+    assertEquals(0x3025, mtmTerrain!!.clrIndexAt(0, 0))
+  }
+
+  @Test
+  fun groundCpp_subTileParityAndNormalHeightMatch() {
+    val track = makeSyntheticTrack(gridSize = 16, waterHeightFt = 12f)
+    val terrain = track.terrainData!!
+
+    // Check normal is unit length and matches height sampling
+    val nh =
+      TerrainSplineProcessor.sampleNormalAndHeight(
+        terrain = terrain,
+        tileX = 4.375f,
+        tileZ = 5.625f,
+        requestedMode = TerrainSurfaceMode.SPLINE_EVO,
+        sitVersion = 3,
+      )
+    val hOnly =
+      TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrain,
+        tileX = 4.375f,
+        tileZ = 5.625f,
+        requestedMode = TerrainSurfaceMode.SPLINE_EVO,
+        sitVersion = 3,
+      )
+    assertEquals(hOnly, nh.heightFt, 1e-5f)
+    val len = sqrt(nh.nx * nh.nx + nh.ny * nh.ny + nh.nz * nh.nz)
+    assertEquals(1f, len, 1e-3f)
+
+    // Verify frozen water clamping returns flat (0, 1, 0) normal
+    val frozen =
+      TerrainSplineProcessor.sampleNormalAndHeight(
+        terrain = terrain,
+        tileX = 4.2f,
+        tileZ = 4.2f,
+        frozenWaterHeightFt = 50f,
+      )
+    assertEquals(50f, frozen.heightFt, 1e-5f)
+    assertEquals(0f, frozen.nx, 1e-5f)
+    assertEquals(1f, frozen.ny, 1e-5f)
+    assertEquals(0f, frozen.nz, 1e-5f)
+
+    // Verify rayWorldIntersection detects ground hit & misses sky
+    assertTrue(
+      TerrainSplineProcessor.rayWorldIntersection(
+        terrain,
+        128f, 40f, 128f,
+        128f, -10f, 128f,
+      ),
+    )
+    assertNull(
+      TerrainSplineProcessor.rayWorldIntersectionPos(
+        terrain,
+        128f, 100f, 128f,
+        160f, 95f, 128f,
+      ),
+    )
+  }
+
+  @Test
+  fun groundCpp_snowForcesCanLeaveTracksAndFrozenIce() {
+    val cementClear = GroundTypes.resolveActions(GroundTypes.GROUND_CEMENT, WeatherType.CLEAR)
+    assertTrue(cementClear.canLeaveSkid)
+    assertTrue(!cementClear.canLeaveTracks)
+
+    val cementSnow = GroundTypes.resolveActions(GroundTypes.GROUND_CEMENT, WeatherType.SNOW)
+    assertTrue(cementSnow.canLeaveTracks)
+
+    val mudDepth = GroundTypes.resolveActions(GroundTypes.GROUND_MUD * 100 + 20, WeatherType.CLEAR)
+    assertEquals(GroundTypes.GROUND_MUD, mudDepth.groundType)
+    assertEquals(10, mudDepth.depth) // halved for 4x4 Evo tires
+
+    val frozen = GroundTypes.resolveActions(GroundTypes.GROUND_WATER, WeatherType.SNOW, isOnFrozenWater = true)
+    assertEquals(GroundTypes.GROUND_ICE, frozen.groundType)
+    assertTrue(frozen.canLeaveTracks)
+  }
+
+  @Test
+  fun simAntenna_bendsAndClampsAt40Degrees() {
+    var st = SimAntennaState()
+    // Strong sustained forward acceleration + speed should bend Z angle and clamp cleanly at <= 40°
+    repeat(60) {
+      st = SimAntenna.step(st, bvelX = 0f, bvelZ = 120f, baccX = 0f, baccZ = 1500f, dtSec = 0.016f)
+      assertTrue(abs(st.angPosX) <= SimAntennaState.MAX_ANGLE_RAD + 1e-4f)
+      assertTrue(abs(st.angPosZ) <= SimAntennaState.MAX_ANGLE_RAD + 1e-4f)
+    }
+    assertTrue("Antenna should bend under accel + aero drag", abs(st.angPosZ) > 0.05f)
+    assertEquals(SimAntennaState.MAX_ANT_POINTS * 3, st.pointCoords.size)
+  }
+
+  @Test
+  fun simDriverHead_bobsTracksSteeringAndClampsAngles() {
+    var st = SimDriverHeadState()
+    repeat(10) {
+      st =
+        SimDriverHead.step(
+          state = st,
+          bvelZ = 50f + it * 15f,
+          baccX = 120f,
+          compFl = 0.5f,
+          compFr = 0.5f,
+          compRl = 0.5f,
+          compRr = 0.5f,
+          steeringAngleRad = 1.1f, // beyond 25° max
+          dtSec = 0.016f,
+        )
+    }
+    assertTrue("Head should bob downward when suspension compresses", st.offsetYFt < 0f)
+    assertEquals(SimDriverHeadState.YAW_MAX_RAD, st.angPosY, 1e-4f)
+    assertTrue(st.angPosX in SimDriverHeadState.PITCH_MIN_RAD..SimDriverHeadState.PITCH_MAX_RAD)
+    assertTrue(st.angPosZ in -SimDriverHeadState.ROLL_MAX_RAD..SimDriverHeadState.ROLL_MAX_RAD)
+  }
+
+  @Test
+  fun skidMarkTracker_emitsQuadsSplitsTeleportAndWrapsRingBuffer() {
+    val list = SkidList(maxQuads = 4)
+    val flat: (Float, Float) -> Float = { _, _ -> 10f }
+
+    // Initial touch
+    list.trackTire(0f, 0f, 10f, 1f, onGround = true, tireNum = 2, worldSpanFt = 512f, groundHeightFtAt = flat)
+    assertEquals(0, list.permanentQuadCount)
+
+    // Move > 1 ft to emit permanent quads and wrap past maxQuads=4
+    for (i in 1..6) {
+      list.trackTire(0f, i * 2f, 10f, 1f, onGround = true, tireNum = 2, worldSpanFt = 512f, groundHeightFtAt = flat)
+    }
+    assertEquals(4, list.permanentQuadCount)
+    assertTrue(list.isWrapped)
+
+    // Teleport > 16 ft must reset continuous ribbon instead of drawing huge stretched quad
+    list.trackTire(0f, 100f, 10f, 1f, onGround = true, tireNum = 2, worldSpanFt = 512f, groundHeightFtAt = flat)
+    val tracker = SkidMarkTracker(maxQuadsPerTire = 8)
+    assertTrue(tracker.snapshotQuads().isEmpty())
+  }
+
+  @Test
+  fun truckPhysics_wiresDrivetrainFieldsAndBodyDynamics() {
+    val track = makeSyntheticTrack(gridSize = 16)
+    val spec =
+      EvoTruckSpec(
+        name = "Turbo Evo",
+        horsepower = 300f,
+        torque = 340f,
+        dryWeight = 3600f,
+        transferCaseType = TransferCaseType.AWD_LSD,
+        frontSlipDiffType = SlipDiffType.LIMITED_SLIP,
+        rearSlipDiffType = SlipDiffType.SPOOL,
+        aspiration = EngineAspiration.TURBOCHARGED,
+        lowRangeRatio = 1.0f, // no low range
+        modelRef = null,
+        tireModelRef = null,
+        specs = emptyList(),
+      )
+    val profile = TruckPhysicsProfile.fromSpec(spec)
+    assertEquals("AWD", profile.driveTypeLabel)
+    assertTrue(!profile.hasLowRange)
+    assertEquals(1.0f, profile.lowRangeMultiplier, 1e-4f)
+    assertEquals(EngineAspiration.TURBOCHARGED, profile.aspiration)
+    assertEquals(SlipDiffType.SPOOL, profile.rearSlipDiffType)
+
+    var st = TruckDrivePhysics.initialStateForTrack(track)
+    repeat(30) {
+      st =
+        TruckDrivePhysics.step(
+          state = st,
+          input = TruckDriveInput(throttle = 1f, steer = 0.5f),
+          profile = profile,
+          track = track,
+          dtSec = 0.016f,
+        )
+    }
+    assertTrue("Truck should accelerate forward", st.bodyVelZ > 5f)
+    assertTrue("Turbo should build boost under throttle", st.turboBoost > 0f)
+    assertTrue("Driver head should track steering yaw", abs(st.driverHead.angPosY) > 0.01f)
+  }
+
+  @Test
+  fun simMathH_unitAndFixedPointConversions() {
+    assertEquals(60f, SimMath.fpsToMph(SimMath.mphToFps(60f)), 1e-3f)
+    assertEquals(100f, SimMath.fpsToKph(SimMath.kphToFps(100f)), 1e-3f)
+    assertEquals(55f, SimMath.kphToMph(SimMath.mphToKph(55f)), 1e-3f)
+    assertEquals(12.5f, SimMath.fxd8ToFlt(SimMath.fltToFxd8(12.5f)), 1e-3f)
+    assertEquals(3.25f, SimMath.fxd16ToFlt(SimMath.fltToFxd16(3.25f)), 1e-4f)
+    assertEquals(9f, SimMath.simMax(3f, 9f), 1e-5f)
+    assertEquals(3f, SimMath.simMin(3f, 9f), 1e-5f)
+  }
+
+  @Test
+  fun simTireModel_slipLookupInertiaDiffAndShiftSpeed() {
+    // Zero, peak, symmetry, and out-of-range clamping
+    assertEquals(0f, SimTireModel.slipLookup(0f), 1e-4f)
+    assertEquals(-1.0f, SimTireModel.slipLookup(0.3491f), 1e-3f)
+    assertEquals(1.0f, SimTireModel.slipLookup(-0.3491f), 1e-3f)
+    assertEquals(0f, SimTireModel.slipLookup(10f), 1e-4f)
+
+    // Effective inertia increases with gear/final ratio
+    val lowGearI = SimTireModel.effectiveInertia(3.58f, 4.10f)
+    val highGearI = SimTireModel.effectiveInertia(0.81f, 4.10f)
+    assertTrue(lowGearI > highGearI && highGearI > 11f)
+
+    // Wheelspin increases when drive force exceeds critical traction, decays otherwise
+    val spun =
+      SimTireModel.stepSlipRatio(
+        prevSlipRatio = 0f,
+        rawDriveForce = 4500f,
+        maxForce = 1800f,
+        maxCF = 0.5f,
+        bodySpeedMag = 5f,
+        effInertia = 40f,
+        onGround = true,
+        dtSec = 0.05f,
+      )
+    assertTrue("Excess torque should spin wheel", spun > 0f)
+    val decayed =
+      SimTireModel.stepSlipRatio(
+        prevSlipRatio = 25f,
+        rawDriveForce = 100f,
+        maxForce = 1800f,
+        maxCF = 1.0f,
+        bodySpeedMag = 20f,
+        effInertia = 40f,
+        onGround = true,
+        dtSec = 0.05f,
+      )
+    assertTrue("Low torque should decay slip ratio", decayed < 25f)
+
+    // Differential torque transfer: open (1), LSD (2), locked (0)
+    val (openL, openR) = SimTireModel.deltaTorqueTransfer(1, 0f, 0f, 1200f, 800f)
+    assertTrue("Open diff shifts torque away from higher-force side", openL < 0.5f && openR > 0.5f)
+    assertEquals(1.0f, openL + openR, 1e-4f)
+
+    val (lsdL, lsdR) = SimTireModel.deltaTorqueTransfer(2, 40f, 10f, 1000f, 1000f)
+    assertTrue("LSD shifts torque away from faster-spinning wheel", lsdL < 0.5f && lsdR > 0.5f)
+    assertEquals(1.0f, lsdL + lsdR, 1e-4f)
+
+    val (lockL, lockR) = SimTireModel.deltaTorqueTransfer(0, 80f, 0f, 2000f, 100f)
+    assertEquals(0.5f, lockL, 1e-4f)
+    assertEquals(0.5f, lockR, 1e-4f)
+
+    // Shift speed MPH & wheelspin angular velocity
+    val mph = SimTireModel.shiftSpeedMph(1.6f, 5000f, 1.0f, 4.10f)
+    assertTrue("Shift speed should be realistic", mph in 60f..140f)
+    val omegaNoSlip = SimTireModel.wheelSpinOmegaRadPerSec(32f, 1.6f, 0f)
+    val omegaSlip = SimTireModel.wheelSpinOmegaRadPerSec(32f, 1.6f, 20f)
+    assertEquals(20f, omegaNoSlip, 1e-4f)
+    assertEquals(26f, omegaSlip, 1e-4f)
+  }
+
+  @Test
+  fun simC_exactGroundWeatherAndTireCutCfAndSkidCap() {
+    assertEquals(1.0f, GroundTypes.resolveActions(GroundTypes.GROUND_CEMENT, WeatherType.CLEAR).gripScale, 1e-4f)
+    assertEquals(0.9f, GroundTypes.resolveActions(GroundTypes.GROUND_DIRT, WeatherType.CLEAR).gripScale, 1e-4f)
+    assertEquals(0.5f, GroundTypes.resolveActions(GroundTypes.GROUND_MUD, WeatherType.CLEAR).gripScale, 1e-4f)
+    assertEquals(0.3f, GroundTypes.resolveActions(GroundTypes.GROUND_ICE, WeatherType.CLEAR).gripScale, 1e-4f)
+    assertEquals(0.8f, GroundTypes.weatherCf(WeatherType.RAIN), 1e-4f)
+    assertEquals(0.6f, GroundTypes.weatherCf(WeatherType.SNOW), 1e-4f)
+    assertEquals(1.0f, GroundTypes.weatherCf(WeatherType.CLEAR), 1e-4f)
+    assertEquals(
+      0.9f * 0.8f,
+      GroundTypes.resolveActions(GroundTypes.GROUND_DIRT, WeatherType.RAIN).gripScale,
+      1e-4f,
+    )
+    assertEquals(1.0f, GroundTypes.groundTireCf(GroundTypes.GROUND_ICE, GroundTypes.TireCutType.STUD_CUT), 1e-4f)
+    assertEquals(0.6f, GroundTypes.groundTireCf(GroundTypes.GROUND_ICE, GroundTypes.TireCutType.SHALLOW_CUT), 1e-4f)
+    assertEquals(1.0f, GroundTypes.groundTireCf(GroundTypes.GROUND_MUD, GroundTypes.TireCutType.DEEP_CUT), 1e-4f)
+    assertEquals(25, SkidList.ORIGINAL_1999_MAX_SKID_QUAD)
+  }
+
+  @Test
+  fun envLgt_exactRgbColorsAndSubsteppingStability() {
+    assertEquals(Triple(1.0f, 192f / 255f, 180f / 255f), TruckLightingState.YELLOW_HEADLIGHT_TINT)
+    assertEquals(Triple(192f / 255f, 192f / 255f, 1.0f), TruckLightingState.BLUE_HEADLIGHT_TINT)
+    assertEquals(Triple(1.0f, 1.0f, 1.0f), TruckLightingState.FOG_LIGHT_TINT)
+
+    val parked =
+      TruckDrivePhysics.computeLightingState(
+        isBraking = false,
+        headlightsEnabled = true,
+        fogLightsInstalled = true,
+        drivingLightsInstalled = true,
+      )
+    assertEquals(0.5f, parked.tailLightIntensity, 1e-4f)
+    assertEquals(1.0f, parked.headlightIntensity, 1e-4f)
+    assertEquals(1.0f, parked.fogLightIntensity, 1e-4f)
+    assertEquals(TruckLightingState.BLUE_HEADLIGHT_TINT, parked.headlightTintRgb)
+
+    // Large dtSec (> 1/30 s) triggers DT_THRESHOLD substepping without NaN or blowup
+    val track = makeSyntheticTrack(gridSize = 16)
+    val profile = TruckPhysicsProfile.fromSpec(null)
+    val st =
+      TruckDrivePhysics.step(
+        state = TruckDrivePhysics.initialStateForTrack(track),
+        input = TruckDriveInput(throttle = 1f, steer = 0.25f),
+        profile = profile,
+        track = track,
+        dtSec = 0.08f,
+      )
+    assertTrue(st.speedFtPerSec.isFinite() && st.speedFtPerSec > 0f)
+    assertTrue(st.leftTorquePct + st.rightTorquePct in 0.99f..1.01f)
+  }
+
+  @Test
+  fun vehicleH_defaultsDiffCodesGearInertiaAndGroundHConstants() {
+    // Exact VEHICLE.H ESlipDiffType order (0=Locked, 1=Open, 2=Limited)
+    assertEquals(SlipDiffType.SPOOL, SlipDiffType.fromCode(0))
+    assertEquals(SlipDiffType.OPEN, SlipDiffType.fromCode(1))
+    assertEquals(SlipDiffType.LIMITED_SLIP, SlipDiffType.fromCode(2))
+
+    // Exact VEHICLE.CPP defaults & helper formulas
+    assertEquals(1.9f, SimVehicleDefaults.TIRE_RADIUS_FT, 1e-4f)
+    assertEquals(1.5f, SimVehicleDefaults.TORQUE_BOOST, 1e-4f)
+    assertEquals(2.685f, SimVehicleDefaults.CG_HEIGHT_FT, 1e-4f)
+    assertEquals(1.3f, SimVehicleDefaults.gearInertiaForGearIndex(-1), 1e-4f)
+    assertEquals(1.1f, SimVehicleDefaults.gearInertiaForGearIndex(1), 1e-4f)
+    assertEquals(0.1f, SimVehicleDefaults.gearInertiaForGearIndex(6), 1e-4f)
+    assertEquals(350f, SimVehicleDefaults.dampingCoeffForSpringRate(10000f), 1e-3f)
+
+    val lights = SimVehicleDefaults.groundLightParams(drivingLights = true, fogLightsBushBar = true, fogLightsRoof = true)
+    assertEquals(5.0f, lights.intensity, 1e-4f)
+    assertEquals(200.0f, lights.falloffFt, 1e-4f)
+    assertEquals(100.0f, lights.fovDeg, 1e-4f)
+
+    // Verify TrackAndTruckParser reads xm.gearInertia[]
+    val trkText =
+      """
+      version
+      5
+      truckName
+      Test Truck
+      xm.maxGear
+      9
+      xm.gearInertia[]
+      0.0
+      1.45
+      0.0
+      1.22
+      0.95
+      0.75
+      0.55
+      0.35
+      0.15
+      faxle.slipDiffType
+      2
+      raxle.slipDiffType
+      0
+      """.trimIndent()
+    val parsed = TrackAndTruckParser.parseTruckSpec("test.trk", trkText)
+    assertEquals(9, parsed.gearInertias.size)
+    assertEquals(1.22f, SimVehicleDefaults.gearInertiaForGearIndex(1, parsed.gearInertias), 1e-4f)
+    assertEquals(SlipDiffType.LIMITED_SLIP, parsed.frontSlipDiffType)
+    assertEquals(SlipDiffType.SPOOL, parsed.rearSlipDiffType)
+
+    // GROUND.H constants
+    assertEquals(2047, GroundTypes.MAX_ALT)
+    assertEquals(32, GroundTypes.ALT_SCALE)
+    assertEquals(128, GroundTypes.ALT_SCALE_WATER)
+    assertEquals(11, GroundTypes.GROUND_WRAP_SHIFT)
+    assertEquals(3, GroundTypes.SCRUB_DENSE)
+  }
+
+  @Test
+  fun boxH_andBox3D_collidabilityAndRayIntersection() {
+    assertTrue(!SimBoxTypes.isCollidable(SimBoxTypes.BOX_CHECKPOINT))
+    assertTrue(!SimBoxTypes.isCollidable(SimBoxTypes.BOX_NON_COLLIDE))
+    assertTrue(!SimBoxTypes.isCollidable(SimBoxTypes.BOX_NON_COLLIDE_FACING))
+    assertTrue(!SimBoxTypes.isCollidable(SimBoxTypes.BOX_TREASURE))
+    assertTrue(SimBoxTypes.isCollidable(SimBoxTypes.BOX_DEFAULT))
+    assertTrue(SimBoxTypes.isCollidable(SimBoxTypes.BOX_BARRICADE))
+
+    val box = SimBox3D(min = Vec3(-2f, -2f, -2f), max = Vec3(2f, 2f, 2f))
+    assertTrue(box.contains(Vec3(0f, 0f, 0f)))
+    assertTrue(!box.contains(Vec3(3f, 0f, 0f)))
+    assertEquals(Vec3(2f, 1f, -2f), box.closestPoint(Vec3(5f, 1f, -4f)))
+    assertTrue(box.intersectSphere(Vec3(3f, 0f, 0f), 1.1f))
+    assertTrue(!box.intersectSphere(Vec3(3f, 0f, 0f), 0.9f))
+    assertTrue(box.intersects(SimBox3D(Vec3(1f, 1f, 1f), Vec3(4f, 4f, 4f))))
+
+    val hit = box.rayIntersect(p = Vec3(-6f, 0f, 0f), delta = Vec3(10f, 0f, 0f))
+    assertNotNull(hit)
+    assertEquals(0.4f, hit!!.t, 1e-4f)
+    assertEquals(-1f, hit.nx, 1e-4f)
+    assertNull(box.rayIntersect(p = Vec3(-6f, 5f, 0f), delta = Vec3(10f, 0f, 0f)))
+
+    // Ensure BOX_CHECKPOINT does not block the truck in TruckDrivePhysics.step
+    val base = makeSyntheticTrack(gridSize = 16)
+    val startTile = 8f
+    val startZFt = startTile * 32f
+    val startXFt = startTile * 32f
+    val groundY = TerrainSplineProcessor.sampleSubdividedHeightFt(base.terrainData!!, startTile, startTile)
+    val triggerTrack =
+      base.copy(
+        collisionBoxes =
+          listOf(
+            TrackCollisionBox(
+              index = 1,
+              x = startXFt,
+              y = groundY,
+              z = startZFt - 2f,
+              lengthFt = 12f,
+              widthFt = 12f,
+              heightFt = 12f,
+              yawDeg = 0f,
+              pitchDeg = 0f,
+              rollDeg = 0f,
+              boxType = SimBoxTypes.BOX_CHECKPOINT,
+            ),
+          ),
+      )
+    val stTrigger =
+      TruckDrivePhysics.step(
+        state = TruckDrivePhysics.initialStateForTrack(triggerTrack),
+        input = TruckDriveInput(throttle = 1f),
+        profile = TruckPhysicsProfile.fromSpec(null),
+        track = triggerTrack,
+        dtSec = 0.016f,
+      )
+    assertTrue("Checkpoint trigger box must not collide", !stTrigger.isColliding)
+
+    val solidTrack = triggerTrack.copy(collisionBoxes = triggerTrack.collisionBoxes.map { it.copy(boxType = SimBoxTypes.BOX_DEFAULT) })
+    val stSolid =
+      TruckDrivePhysics.step(
+        state = TruckDrivePhysics.initialStateForTrack(solidTrack),
+        input = TruckDriveInput(throttle = 1f),
+        profile = TruckPhysicsProfile.fromSpec(null),
+        track = solidTrack,
+        dtSec = 0.016f,
+      )
+    assertTrue("Default solid box must collide", stSolid.isColliding)
+  }
+
+  @Test
+  fun weatherCpp_lightingFogUvAndAudioParity() {
+    assertEquals(0.35f, SimWeather.ambientLight(TimeOfDay.DAY), 1e-4f)
+    assertEquals(0.10f, SimWeather.ambientLight(TimeOfDay.DUSK), 1e-4f)
+    assertEquals(0.05f, SimWeather.ambientLight(TimeOfDay.NIGHT), 1e-4f)
+    assertEquals(1f / 255f, SimWeather.ambientLight(TimeOfDay.PITCH_BLACK), 1e-5f)
+
+    assertEquals(0.65f, SimWeather.lightScalar(TimeOfDay.DAY), 1e-4f)
+    assertEquals(0.50f, SimWeather.lightScalar(TimeOfDay.DUSK), 1e-4f)
+    assertEquals(0.25f, SimWeather.lightScalar(TimeOfDay.NIGHT), 1e-4f)
+
+    assertEquals(0, SimWeather.wouldLightsShowUp(TimeOfDay.DAY, WeatherType.CLEAR))
+    assertEquals(1, SimWeather.wouldLightsShowUp(TimeOfDay.DAY, WeatherType.RAIN))
+    assertEquals(1, SimWeather.wouldLightsShowUp(TimeOfDay.DUSK, WeatherType.CLEAR))
+    assertEquals(2, SimWeather.wouldLightsShowUp(TimeOfDay.NIGHT, WeatherType.CLEAR))
+    assertEquals(2, SimWeather.wouldLightsShowUp(TimeOfDay.PITCH_BLACK, WeatherType.SNOW))
+
+    val rainFog = SimWeather.fogColorRgb(TimeOfDay.DAY, WeatherType.RAIN)
+    assertEquals((72f * 0.65f) / 255f, rainFog.first, 1e-4f)
+    assertEquals((74f * 0.65f) / 255f, rainFog.third, 1e-4f)
+
+    val (fogStart, fogEnd) = SimWeather.fogDistanceFt(WeatherType.FOG, visibilityTiles = 30f)
+    assertEquals(0f, fogStart, 1e-4f)
+    assertEquals(320f, fogEnd, 1e-3f)
+    val (denseStart, denseEnd) = SimWeather.fogDistanceFt(WeatherType.DENSE_FOG, visibilityTiles = 30f)
+    assertEquals(0f, denseStart, 1e-4f)
+    assertEquals(160f, denseEnd, 1e-3f)
+    val (_, underEnd) = SimWeather.fogDistanceFt(WeatherType.CLEAR, visibilityTiles = 30f, underwater = true)
+    assertEquals(96f, underEnd, 1e-3f)
+
+    val flake0 = SimWeather.snowFlakeUvInset(0)
+    assertEquals(8f / 256f, flake0[0], 1e-5f)
+    assertEquals(56f / 256f, flake0[2], 1e-5f)
+    assertEquals(0.6f, SimWeather.rainAudioPitch(underwater = true), 1e-4f)
+    assertEquals(1.0f, SimWeather.rainAudioPitch(underwater = false), 1e-4f)
+    assertEquals(200, SimWeather.RETAIL_MAX_PRECIP)
+    assertEquals(160f, SimWeather.RAIN_FALL_SPEED_FT_S, 1e-4f)
+    assertEquals(80f, SimWeather.SNOW_FALL_SPEED_FT_S, 1e-4f)
+  }
+
+  @Test
+  fun lightC_diffuseSpecularThresholdAndMrglLookup() {
+    // Directly lit surface (normal opposing light vector) -> full 1.0 diffuse
+    val fullDiff = SimLight.calcDiffuse(0f, 1f, 0f, 0f, -1f, 0f, ambient = 0.2f)
+    assertEquals(1.0f, fullDiff, 1e-4f)
+
+    // Back-lit surface -> ambient floor only
+    val ambOnly = SimLight.calcDiffuse(0f, 1f, 0f, 0f, 1f, 0f, ambient = 0.2f)
+    assertEquals(0.2f, ambOnly, 1e-4f)
+
+    // Reflection vector r = (0, -1, 0); view vector opposing r (0, +1, 0) triggers specular spike
+    val specPeak =
+      SimLight.calcLight(
+        nx = 0f, ny = 1f, nz = 0f,
+        lx = 0f, ly = -1f, lz = 0f,
+        vx = 0f, vy = 1f, vz = 0f,
+        ambient = 0.5f,
+        model = SimLight.LIGHT_MODEL_SPECULAR,
+      )
+    assertTrue("Aligned view/reflection should produce specular highlight", specPeak > 1.5f)
+
+    // Sub-threshold specular angle returns diffuse only (1.0)
+    val subThresh =
+      SimLight.calcLight(
+        nx = 0f, ny = 1f, nz = 0f,
+        lx = 0f, ly = -1f, lz = 0f,
+        vx = 0.8f, vy = 0.6f, vz = 0f,
+        ambient = 0.5f,
+        model = SimLight.LIGHT_MODEL_SPECULAR,
+      )
+    assertEquals(1.0f, subThresh, 1e-4f)
+
+    // MRGL lookup index at 1.0 intensity: 65536 / 16 + 0x100 = 4352
+    assertEquals(4352, SimLight.toMrglLookupIndex(1.0f))
+  }
+
+  @Test
+  fun truckC_lightOffsetsFogTexturesStockPartsAndDimensions() {
+    // Detail level & light type enums
+    assertEquals(3, SimTruckSpecs.MAX_TRUCK_DETAIL_LEVELS)
+    assertEquals(0, SimTruckSpecs.DETAIL_LOW)
+    assertEquals(2, SimTruckSpecs.DETAIL_HIGH)
+    assertEquals(0, SimTruckSpecs.TRUCK_LIGHT_HEAD)
+    assertEquals(1, SimTruckSpecs.TRUCK_LIGHT_BRAKE)
+    assertEquals(5, SimTruckSpecs.TRUCK_LIGHT_REVERSE)
+
+    // Anti-z-fighting offsets from TRUCK.C::setupTruckModelLightParts()
+    assertEquals(Vec3(0.0f, 0.0f, -0.04f), SimTruckSpecs.lightPartOffset("LIGHTBC"))
+    assertEquals(Vec3(-0.02f, 0.0f, -0.04f), SimTruckSpecs.lightPartOffset("lightbl"))
+    assertEquals(Vec3(0.02f, 0.0f, -0.04f), SimTruckSpecs.lightPartOffset("LIGHTBR"))
+    assertEquals(Vec3(0.0f, 0.0f, 0.02f), SimTruckSpecs.lightPartOffset("LIGHTFL"))
+    assertEquals(Vec3(0.0f, 0.0f, 0.02f), SimTruckSpecs.lightPartOffset("LIGHTFR"))
+    assertEquals(Vec3(-0.02f, 0.0f, 0.04f), SimTruckSpecs.lightPartOffset("LIGHTHL"))
+    assertEquals(Vec3(0.02f, 0.0f, 0.04f), SimTruckSpecs.lightPartOffset("LIGHTHR"))
+    assertEquals(Vec3(-0.02f, 0.0f, -0.04f), SimTruckSpecs.lightPartOffset("LIGHTRL"))
+    assertEquals(Vec3(0.02f, 0.0f, -0.04f), SimTruckSpecs.lightPartOffset("LIGHTRR"))
+    assertEquals(Vec3(0.0f, 0.0f, 0.0f), SimTruckSpecs.lightPartOffset("BODY"))
+
+    // Fog sprite selection & radius scaling
+    assertEquals("FogS.raw", SimTruckSpecs.fogLightTextureForAspect(4.0f / 3.0f))
+    assertEquals("FogR.raw", SimTruckSpecs.fogLightTextureForAspect(1.0f))
+    assertEquals(1.5f, SimTruckSpecs.fogLightRadiusFt(1.0f), 1e-4f)
+
+    // Headlight & brakelight default specs
+    assertEquals(75.0f, SimTruckSpecs.HEADLIGHT_CONE_LENGTH_FT, 1e-4f)
+    assertEquals(0.65f, SimTruckSpecs.HEADLIGHT_MODEL_CONE_BASE_RADIUS_FT, 1e-4f)
+    assertEquals(11.0f, SimTruckSpecs.HEADLIGHT_CONE_RIM_RADIUS_FT, 1e-4f)
+    assertEquals(-10.0f, SimTruckSpecs.HEADLIGHT_PITCH_DEG, 1e-4f)
+    assertEquals("lgtcnew1.raw", SimTruckSpecs.HEADLIGHT_CONE_TEXTURE)
+    assertEquals("lgtsrcw1.raw", SimTruckSpecs.HEADLIGHT_SOURCE_TEXTURE)
+    assertEquals("lgtcner1.raw", SimTruckSpecs.BRAKELIGHT_CONE_TEXTURE)
+    assertEquals("lgtsrcr1.raw", SimTruckSpecs.BRAKELIGHT_SOURCE_TEXTURE)
+
+    // Stock body part visibility (21 stock parts + high-detail interior parts)
+    assertEquals(21, SimTruckSpecs.STOCK_BODY_PARTS.size)
+    assertTrue(SimTruckSpecs.isStockPartVisible("BODY", SimTruckSpecs.DETAIL_HIGH))
+    assertTrue(SimTruckSpecs.isStockPartVisible("COCKPIT", SimTruckSpecs.DETAIL_HIGH))
+    assertFalse(SimTruckSpecs.isStockPartVisible("COCKPIT", SimTruckSpecs.DETAIL_MEDIUM))
+    assertTrue(SimTruckSpecs.isStockPartVisible("BODYL", SimTruckSpecs.DETAIL_LOW))
+    assertFalse(SimTruckSpecs.isStockPartVisible("BODY", SimTruckSpecs.DETAIL_LOW))
+
+    // Dimension formulas including MTM1 width==4.0 correction
+    assertEquals(13.5f, SimTruckSpecs.totalLengthFt(-6.0f, 7.0f, 5.6f, -4.0f, 1.9f), 1e-4f)
+    assertEquals(11.0f, SimTruckSpecs.totalWidthFt(4.0f, 4.0f, truckVersion = 1), 1e-4f)
+    assertEquals(12.0f, SimTruckSpecs.totalWidthFt(4.0f, 4.0f, truckVersion = 2), 1e-4f)
+    assertEquals(9.9f, SimTruckSpecs.totalHeightFt(4.0f, -4.0f, 1.9f), 1e-4f)
+    assertEquals(9.67f, SimTruckSpecs.wheelbaseFt(5.67f, -4.0f), 1e-4f)
+  }
+}

@@ -206,11 +206,14 @@ data class TrackTerrainData(
 
   fun isShadowed(tx: Int, tz: Int): Boolean {
     val idx = sdwIndexAt(tx, tz)
-    return idx != UNSHADOWED_MARKER && idx in texEntries.indices
+    return idx != UNSHADOWED_MARKER && idx != FULL_GROUND_SHADOW && idx in texEntries.indices
   }
+
+  fun isFullShadow(tx: Int, tz: Int): Boolean = sdwIndexAt(tx, tz) == FULL_GROUND_SHADOW
 
   companion object {
     const val UNSHADOWED_MARKER = 32768
+    const val FULL_GROUND_SHADOW = 0xFFFF
   }
 }
 
@@ -374,10 +377,11 @@ data class TruckLightDef(
   }
 }
 
+/** Matches `VEHICLE.H::ESlipDiffType` (0=Locked, 1=Open, 2=Limited) and `SIM.C::deltaTorqueTrans`. */
 enum class SlipDiffType(val code: Int, val label: String, val shortLabel: String) {
-  OPEN(0, "0: Open", "Open"),
-  LIMITED_SLIP(1, "1: Limited Slip", "LSD"),
-  SPOOL(2, "2: Spool", "Spool"),
+  SPOOL(0, "0: Locked / Spool", "Spool"),
+  OPEN(1, "1: Open", "Open"),
+  LIMITED_SLIP(2, "2: Limited Slip", "LSD"),
   SELECTABLE(3, "3: Selectable", "Select"),
   BRAKE_TRACTION_CONTROL(4, "4: Open + Brake TCS", "TCS");
 
@@ -445,6 +449,7 @@ data class EvoTruckSpec(
   val maxCompressionFt: Float = 1.25f,
   val tireCorneringGrip: Float = 1.75f,
   val gearRatios: List<Float> = emptyList(),
+  val gearInertias: List<Float> = emptyList(),
   val finalDriveRatio: Float = 4.10f,
   val axleRatio: Float = 1.0f,
   val lowRangeRatio: Float = 2.12f,

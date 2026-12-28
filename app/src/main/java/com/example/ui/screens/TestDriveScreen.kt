@@ -114,6 +114,7 @@ fun TestDriveScreen(
   onChangeSnowFlakeCount: (Int) -> Unit,
   onToggleCameraCulling: () -> Unit,
   onResetGraphicsDefaults: () -> Unit,
+  skidMarks: com.example.data.SkidMarkTracker? = null,
   modifier: Modifier = Modifier,
 ) {
   val truckItems =
@@ -212,6 +213,12 @@ fun TestDriveScreen(
             headlightsEnabled = uiState.driveHeadlightsEnabled,
             fogLightsInstalled = uiState.truckAssembly?.fogLightsInstalled == true,
             drivingLightsInstalled = uiState.truckAssembly?.drivingLightsInstalled == true,
+            antennaPitchDeg = driveState.antenna.angPosZ * com.example.data.SimMath.RAD_TO_DEG,
+            antennaRollDeg = -driveState.antenna.angPosX * com.example.data.SimMath.RAD_TO_DEG,
+            driverHeadPitchDeg = driveState.driverHead.pitchDeg,
+            driverHeadYawDeg = driveState.driverHead.yawDeg,
+            driverHeadRollDeg = driveState.driverHead.rollDeg,
+            driverHeadOffsetYModel = driveState.driverHead.offsetYFt,
           ),
         chaseCameraEnabled = uiState.driveChaseCameraEnabled,
         skyboxProjection = uiState.skyboxProjection,
@@ -221,6 +228,8 @@ fun TestDriveScreen(
         rainDropCount = uiState.rainDropCount,
         snowFlakeCount = uiState.snowFlakeCount,
         weatherTextures = uiState.weatherSpriteTextures,
+        skidMarks = skidMarks,
+        skidMarksVersion = uiState.skidMarksVersion,
         modifier = Modifier.fillMaxSize().testTag("drive_gl_viewport"),
       )
     }

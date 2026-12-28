@@ -449,6 +449,7 @@ object EvoSitTrackParser {
     clrBytes: ByteArray?,
     sdwBytes: ByteArray?,
     texTable: TexTableResult?,
+    sitVersion: Int = 3,
   ): TrackTerrainData? {
     if (rawBytes == null || rawBytes.size < 128) return null
     val sampleCount = rawBytes.size / 2
@@ -486,12 +487,13 @@ object EvoSitTrackParser {
     }
 
     val expectedBytes16 = gridSize * gridSize * 2
+    val clrMask = if (sitVersion >= 3) 0x0FFF else 0xFFFF
     val clrIndices =
       if (clrBytes != null && clrBytes.size >= expectedBytes16) {
         IntArray(gridSize * gridSize) { i ->
           val lo = clrBytes[i * 2].toInt() and 0xFF
           val hi = clrBytes[i * 2 + 1].toInt() and 0xFF
-          (hi shl 8) or lo
+          ((hi shl 8) or lo) and clrMask
         }
       } else {
         null
@@ -532,7 +534,7 @@ object EvoSitTrackParser {
     sdwBytes: ByteArray?,
     texTable: TexTableResult?,
   ): EvoTrackData {
-    val terrainData = buildTerrainData(rawBytes, clrBytes, sdwBytes, texTable)
+    val terrainData = buildTerrainData(rawBytes, clrBytes, sdwBytes, texTable, sitInfo.sitVersion)
     val metadata = sitInfo.metadataPairs.toMutableList()
     if (terrainData != null) {
       metadata += "Terrain Grid" to "${terrainData.gridSize}×${terrainData.gridSize} (endless loop)"

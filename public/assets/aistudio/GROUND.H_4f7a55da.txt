@@ -1,0 +1,491 @@
+/*
+
+GROUND.H - Ground definition for world
+
+Revision History:
+
+02/14/97	MR	Fine day to create a demon...
+
+*/
+
+#ifndef __GROUND__
+#define __GROUND__
+
+#ifndef __3D__
+#include "3d.h"
+#endif
+
+#ifndef __TEXLIST__
+#include "texlist.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Enums
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// NOTE: These externs are placed here instead of at the bottom of the file 
+//       because some #defines below need them
+
+extern char	*groundTypeList[];
+extern char	*groundScrubTypeList[];
+
+// NOTE: Update the groundTypeList string list and MAX_GROUND_TYPES if you 
+//       add, delete, or change a type!!
+
+enum groundType {
+	GROUND_DEFAULT     = 0,
+	GROUND_CEMENT      = 100,
+	GROUND_DIRT        = 200,
+	GROUND_WATER       = 300,
+	GROUND_MUD         = 400,
+	GROUND_SAND        = 500,
+	GROUND_GRASS       = 600,
+	GROUND_GRAVEL      = 700,
+	GROUND_ICE         = 800,
+	GROUND_SNOW        = 900,
+	GROUND_METAL       = 1000,
+	GROUND_WOOD        = 1100,
+	GROUND_ROCK        = 1200,
+	GROUND_WATER2      = 1300,
+	GROUND_TRAIN_TRACK = 1400
+};
+
+// NOTE: Update the groundScrubTypeList string list and MAX_GROUND_SCRUB_TYPES 
+//       if you add, delete, or change a type!!
+
+enum groundScrubType {
+	SCRUB_NONE   = 0,
+	SCRUB_SPARSE = 1,
+	SCRUB_MEDIUM = 2,
+	SCRUB_DENSE  = 3
+};
+
+enum groundTypeAction {
+	CAN_THROW_DIRT   = 1,
+	CAN_LEAVE_SKID   = 2,
+	CAN_LEAVE_TRACKS = 4,
+	CAN_CAUSE_SMOKE  = 8
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Consts
+//
+/////////////////////////////////////////////////////////////////////////////
+
+const int	MAX_ALT = 2047;		// 11-bit fixed-point integer: 2^11-1 = 2048-1
+const int	ALT_SCALE = 32;		//  5-bit fixed-point decimal: 2^5 = 32
+
+const int	ALT_SCALE_WATER = 128;	//  7-bit fixed-point decimal: 2^7 = 128
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// Max ground types
+
+#define MAX_GROUND_TYPES 15
+
+// Max ground scrub types
+
+#define MAX_GROUND_SCRUB_TYPES 4
+
+// Ground system wrapping defines
+
+// 256 * 32 = 8192 = 2^13
+// 32 bits = 11 + 13 + 8 bits
+
+#define groundWrapShiftX 11
+#define groundWrapShiftY 11
+#define groundWrapShiftZ 11
+
+// Very useful ground array macros
+
+#define gndArray(z,x)                        (groundArray[((z) & maskZ) * maxGroundX + ((x) & maskX)])
+#define groundArrayY(z,x,row,col)            (gndArray(z,x).y[row][col])
+#define groundArrayY0(z,x)                   (gndArray(z,x).y[0][0])
+#define groundArrayTexture(z,x)              (gndArray(z,x).texture)
+#define groundArrayTextureName(z,x)          (this->textureList->getName(groundArrayTexture(z,x)))
+#define groundArrayTextureType(z,x)          (this->textureList->getType(groundArrayTexture(z,x)))
+#define groundArrayTextureTypeName(z,x)      (groundTypeList[groundArrayTextureType(z,x) / 100])
+#define groundArrayTextureScrubType(z,x)     (this->textureList->getScrubType(groundArrayTexture(z,x)))
+#define groundArrayTextureScrubTypeName(z,x) (groundScrubTypeList[groundArrayTextureScrubType(z,x)])
+#define groundArrayShadowTexture(z,x)        (gndArray(z,x).shadowTexture)
+#define groundArrayShadowTextureName(z,x)    (this->textureList->getName(groundArrayShadowTexture(z,x)))
+#define groundArrayDetail(z,x)               (gndArray(z,x).detail)
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Inlines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// These are inlines instead of defined macros so that casting is automatic
+
+inline int	groundWrapX(int x) { return int(unsigned(x << groundWrapShiftX) >> unsigned(groundWrapShiftX)); }
+inline int	groundWrapY(int y) { return int(unsigned(y << groundWrapShiftY) >> unsigned(groundWrapShiftY)); }
+inline int	groundWrapZ(int z) { return int(unsigned(z << groundWrapShiftZ) >> unsigned(groundWrapShiftZ)); }
+
+inline int	computeGroundDeltaX(int x1,int x2) { return int((x1 - x2) << groundWrapShiftX) >> int(groundWrapShiftX); }
+inline int	computeGroundDeltaY(int y1,int y2) { return int((y1 - y2) << groundWrapShiftY) >> int(groundWrapShiftY); }
+inline int	computeGroundDeltaZ(int z1,int z2) { return int((z1 - z2) << groundWrapShiftZ) >> int(groundWrapShiftZ); }
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Typedefs, structs
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// NOTE: This structure is organized for optimal alignment
+
+typedef struct {
+	unsigned short	y[4][4];	// Interior altitudes
+	unsigned short	texture;	// Texture index
+	unsigned short	shadowTexture;	// Shadow texture index
+	unsigned char	detail;		// Detail level
+	unsigned char	lastDetail;	// Maximum waviness
+} groundStruct;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CVector;
+class C3DModel;
+
+struct SVertex;
+
+class CInStream;
+class COutStream;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CGround class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CGround {
+
+	// !KLUDGE! - REMOVE!?!?
+	friend class	CEditor;
+	friend class	CGroundShadows;
+
+public:
+
+	// Constructor/destructor
+
+	CGround(int x = 256,int z = 256);
+	~CGround();
+
+	// Initialize and kill
+
+	void	init();
+	void	kill();
+
+	// Loading and saving
+
+	void	load(char *name);
+	void	save(char *name);
+
+	// "Lite" level load and save
+
+	void	load(CInStream &f);
+	void	save(COutStream &f);
+
+	// Load all textures
+
+	void	loadTextures();
+
+	// Rendering
+
+	void	render();
+	void	renderWater();
+	void	renderScrub();
+
+	// Water
+
+	void	processWater();
+	int	isWaterVisible();
+
+	// Lights
+
+	void	addLight(CVector *p,CVector *o,float falloff,float zoom,float r = 1.0,float g = 1.0,float b = 1.0);
+
+	// Remake spline patch
+
+	void	splineRange(int x1,int z1,int x2,int z2);
+	void	flattenTile(int x,int z);
+	void	flattenTile1(int x,int z,int y0,int y1,int y2,int y3);
+	void	flattenTile2(int x,int z,int y0,int y1,int y2,int y3);
+	void	flattenRange(int x1,int z1,int x2,int z2);
+
+	// Respline whole track
+
+	void	splineAll();
+
+	// Ray intersection
+
+	int	rayWorldIntersection(CVector *p1, CVector *p2);
+	int	rayWorldIntersection(point *p1,point *p2);
+
+	CVector	rayWorldIntersectionPos(CVector *p1, CVector *p2);
+	point	rayWorldIntersectionPos(point *p1, point *p2);
+
+	int	overShadowTile(CVector &p);
+
+	// Nonstandard collision
+
+	int	groundHeight(unsigned int z,unsigned int x);
+	point	groundNormal(unsigned int z,unsigned int x);
+
+	// World collision
+
+	float	fgroundHeight(const CVector &p);
+	CVector	fgroundNormal(const CVector &p);
+	void	fGroundNormalHeight(const CVector &p,CVector &n,float &h);
+	void	fGroundNormal2(float *p,float *n);
+
+	// World wrap
+
+	CVector	groundWrapXZ(const CVector &p);
+	point	groundWrapXZ(const point &p);
+
+	// Meshing
+
+	int	getMesh(int x,int z,void *vl,int *vc,unsigned short *pl,int *pc);
+
+	// Type and actions
+
+	int	getType(const CVector &p);
+	int	getType(const point &p);
+	int	getTypeActions(const CVector &p);
+	int	getTypeActions(const point &p);
+
+	// Accessors
+
+inline	int	getVisibility()      const { return groundVisX;      }
+inline	int	getMinVisibility()   const { return minGroundVisXZ;  }
+inline	int	getMaxVisibility()   const { return maxGroundVisXZ;  }
+inline	int	getMinDetailSwitch() const { return minDetailSwitch; }
+inline	int	getMedDetailRadius() const { return medDetailRadius; }
+inline	int	getMaxDetailRadius() const { return maxDetailRadius; }
+
+	void	setVisibility(int v);
+	void	setMinDetailSwitch(int s);
+	void	setMedDetailRadius(int r);
+	void	setMaxDetailRadius(int r);
+	void	setDetailTexture(const char *name);
+	void	setScrubTexture(const char *name);
+
+inline	void		selectTexture(int index)               const { textureList->select(index);               }
+
+inline	int		getY(int z, int x, int row, int col)   const { return groundArrayY(z,x,row,col);         }
+inline	int		getY0(int z, int x)                    const { return groundArrayY0(z,x);                }
+
+inline	int		getTexture(int z, int x)               const { return groundArrayTexture(z,x);           }
+inline	const char	*getTextureName(int z, int x)          const { return groundArrayTextureName(z,x);       }
+inline	int		getTextureType(int z, int x)           const { return groundArrayTextureType(z,x);       }
+inline	const char	*getTextureTypeName(int z, int x)      const { return groundArrayTextureTypeName(z,x);   }
+inline	char		getTextureScrubType(int z, int x)      const { return groundArrayTextureScrubType(z,x);  }
+inline	const char	*getTextureScrubTypeName(int z, int x) const { return groundArrayTextureScrubTypeName(z,x); }
+
+inline	int		getShadowTexture(int z, int x)         const { return groundArrayShadowTexture(z,x);     }
+inline	const char	*getShadowTextureName(int z, int x)    const { return groundArrayShadowTextureName(z,x); }
+
+inline	int		getTextureCount()                      const { return textureList->getCount();           }
+inline	const char	*getTextureName(int index)             const { return textureList->getName(index);       }
+inline	int		getTextureType(int index)              const { return textureList->getType(index);       }
+inline	const char	*getTextureTypeName(int index)         const { return groundTypeList[getTextureType(index) / 100]; }
+inline	int		getTextureScrubType(int index)         const { return textureList->getScrubType(index);  }
+inline	const char	*getTextureScrubTypeName(int index)    const { return groundScrubTypeList[getTextureScrubType(index)]; }
+
+inline	void		setTexture(int z, int x, int texture)       { groundArrayTexture(z,x) = texture;       }
+
+inline	void		setShadowTexture(int z, int x, int texture) { groundArrayShadowTexture(z,x) = texture; }
+
+inline	void		setTextureType(int index, int type)         { textureList->setType(index,type);        }
+inline	void		setTextureScrubType(int index, int type)    { textureList->setScrubType(index,type);   }
+
+#ifdef LEVEL_EDITOR
+
+	// Ground editor routines
+
+	int	loadAltitude(char *name);
+
+	void	drawAltSelectionGrid();
+	void	drawAltSelectionGridInfo();
+	void	drawTileSelectionGrid();
+	void	drawTileSelectionGridInfo();
+
+	void	altEditorKeys();
+	void	tileEditorKeys();
+
+	int	getAltEditorIncrement();
+	void	setAltEditorIncrement(int increment);
+
+inline	int	getTileOutlineLevel() const { return tileOutlineLevel; }
+inline	int	getTileOutlineColor() const { return tileOutlineColor; }
+
+	void	setTileOutlineLevel(int level);
+inline	void	setTileOutlineColor(int color) { tileOutlineColor = color; }
+
+	void	matchLevelTextures(CTextureList *btl);
+
+#endif	// LEVEL_EDITOR
+
+	// Size of ground grid
+
+	int	maxGroundX,maxGroundZ;
+
+	// Size of a ground tile in iiii feet
+
+	int	groundXZ;
+	float	fGroundXZ;
+
+	// Height per unit of ground
+
+	int	groundY;
+	float	fGroundY;
+
+	// Masking variables for repeating
+
+	int	maskX,maskZ;
+
+protected:
+
+	// The ground array
+
+	groundStruct	*groundArray;
+
+	// The ground texture list
+
+	CTextureList	*textureList;
+
+	// View location on the ground
+
+	int	xp,zp;
+
+	// Drawing box location
+
+	int	minDrawX,maxDrawX;
+	int	minDrawZ,maxDrawZ;
+
+	// Current grid verticies
+
+	int	gv0,gv1,gv2,gv3;
+
+	// Minimum and maximum visible portion of the ground
+
+	int	minGroundVisXZ,maxGroundVisXZ;
+
+	// Current visible portion of the ground
+
+	int	groundVisX,groundVisZ;
+	int	groundVisXZSquared;
+
+	// Switch for toggling spline mesh
+
+	int	minDetailSwitch;
+
+	// Spline mesh detail radii
+
+	int	medDetailRadius;
+	int	maxDetailRadius;
+
+	// Member routines
+
+	int	meshIndex(int x,int y);
+	void	codeGroundPoint(int x,int z);
+	void	rotateGround();
+//	void	selectTexture(int x,int z);
+	int	selectTexture(int x,int z);
+	void	checkTile(int x,int z);
+	void	drawTile(int x,int z);
+	void	drawTile0HW(int x,int z);
+	void	drawTile1HW(int x,int z);
+	void	drawTile2HW(int x,int z);
+	void	drawTheGround();
+//	void	setLightForRendering();
+	int	computeGridX(int x);
+	int	computeGridZ(int z);
+	int	computeGridDeltaX(int x1,int x2);
+	int	computeGridDeltaZ(int z1,int z2);
+	void	setTileDetail(int x,int z,int d);
+	void	codeWaterPoint(int x,int z,int xp,int zp);
+	void	renderWaterTile(int x,int z,int xp,int zp);
+	void	processLights();
+
+#ifdef LEVEL_EDITOR
+
+	// Ground editor routines
+
+	int	tileOutlineLevel;
+	int	tileOutlineColor;
+
+	void	drawAltCursor(int z,int x);
+	void	drawAltInfo(int z,int x,int whichInfo);
+	void	drawTileCursor(int z,int x);
+	void	drawTileInfo(int z,int x,int whichInfo);
+	void	outlineTile(int z,int x);
+	void	outlineTile(const SVertex *vl,int vc,unsigned short *pl,int pc);
+	void	outlineTile(int v0,int v1,int v2,int v3);
+
+	void	tileEditorEditProperties();
+
+	// Fractal terrain generation routines
+
+	void	fractalTerrain(int x1, int z1, int x2, int z2, float min, float max);
+	void	smoothFractalTerrain(int width, int height, int cornerX, int cornerZ, int smooth);
+	void	smoothGround(int width, int height, int cornerX, int cornerZ);
+	void	genFractalTerrain(int width, int height, int cornerX, int cornerZ);
+
+	// Raytracing routines
+
+	void	raytrace();
+
+#endif	// LEVEL_EDITOR
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global class definition
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern CGround	*gGround;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern float	getWaterHeightF();
+extern void	resetWater();
+extern int	getWaterLevel();
+extern void	setWaterLevel(int l, int setOriginalLevel = 1);
+extern float	getWaterTideHeight();
+extern void	setWaterTideHeight(float h);
+extern int	getWaterTidePeriod();
+extern void	setWaterTidePeriod(int p);
+extern int	getWaterOpacity();
+extern void	setWaterOpacity(int o);
+extern int	getWaterR();
+extern void	setWaterR(int r);
+extern int	getWaterG();
+extern void	setWaterG(int g);
+extern int	getWaterB();
+extern void	setWaterB(int b);
+
+extern void	renderObject(const C3DModel *model, int flags = 0);
+
+#endif // __GROUND__
+
+

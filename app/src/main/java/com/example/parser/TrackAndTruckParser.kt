@@ -71,6 +71,7 @@ object TrackAndTruckParser {
     var upshiftRpm = 4600f
     var downshiftRpm = 2000f
     val gearRatios = mutableListOf<Float>()
+    val gearInertias = mutableListOf<Float>()
     val torqueTable = mutableListOf<Float>()
 
     var modelRef: String? = null
@@ -124,8 +125,10 @@ object TrackAndTruckParser {
           i += 1 + vals.size
         }
         lower.startsWith("xm.gearinertia[]") -> {
-          val count = minOf(maxGear, lines.size - i - 1)
-          i += 1 + count.coerceAtLeast(0)
+          val vals = lines.subList((i + 1).coerceAtMost(lines.size), (i + 1 + maxGear).coerceAtMost(lines.size))
+          gearInertias.clear()
+          vals.mapNotNullTo(gearInertias) { it.toFloatOrNull() }
+          i += 1 + vals.size
         }
         lower.startsWith("eng.torquetable[]") -> {
           val count = minOf(torqueTableCount, lines.size - i - 1).coerceAtLeast(0)
@@ -321,6 +324,7 @@ object TrackAndTruckParser {
       maxCompressionFt = maxCompressionFt,
       tireCorneringGrip = tireCorneringGrip,
       gearRatios = gearRatios,
+      gearInertias = gearInertias,
       finalDriveRatio = finalDriveRatio,
       axleRatio = axleRatio,
       lowRangeRatio = lowRangeRatio,

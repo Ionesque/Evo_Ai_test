@@ -1,0 +1,3136 @@
+/*
+
+Simulated object format routine
+
+Revision History:
+
+01/16/95	GS/MR	Initial Version
+
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+#include <ctype.h>
+
+#include "global.h"
+#include "truck.h"
+#include "sim.h"
+#include "ground.h"
+#include "matrix.h"
+#include "2d.h"
+#include "3d.h"
+#include "main.h"
+#include "model.h"
+#include "64bit.h"
+#include "vga.h"
+#include "simobj.h"
+#include "course.h"
+#include "dirt.h"
+#include "stadium.h"
+#include "smoke.h"
+#include "level.h"
+#include "tree.h"
+#include "sky.h"
+#include "view.h"
+#include "demo.h"
+#include "cockpit.h"
+#include "game.h"
+#include "light.h"
+#include "engine.h"
+#include "trucksfx.h"
+#include "levelind.h"
+//#include "editor.h"
+//#include "projnet.h"
+#include "newmsg.h"
+#include "skid.h"
+#include "simmodel.h"
+#include "texture.h"
+#include "weather.h"
+#include "objpath.h"
+#include "envlgt.h"
+#include "netgame.h"
+#include "edittool.h"
+#include "smodel.h"
+#include "displist.h"
+#include "editor.h"
+#include "aitruck.h"
+#include "modeled.h"
+#include "visual.h"
+#include "trstream.h"
+#include "ailife.h"
+#include "overlay.h"
+#include "particle.h"
+#include "codec.h"
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Externals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern int		lx,ly,lz;
+
+extern int		partsFlag;
+
+extern int		sonicTruckFlag;
+
+extern int		numcheckpoints;
+extern float		racetime;
+extern float		raceStartTime;
+extern float		dragDebugTimer;
+extern int		bothStaged;
+extern int		bothStagedPrev;
+
+//extern int		autoStage;
+static int		autoStage;
+
+extern int		stageComFlag;
+extern int		bonusLapFlag;
+
+//extern int		quickRestore;
+
+extern int		detailLevel;
+
+extern int		showCheckpointBoxFlag;
+
+extern vertexStruct	vertexList[];
+
+extern int		bcolor;
+
+extern int		playbackFlag;
+
+extern courseStruct	courseArray[];
+
+extern vehicle		*cockpitVehicle;
+
+extern int		resumeFlag;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global class definition
+//
+/////////////////////////////////////////////////////////////////////////////
+
+CSituation	ourSit;
+CSituation	*gSit = &ourSit;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global variables
+//
+/////////////////////////////////////////////////////////////////////////////
+
+CVehicle	*yourTruck;
+
+// Scenery model managers
+
+CModelManager	*gSceneryManager;
+CModelManager	*gTireModelManager;
+CModelManager	*gAxleModelManager;
+
+// New ambient sound and track length variables
+
+int		gAmbientSound;
+float		gTrackLength;
+int		gWeatherMask;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Local prototypes
+//
+/////////////////////////////////////////////////////////////////////////////
+
+static void	loadRamp(/*rampStruct *p,*/CInStream &f);
+static void	loadCylinder(/*cylinderStruct *p,*/CInStream &f);
+static void	loadTopCrush(/*topCrushStruct *p,*/CInStream &f);
+static void	setupOutsideCheckpoint(boxStruct *b);
+static void	setupCheckpointPost(boxStruct *l,boxStruct *r);
+
+extern const int CURRENT_LTE_VERSION = 1;
+
+int terseSitCommentFlag = 0;
+
+void writeSitComment(COutStream &f, const char *cmt) {
+	if (terseSitCommentFlag) {
+		f.printf("%c\n", cmt[0]);
+	} else {
+		f.printf("%s\n", cmt);
+	}
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CSituation class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	init - Initialize object routines
+
+*/
+
+void	CSituation::init() {
+
+	// Reset counts
+
+	boxCount = 0;
+	groundBoxCount = 0;
+	trainCount = 0;
+	vehicleCount = 0;
+
+	// Setup default names
+
+	filename[0] = '\0';
+	authorName[0] = '\0';
+	detailedDescription[0] = '\0';
+	trackThumbFilename[0] = '\0';
+	name[0] = '\0';
+//	strcpy(groundName,"");
+	// !KLUDGE! - So we can keep the current level format (for now anyways)
+	groundName = &ourLevel.dnoise[0];
+
+	// Set flags
+
+	setupBoxesFlag = 1;
+	setupVehiclesFlag = 0;
+	loadCockpitFlag = 1;
+	loadParticlesFlag = 1;
+	loadBirdsFlag = 1;
+	oldTrackTextureFlag = 0;
+
+	// Reset pointer
+
+	treasureBox = 0;
+
+	// Declare model managers
+
+	gSceneryManager   = new CModelManager;
+	gTireModelManager = new CModelManager;
+	gAxleModelManager = new CModelManager;
+
+}
+
+/*
+
+	kill - Shutdown object routines
+
+*/
+
+void	CSituation::kill() {
+
+	// Delete model managers
+
+	delete gSceneryManager;
+	delete gTireModelManager;
+	delete gAxleModelManager;
+
+}
+
+/*
+
+	reset - Cancel all velocities for the truck
+
+*/
+
+#ifdef WINCE
+extern void	garbageCollect();
+#endif
+
+void	CSituation::reset(int dontResetCounts) {
+
+#ifdef WINCE
+	//!TEST! Dump memory
+	debugPrint("gSit->reset() {\n");
+	garbageCollect();
+#endif
+
+	// Reset model managers
+
+	gSceneryManager->reset();
+	resetTruckModels();
+	gTireModelManager->reset();
+	gAxleModelManager->reset();
+
+	// Unload the backdrop
+
+	unloadBackdropModels();
+
+	// Remove items from static lists
+
+	if (!dontResetCounts) {
+		boxCount = 0;
+		groundBoxCount = 0;
+		trainCount = 0;
+		vehicleCount = 0;
+	}
+
+	// Reset Matt's AI
+
+	shutdownAI();
+
+	gAILife->reset();
+	gParticleManager->reset();
+
+	// Reset treasure
+
+	treasureBox = 0;
+
+#ifdef WINCE
+	//!TEST! Dump memory
+	garbageCollect();
+	debugPrint("} gSit->reset\n");
+#endif
+}
+
+/*
+
+	loadTextures - Load up the object textures
+
+*/
+
+//extern textureStruct	shadowTexture1;
+//extern textureStruct	shadowTexture2;
+
+extern const int kBombFuseTextureCount;
+extern textureStruct	bombFuseTextureList[];
+extern C3DModel	*bombModelPtr;
+
+void	CSituation::loadTextures() {
+	int	i, j;
+//	textureStruct	t;
+
+	// Dump message
+
+	gLevelIndicator->update(Message("Loading object textures"));
+
+	// Load all scenery textures
+
+	if (fileVersion < 3) oldTrackTextureFlag = 1;
+	gSceneryManager->loadAllTextures();
+	oldTrackTextureFlag = 0;
+
+	// Dump message
+
+	gLevelIndicator->update(Message("Loading vehicle textures"));
+
+	// Load the truck textures
+
+	loadTruckTextures();
+	gTireModelManager->loadAllTextures();
+	gAxleModelManager->loadAllTextures();
+
+	// Load the helicopter (and pterydactyl)
+
+//	loadModelKeyframesAndTextures(getSceneryModel("heli.bin"));
+//	loadModelKeyframesAndTextures(getSceneryModel("teryl.bin"));
+//	getSceneryModel("heli.bin")->cache();
+//	getSceneryModel("teryl.bin")->cache();
+
+	// cache the bomb, if we are in bomb tag
+
+	if (raceModeFlag == TRACK_BOMB_TAG) {
+		bombModelPtr = getSceneryModel("bomb.smf");
+		bombModelPtr->cache();
+		for (i = 0 ; i < kBombFuseTextureCount ; ++i) {
+			texture(&bombFuseTextureList[i]);
+		}
+	}
+
+	// Make sure the shadows are cached
+
+//	t.slot = 0;
+//	strcpy(t.name,"TSHADOW1.RAW");
+//	texture(&t);
+//
+//	t.slot = 0;
+//	strcpy(t.name,"TSHADOW2.RAW");
+//	texture(&t);
+
+	cacheTruckShadows();
+
+//	setTextureBlendMode(0);
+//	texture(&shadowTexture1);
+//	texture(&shadowTexture2);
+//	setTextureBlendMode(1);
+
+	// Cache the environment map
+
+	extern textureStruct envmap;
+	texture(&envmap);
+// @AB - We are just caching the texture used in visual.cpp for now
+//	cacheEnvMap();
+
+	// Build list of animated models
+
+	CBox *b = boxList;
+	animatedBoxCount = 0;
+	for (i = 0; i < boxCount; i++,b++) {
+		C3DModel *m = b->model;
+		if (m == 0) continue;
+		if (m->getFrameCount() < 2) continue;
+		animatedBoxList[animatedBoxCount] = b;
+		animatedBoxCount++;
+	}
+
+	// Build list of boxes that need repositioning
+
+	repoBoxCount = 0;
+	for (i = 0; i < boxCount; i++) {
+		CBox *b = &boxList[i];
+		if (b->parent == NULL && b->mass > 0.0F) {
+			if ((b->childBoxCount > 0) || (b->childLightCount > 0)) {
+				repoBoxList[repoBoxCount] = b;
+				repoBoxCount++;
+			}
+		}
+	}
+
+	// Build list of boxes that can have a shadow on them
+
+	shadowBoxCount = 0;
+	for (i = 0; i < boxCount; i++) {
+		CBox *b = &boxList[i];
+		if (b->castShadowOnMe != 0) {
+			shadowBoxList[shadowBoxCount] = b;
+			shadowBoxCount++;
+		}
+	}
+
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Sim list routines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	buildSimList - Create the simulation list
+
+*/
+
+void	CSituation::buildSimList() {
+	int	i;
+
+	// Reset sim count
+
+	gSim->simCount = 0;
+
+	// Add all vehicles
+
+	for (i = 0; i < vehicleCount; i++) {
+		if (gSim->simCount >= MAX_SIM_LIST) {
+			GTFO("CSituation::buildSimList - Too many sim objects");
+		}
+		gSim->simList[gSim->simCount].type = SIM_VEHICLE;
+		gSim->simList[gSim->simCount].vehiclePtr = &vehicleList[i];
+		gSim->simCount++;
+	}
+
+	// Add all boxes
+
+	for (i = 0; i < boxCount; i++) {
+		if (gSim->simCount >= MAX_SIM_LIST) {
+			GTFO("CSituation::buildSimList - Too many sim objects");
+		}
+		gSim->simList[gSim->simCount].type = SIM_BOX;
+		gSim->simList[gSim->simCount].boxPtr = &boxList[i];
+		gSim->simCount++;
+	}
+
+}
+
+/*
+
+	advanceSimCount - Add one to sim count, and check if out of range
+
+	NOTE:	A good compiler will insert this function inline, so we don't
+		have to worry about the overhead of the function call
+
+*/
+
+static void	advanceSimCount() {
+	gSim->simCount++;
+	if (gSim->simCount >= MAX_SIM_LIST) {
+		GTFO("CSituation::advanceSimCount - Too many sim objects");
+	}
+}
+
+/*
+
+	createActiveSimList - Put all "active" objects into the sim list
+
+*/
+
+// Ignore objects greater than 10.0 feet from simulated objects
+
+const float	REJECT_DISTANCE	= 10.0;
+
+static inline float	lengthSq(CVector *v) {
+	return(v->x * v->x + v->y * v->y + v->z * v->z);
+}
+
+void	CSituation::createActiveSimList() {
+	int	i, j;
+	float	r, r1, r2;
+	CVector	wPos1, wPos2;
+	int	simulatedCount;
+	simStruct	*simList;
+
+	// Add all the ground boxes into the box list
+// @AB 3.16.99
+//	addGroundBoxesToBoxList();
+	groundBoxCount = 0;
+
+	// Make sure simulated objects stay in the game grid
+
+	for (i = 0; i < vehicleCount; i++) {
+		wrapObject(&vehicleList[i]);
+	}
+
+	// Reset the sim list counter
+
+	gSim->simCount = 0;
+
+	// Set local sim list pointer
+
+	simList = gSim->simList;
+
+	// Put vehicles into the sim list
+
+	for (i = 0; i < vehicleCount; i++) {
+		simList[gSim->simCount].type = SIM_VEHICLE;
+		simList[gSim->simCount].vehiclePtr = &vehicleList[i];
+		advanceSimCount();
+	}
+
+	// Save the simulated object count
+
+	simulatedCount = gSim->simCount;
+
+	// Reset active flags in the object lists
+// @AB 3.16.99
+//	for (i = 0; i < boxCount; i++) {
+//		boxList[i].activeFlag = 0;
+//	}
+
+	// Now, go through the objects and put in the objects that are
+	// close to the simulated objects
+
+//	for (i = 0; i < boxCount; i++) {
+//
+//		// Make sure these aren't non-collideable boxes
+//
+//		if (boxList[i].boxType == BOX_CRUSH3_TREE) continue;
+//		if (boxList[i].boxType == BOX_NON_COLLIDE) continue;
+//		if (boxList[i].boxType == BOX_NON_COLLIDE_FACING) continue;
+//
+//		// Make sure this isn't a checkpoint box
+//
+//		if (boxList[i].boxType == BOX_CHECKPOINT) continue;
+//
+//		// Check for detail level
+//
+//		if (boxList[i].priority > detailLevel) continue;
+// 
+//		// Check if we are already including this box in simList
+//
+//// @AB 3.16.99	if (boxList[i].activeFlag) continue;
+//
+//		// Check object distance
+//
+//		wPos1 = boxList[i].wPos;
+//		r1    = boxList[i].crashradius;
+//
+//		for (j = 0; j < simulatedCount; j++) {
+//
+//			// Get the information block from this object
+//
+//			switch(simList[j].type) {
+//				case SIM_VEHICLE :
+//					if (simList[j].vehiclePtr->simListTrivialReject(&boxList[i])) continue;
+//					wPos2 = simList[j].vehiclePtr->wPos;
+//					r2    = simList[j].vehiclePtr->crashradius;
+//					break;
+//
+//				case SIM_BOX :
+//					if (simList[j].boxPtr->simListTrivialReject(&boxList[i])) continue;
+//					wPos2 = simList[j].boxPtr->wPos;
+//					r2    = simList[j].boxPtr->crashradius;
+//					break;
+//			}
+//
+//			// Figure out if they are close enough
+//
+//			r = r1 + r2 + REJECT_DISTANCE;
+//
+//			// Added velocity check so if box is hit and is sliding away from
+//			// simulated vehicle, it will continue to slide to a halt even after
+//			// moving outside of the proximity check
+//
+////			if (fabs(wPos2.x - wPos1.x) < r) {
+////				if (fabs(wPos2.z - wPos1.z) < r) {
+//			if (  (  (fabs(wPos2.x - wPos1.x) < r)
+//			      && (fabs(wPos2.z - wPos1.z) < r) )
+//			   || ( boxList[i].ivel.length() > 0.1 ) )
+//			{
+//				simList[gSim->simCount].type = SIM_BOX;
+//				simList[gSim->simCount].boxPtr = &boxList[i];
+//				advanceSimCount();
+//// @AB 3.16.99			boxList[i].activeFlag = 1;
+//				break;
+//			}
+//
+//		}
+//
+//	}
+
+	for (i = 0; i < simBoxCount; i++) {
+
+		// Get pointer to box
+
+		CBox *b = simBoxList[i];
+
+		// Check if moving
+
+//		if ((b->simulate != 0) && (b->ivel.length() > 0.1F)) {
+		if ((b->simulate != 0) && (lengthSq(&b->ivel) > 0.01F)) {
+			simList[gSim->simCount].type = SIM_BOX;
+			simList[gSim->simCount].boxPtr = b;
+			advanceSimCount();
+			continue;
+		}
+
+		// Check proximity to vehicle
+
+		CVehicle *v = vehicleList;
+		for (j = 0; j < vehicleCount; j++,v++) {
+			float	r = REJECT_DISTANCE + b->crashradius + v->crashradius;
+			if (fabs(b->wPos.z - v->wPos.z) > r) continue;
+			if (fabs(b->wPos.x - v->wPos.x) > r) continue;
+			simList[gSim->simCount].type = SIM_BOX;
+			simList[gSim->simCount].boxPtr = b;
+			advanceSimCount();
+			break;
+		}
+
+	}
+
+	// Save the simulated object count
+
+	simulatedCount = gSim->simCount;
+
+	// Add in the ground boxes to the simulation list
+// @AB 3.16.99
+//	for (i = boxCount; i < groundBoxCount; i++) {
+//		simList[simCount].type = SIM_BOX;
+//		simList[simCount].boxPtr = &boxList[i];
+//		advanceSimCount();
+//	}
+
+	//!TEST! Animate train positions
+
+	if (simmode && (raceStartTime > 0.0F) && (demoMode == 0)) {
+
+		float dt = (float)deltaT / 65536.0F;
+
+		for (i = 0; i < trainCount; i++) {
+
+			// Get pointer to box
+
+			boxStruct *b = trainList[i];
+
+			// Update position
+
+			b->wPos.x += b->velocity.x * dt;
+			b->wPos.z += b->velocity.z * dt;
+
+			// Update height (only if MTM2 or earlier - as per Dave's request)
+
+			if (fileVersion < 3) {
+				b->wPos.y = (float)gGround->groundHeight(
+					b->wPos.z * 256.0,
+					b->wPos.x * 256.0
+				) / 256.0 + b->size.y / 2.0;
+			}
+
+			// Make sure train object stays in the game grid
+
+			wrapObject(b);
+
+		}
+
+	}
+
+}
+
+/*
+
+	wrapObject - Make sure object stays in the game grid
+
+*/
+
+void	CSituation::wrapObject(CBox *b) {
+	float	wrapX, wrapZ;
+
+	wrapX = float(gGround->maxGroundX * gGround->groundXZ);
+	wrapZ = float(gGround->maxGroundZ * gGround->groundXZ);
+
+	// Check for wrapping on X axis
+
+	if (b->wPos.x >= wrapX) b->wPos.x -= wrapX;
+	if (b->wPos.x < 0.0F) b->wPos.x += wrapX;
+
+	// Check for wrapping on Z axis
+
+	if (b->wPos.z >= wrapZ) b->wPos.z -= wrapZ;
+	if (b->wPos.z < 0.0F) b->wPos.z += wrapZ;
+
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Re-position routines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	repositionChildrenObjects - Re-position all children objects
+
+*/
+
+void	CSituation::repositionChildrenObjects() {
+	int	i;
+
+	// Re-position boxes
+
+	for (i = 0; i < trainCount; i++) {
+		CBox *t = trainList[i];
+		if (t->parent == NULL) t->positionMyChildren();
+	}
+
+	// In the editor, let's ALWAYS only use the box list,
+	// since we may be adding and removing boxes
+
+	if (gEditor->on()) {
+		CBox *b = &boxList[0];
+		for (i = 0; i < boxCount; i++, b++) {
+			if (b->parent == NULL && b->mass > 0.0F) b->positionMyChildren();
+		}
+		return;
+	}
+
+	for (i = 0; i < repoBoxCount; i++) {
+		repoBoxList[i]->positionMyChildren();
+	}
+
+}
+
+/*
+
+	buildBoxChildLists - Build box child lists
+
+*/
+
+static void	buildBoxChildLists() {
+	int	i;
+
+	// In the editor, let's ALWAYS only use the parent links,
+	// since we may be adding and removing links
+
+	if (gEditor->on()) return;
+
+	// Reset all child lists
+
+	for (i = 0; i < gSit->boxCount; i++) {
+		gSit->boxList[i].childBoxCount = 0;
+		gSit->boxList[i].childLightCount = 0;
+	}
+
+	// Add all parented boxes into their parent's childBoxList
+
+	for (i = 0; i < gSit->boxCount; i++) {
+		CBox *p = gSit->boxList[i].parent;
+		if (p != NULL) {
+			if (p->childBoxCount >= MAX_BOX_CHILDREN) {
+				gEd->warning("Too many child boxes");
+			} else {
+				p->childBoxList[p->childBoxCount] = &gSit->boxList[i];
+				++p->childBoxCount;
+			}
+		}
+	}
+
+	// Add all parented lights into their parent's childlist
+
+	for (i = 0; i < gEnvLight->getCount(); i++) {
+		envLightStruct *l = gEnvLight->getLight(i);
+		CBox *p = l->parent;
+		if (p != NULL) {
+			if (p->childLightCount >= MAX_BOX_LIGHTS) {
+				gEd->warning("Too many child lights");
+			} else {
+				p->childLightList[p->childLightCount] = l;
+				++p->childLightCount;
+			}
+		}
+	}
+
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Render routines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	renderObjects - Render all objects
+
+*/
+
+void	CSituation::renderObjects() {
+	int	i;
+
+	// Render vehicles
+
+	for (i = 0; i < vehicleCount; i++) {
+		vehicleList[i].render();
+	}
+
+	// Render boxes
+
+	for (i = 0; i < boxCount; i++) {
+		boxList[i].render();
+	}
+
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Load/save routines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	load - Load up a complete situation
+
+*/
+
+void	CSituation::load(char *name) {
+
+//	//!TEST! Use my lite level
+//	strcpy(name,"conlte.lte");
+
+	// Remove any directory name
+
+	char	newFilename[256];
+	char	ext[5];
+	splitFilename(name, NULL, NULL, newFilename, ext);
+	splitFilename(name, NULL, NULL, levelBaseName, ext);
+	strcat(newFilename, ext);	// put the extension back on the file
+
+	// Save the last used situation name
+
+	strcpy(filename,newFilename);
+
+	// Check for lite version of level
+
+	if (stricmp(ext,".lte") == 0) {
+
+		// Load the lite level into memory
+
+		gRace->loadLiteLevelIntoMemory(filename);
+
+		// Create stream to decompress the file from memory
+
+		CInStreamMemory	memStream(gRace->currentLiteLevelFileData,gRace->currentLiteLevelFileSize);
+		CLZWDecompress	lzw;
+		CInStreamPipe pipe(&lzw,&memStream,0);
+
+		// Check header
+
+		int	lteVersion = -1;
+		pipe.scanf("LTE %d\n", &lteVersion);
+		if (lteVersion < 1) {
+			GTFO("%s is not a valid LTE file", name);
+		}
+		if (lteVersion > CURRENT_LTE_VERSION) {
+			GTFO("%s is invalid version %d", name, CURRENT_LTE_VERSION);
+		}
+
+		// Read base level name
+
+		pipe.getLine(levelBaseName,sizeof(levelBaseName));
+
+		// Read situation data
+
+		load(pipe);
+
+		// Finish up
+
+		postSituationLoad(&pipe);
+
+	} else {
+
+		// Open up the situation file
+
+		CInStreamFile file;
+		if (!file.open("world", filename, eFileModeText)) {
+			if (!file.open(name, eFileModeText)) {
+				GTFO("Unable to open situation file %s", name);
+			}
+		}
+
+		// Read the data
+
+		load(file);
+
+		// Close the file
+
+		file.close();
+
+		// Set it all up
+
+		postSituationLoad();
+
+//		//!KLUDGE! Save last situation as a test
+//
+//		saveLiteLevel("mark.lte");
+
+	}
+
+}
+
+extern const int SITFILE_VERSION = 6;
+
+// Situation file version history:
+//
+// 1 .. MTM
+// 2 .. MTM2
+// 3 AB Added version control for MC3
+// 4 AB Added author name
+// 5 FD Added detailed description, whacked old stuff
+// 6 FD Whacked more old stuff
+
+void	CSituation::load(CInStream &file) {
+	int	i,j,loop;
+	char	text[80];
+
+	// Reset model managers
+
+	gSceneryManager->reset();
+	resetTruckModels();
+	gTireModelManager->reset();
+	gAxleModelManager->reset();
+
+	// Reset list counts
+
+	boxCount = 0;
+	groundBoxCount = 0;
+	trainCount = 0;
+	vehicleCount = 0;
+	gEnvLight->resetCount();
+	gObjectPath->resetCount();
+
+	// Reset environment sounds
+
+	gSound->clearContinuousSoundEffects();
+
+	// Start level indicator
+
+	if (::playDemoFlag != 3) {
+		gLevelIndicator->start(24);
+	}
+
+	// Default file version to 2 (for MTM2 and earlier)
+
+	fileVersion = 2;
+
+	// Read the first line
+
+	file.getLine(text, sizeof(text));
+
+	// Save off unchanged text in case this is an old version of a .SIT file
+
+	strcpy(levelName,text);
+
+	// Note that we can't just check if the first char is 'V' since the 
+	// name of the level might start with 'V'
+
+	strupr(text);
+	if (strstr(text,"VERSION")) {
+		fileVersion = -1;
+		file.scanf("%d\n",&fileVersion);
+		if (fileVersion < 3) {
+corrupt:
+			GTFO("Corrupt sit file : %s",filename);
+		}
+		file.getLine(levelName, sizeof(levelName));
+	}
+
+	// Check for invalid version.  (This would mean an old .exe)
+
+	if (fileVersion > SITFILE_VERSION) {
+		GTFO("Invalid situation version: %d, current version is %d.  (You probably have an old .exe)",fileVersion,SITFILE_VERSION);
+	}
+
+	gLevelIndicator->update(Message("Loading world database"));
+
+	// Read the author name
+
+	if (fileVersion >= 4) {
+//		file.scanf("authorName\n");
+		file.skipLine();
+		file.getLine(authorName,sizeof(authorName));
+	} else {
+		authorName[0] = '\0';
+	}
+
+	// Read the detailed description name
+
+	if (fileVersion >= 5) {
+//		file.scanf("detailed description\n");
+		file.skipLine();
+		file.getLine(detailedDescription,sizeof(detailedDescription));
+	} else {
+		detailedDescription[0] = '\0';
+	}
+
+	/* Load extended .SIT information (if available) */
+
+	if (file.peek() == '!')
+	{
+		/* Load formal track name */
+		file.skipLine();
+		file.getLine(name, sizeof(name));
+
+		if (fileVersion < 5) {
+			/* Skip track locale */
+			file.skipLine();
+			file.skipLine(); // trackLocale
+
+			/* Skip track long,lat */
+			file.skipLine();
+			file.skipLine(); // trackLong,trackLat
+		}
+
+		/* Load track logo */
+		file.skipLine();
+		file.getLine(trackThumbFilename, sizeof(trackThumbFilename));
+
+		/* Load track map */
+		if (fileVersion < 5) {
+			file.skipLine();
+			file.skipLine(); // trackMap
+
+			/* Load track fly-by */
+			file.skipLine();
+			file.skipLine(); // trackFlyBy
+
+//			if (strcmp(ourLevel.trackFlyBy,"Sonic") == 0) {
+//				sonicTruckFlag = 1;
+//			} else {
+//				sonicTruckFlag = 0;
+//			}
+		}
+
+		if (fileVersion < 5) {
+
+			/* Load track announcer */
+			file.skipLine();
+			file.skipLine(); // trackAnnouncer
+
+			/* Load track description */
+			file.skipLine();
+			file.skipLine(); //trackDescr
+		}
+
+		file.skipLine();
+		if (file.scanf("%d\n",&raceModeFlag) != 1) {
+			goto corrupt;
+		}
+
+		// Load redbook info
+
+		if (file.peek() == '@')
+		{
+			file.skipLine();
+			if (file.scanf("%d\n",&ourLevel.redbookTrack) != 1) {
+				goto corrupt;
+			}
+		} else
+		{
+			ourLevel.redbookTrack = 0;
+		}
+
+		// Load new track length and ambient sound stuff
+
+		if (file.peek() == '!') {
+			file.skipLine();
+			if (file.scanf("%d,%f,%d\n",&gAmbientSound,&gTrackLength,&gWeatherMask) != 3) {
+				goto corrupt;
+			}
+		} else {
+			gAmbientSound = 0;
+			gTrackLength = 0.0;
+			gWeatherMask = 0xffff;
+		}
+
+	} else
+	{
+		//ourLevel.trackName[0] = 0;
+		//ourLevel.trackLocale[0] = 0;
+		//ourLevel.trackLogo[0] = 0;
+		//ourLevel.trackMap[0] = 0;
+		//ourLevel.trackFlyBy[0] = 0;
+		//ourLevel.trackAnnouncer[0] = 0;
+		//ourLevel.trackDescr[0] = 0;
+		//ourLevel.trackType = TRACK_NONE;
+		//ourLevel.trackLat = 0;
+		//ourLevel.trackLong = 0;
+		ourLevel.redbookTrack = 0;
+		raceModeFlag = TRACK_NONE;
+		trackThumbFilename[0] = '\0';
+		name[0] = '\0';
+	}
+
+	/* Read the view mode and position */
+
+	if (tolower(file.peek()) != 'v') {
+		goto corrupt;
+	}
+
+//	file.printf("viewmode,spotd,spotp,spoth,zoom\n");
+	file.skipLine();
+	if (file.scanf("%d,%d,%d,%d,%d\n",&gMainView->viewmode,&gMainView->spotd,&gMainView->spotp,&gMainView->spoth,&gMainView->zoom) != 5) {
+		goto corrupt;
+	}
+
+/* Timing & Scoring Info */
+	if (file.peek() == '$')
+	{
+		int saveIt;
+		int saveIt2;
+		int autoShift = 1;
+		int controlflag = 0;
+
+		/* Write timing info */
+		file.skipLine();
+		file.scanf("%f,%f,%f\n",&racetime,&raceStartTime,&dragDebugTimer);
+
+		/* Control Variables */
+		// We are saving the value of controlflag since we allow the user
+		// to specify the options.
+		saveIt = controlflag;
+		saveIt2 = autoShift;
+		file.skipLine();
+		file.scanf("%d,%d,%d,%d,%d\n",&controlflag,&autoShift,&autoStage,&bothStaged,&bothStagedPrev);
+		controlflag = saveIt;
+		autoShift = saveIt2;
+
+		/* Global flags */
+		file.skipLine();
+		file.scanf("%d,%d\n",&stageComFlag,&bonusLapFlag);
+
+	} else {
+		resetTimingAndScoring();
+	}
+
+	/* Read your truck */
+
+	gLevelIndicator->update(Message("Loading vehicles"));
+
+	if (fileVersion < 6) {
+		//file.printf("*** Your Truck (Not used anymore) ***\n");
+		file.skipLine();
+		vehicleList[0].number = 0;
+		vehicleList[0].loadDynamic(file);
+		//if (setupVehiclesFlag) vehicleList[0].setup();
+	}
+
+	/* Free up truck model slots again */
+
+	resetTruckModels();
+
+	/* Read the truck list */
+
+//	file.scanf("*** Vehicles ***\n");
+	file.skipLine();
+	vehicleCount = -1;
+	file.scanf("%d\n",&vehicleCount);
+	if (vehicleCount < 0) {
+		goto corrupt;
+	}
+
+	// Test for too many vehicles
+
+	if (vehicleCount > MAX_VEHICLES) {
+		GTFO("Too many vehicles");
+	}
+
+	// Load vehicle data
+
+	for (i = 0; i < vehicleCount; i++) {
+		vehicleList[i].number = i;
+		vehicleList[i].loadDynamic(file);
+	}
+
+//	//!TEST! Set driver names for trucks
+//
+//	sprintf(vehicleList[0].driverName,"Mark");
+//	sprintf(vehicleList[1].driverName,"Kiu");
+//	sprintf(vehicleList[2].driverName,"Rich");
+//	sprintf(vehicleList[3].driverName,"Brett");
+//	sprintf(vehicleList[4].driverName,"Dave");
+//	sprintf(vehicleList[5].driverName,"Chuck");
+//	sprintf(vehicleList[6].driverName,"Terry");
+//	sprintf(vehicleList[7].driverName,"John");
+
+	// Find the local player's truck
+
+	yourTruck = &vehicleList[0];
+
+#ifdef NETWORK_PLAY
+
+	// Find the first player on this computer.
+	// this is a hack, since yourTruck really
+	// isn't well defined if there are two
+	// players on the same computer.
+
+	if ((gNetwork->mode != eNetNo) && gEditor->off()) {
+		for (i = 0 ; i < gNetwork->playerCount ; ++i) {
+			if (gNetwork->playerList[i].connection == gNetwork->localConnection) {
+				yourTruck = &vehicleList[i];
+				break;
+			}
+		}
+	}
+
+#endif // NETWORK_PLAY
+
+	if (fileVersion < 6) {
+		/* Read the ramp list */
+
+		//file.scanf("*** Ramps ***\n");
+		file.skipLine();
+		int rCount;
+		file.scanf("%d\n",&rCount/*&rampCount*/);
+
+		for (i = 0; i < rCount/*rampCount*/; i++) {
+			loadRamp(/*&rampList[i],*/file);
+		}
+	}
+
+	/* Read the box list */
+
+	gLevelIndicator->update(Message("Loading scenery"));
+
+//	file.scanf("*** Boxes ***\n");
+	file.skipLine();
+	boxCount = -1;
+	file.scanf("%d\n",&boxCount);
+	if (boxCount < 0) {
+		goto corrupt;
+	}
+
+	// Test for too many boxes
+
+	if (boxCount > MAX_BOXES) {
+		GTFO("Too many boxes!!!");
+	}
+
+	for (i = 0; i < boxCount; i++) {
+		boxList[i].number = i;
+		boxList[i].loadDynamic(file);
+	}
+
+	if (fileVersion < 6) {
+
+		/* Read the cylinder list */
+
+		//file.scanf("*** Cylinders ***\n");
+		file.skipLine();
+		int cCount;
+		file.scanf("%d\n",&cCount/*&cylinderCount*/);
+
+		for (i = 0; i < cCount/*cylinderCount*/; i++) {
+			loadCylinder(/*&cylinderList[i],*/file);
+		}
+
+		/* Read the top crush list */
+
+		//file.scanf("*** Top Crush ***\n");
+		file.skipLine();
+		int tcCount;
+		file.scanf("%d\n",&tcCount/*&topCrushCount*/);
+
+		for (i = 0; i < tcCount/*topCrushCount*/; i++) {
+			loadTopCrush(/*&topCrushList[i],*/file);
+
+			// Setup top crush number
+
+// M3			topCrushList[i].number = i;
+		}
+	}
+
+	/* Read the environmental light list */
+
+	if (file.peek() == '%') {
+//		file.printf("%%*** Environmental Lights ***\n");
+		file.skipLine();
+		gEnvLight->load(file);
+	}
+
+	// Build box child box and light lists
+
+	buildBoxChildLists();
+
+	/* Read the course */
+
+	gLevelIndicator->update(Message("Loading courses"));
+
+//	file.printf("*** Course ***\n");
+	file.skipLine();
+	gCourse->load(file);
+
+	/* Read the paths */
+
+	if (file.peek() == '#') {
+		gLevelIndicator->update(Message("Loading paths"));
+
+//		file.printf("#*** Paths ***\n");
+		file.skipLine();
+		gObjectPath->load(file);
+	}
+
+	/* Read in the stadium, if it exists */
+
+//	file.printf("*** Stadium ***\n");
+	file.getLine(text, sizeof(text));
+	if (stricmp(text,"*** Stadium ***") == 0) {
+		loadStadium(&file);
+	} else {
+		loadStadium(0);
+	}
+
+	/* Read in the backdrop, if it exists */
+
+//	file.printf("*** Backdrop ***\n");
+	file.getLine(text, sizeof(text));
+	if (stricmp(text,"*** Backdrop ***") == 0) {
+		loadBackdrop(&file);
+	} else {
+		loadBackdrop(0);
+	}
+
+}
+
+
+/*
+
+	CSituation::postSituationLoad - Set everything up after loading .SIT file
+
+	Input:  f is nonzero if we're loading a "lite" version of the level
+		from a memory stream
+
+*/
+
+void	CSituation::postSituationLoad(CInStream *f) {
+	int	i;
+	char	text[256];
+	int	cpCount;
+
+	// Load up the terrain
+
+	if (f == 0) {
+
+		// Load up full terrain and shadows
+
+		loadLevel(levelName);
+
+	} else {
+
+		// Load level of the base name
+
+		char	levelName[80];
+		sprintf(levelName,"%s.lvl",levelBaseName);
+		loadLevel(levelName);
+
+		// Load light version of ground from stream
+
+		gGround->load(*f);
+
+//		// Setup weather and tod
+//
+//		gWeather->setDefaultLightVector();
+//
+//		// Level type of 0 for Crush3
+//
+//		levelType = 0;
+//
+//		// Setup sky
+//
+//		loadSky("clear4.raw",0);
+
+	}
+
+	// Set file version down to 1 if MTM(1) (it could happen!)
+
+	if (fileVersion == 2 && levelType == 4) {
+		fileVersion = 1;
+	}
+
+	// Setup vehicles
+
+	for (i = 0; i < vehicleCount; i++) {
+		if (setupVehiclesFlag || gEditor->on()) vehicleList[i].setupVehicle();
+	}
+
+	// Count the number of checkpoint boxes.  We must do this first,
+	// because initSim() sets internally, the checkpoint boxes for
+	// the drag race at this moment.  This will be fixed by M2 build
+	// on 3/29/96
+
+	cpCount = 0;
+
+	// Count the number of .BIN file and .SMF file models.  All .BIN files 
+	// should be replaced with the new .SMF files starting on 1.14.00
+
+	#ifdef LEVEL_EDITOR
+	CPickList binFileList, smfFileList;
+	#endif
+
+	for (i = 0; i < boxCount; i++) {
+		if (setupBoxesFlag) {
+			if (boxList[i].staticName[0] != 0) {
+				gSceneryManager->preCache(boxList[i].staticName);
+			}
+		}
+
+		// Increment checkpoint count
+
+		if (boxList[i].boxType == BOX_CHECKPOINT) cpCount++;
+
+		// Increment .BIN file and .SMF file count
+
+		#ifdef LEVEL_EDITOR
+		strcpy(text,boxList[i].staticName);
+		strupr(text);
+		if (strstr(text,".BIN")) {
+			if (binFileList.find(text) < 0) {
+				binFileList.add(text);
+			}
+		} else if (strstr(text,".SMF")) {
+			if (smfFileList.find(text) < 0) {
+				smfFileList.add(text);
+			}
+		}
+		#endif
+	}
+
+	// Precache the backdrop
+
+	precacheBackdrop();
+
+	// Cache models
+
+	if (setupBoxesFlag) {
+		// Cache scenery .SMF models
+		gSceneryManager->cache();
+		// Setup boxes
+		for (i = 0; i < boxCount; i++) {
+			boxList[i].setupBox();
+		}
+	}
+
+	// Display .SMF files with problems
+
+	#ifdef LEVEL_EDITOR
+	if (smfFileList.getCount() > 0) {
+		int problemFileCount = 0;
+		CPickList list;
+		list.setCancelButtonText("");
+		list.setColumnCount(1);
+		smfFileList.sort();
+		for (i = 0; i < smfFileList.getCount(); i++) {
+			list.add(smfFileList.get(i));
+			if (checkSMFSceneryPartNames(getSceneryModel(smfFileList.get(i)),smfFileList.get(i),&list) > 0) {
+				problemFileCount++;
+			} else {
+				list.remove(list.getCount() - 1);
+			}
+		}
+		if (problemFileCount > 0) {
+			i = problemFileCount;
+			sprintf(text,"%d invalid .SMF file model%s in .SIT file!",i,(i != 1) ? "s" : "");
+			list.ui(text);
+		}
+	}
+	#endif
+
+	// Compute body to parent transformations for boxes attached to a parent box
+
+	for (i = 0; i < boxCount; i++) {
+		boxList[i].computeBodyToParent();
+	}
+
+	// @FD 01/15/97 Detect which train cars are the engine/caboose
+	// in the train
+	detectTrainCars();
+
+	// Search box list for treasure boxes
+
+	treasureBox = 0;
+	for (i = 0; i < boxCount; i++) {
+		CBox *b = &boxList[i];
+		if (b->boxType != BOX_TREASURE) continue;
+		int	gotTreasure = gRace->getMyTreasure(0,filename);
+		if (gotTreasure) {
+			// Remove treasure from world
+			b->wPos.zero();
+		}
+		treasureBox = b;
+		break;
+	}
+
+	// Build the list of checkpoint boxes in a separate box list.
+	// NOTE: We now do NOT delete the boxes from the box list, so that
+	// they will be loaded & saved normally.  The object culler will
+	// figure out not to draw and add these in the sim list at the
+	// proper time
+
+	if (cpCount > 0)
+	{
+		// Reset checkpoint box count to zero
+
+		numcheckpoints = 0;
+
+		// Run through the box list and pick out the checkpoint
+		// boxes
+
+		for (i = 0; i < boxCount; i++)
+		{
+			if (boxList[i].boxType == BOX_CHECKPOINT)
+			{
+				// Copy box info into checkpoint list
+
+				checkpointList[numcheckpoints] = boxList[i];
+
+				//!KLUDGE! Fix the scrape points
+
+				checkpointList[numcheckpoints].sc = checkpointList[numcheckpoints].boxScrapePoints;
+
+				// Setup the "outside" checkpoint box to figure out
+				// if the player misses the checkpoint
+
+				outsideCheckpointList[numcheckpoints] = boxList[i];
+				setupOutsideCheckpoint(&outsideCheckpointList[numcheckpoints]);
+
+				// Setup the left and right checkpoint boxes
+
+// M3				if (fileVersion == 1) {
+//					leftCheckpointPost[numcheckpoints] = boxList[i];
+//					rightCheckpointPost[numcheckpoints] = boxList[i];
+//					setupCheckpointPost(&leftCheckpointPost[numcheckpoints],&rightCheckpointPost[numcheckpoints]);
+//				}
+
+				numcheckpoints++;
+				if (numcheckpoints > MAX_CHECKPOINTS) {
+					GTFO("Too many checkpoints on this sit");
+				}
+			}
+		}
+	}
+
+	// Check for checkpoint posts
+
+	if (fileVersion == 2) {
+		makeCheckpointPosts2();
+	}
+
+	// Load ground boxes into box list (only if MTM/MTM2 level!)
+
+	if (fileVersion < 3) {
+		loadGroundBoxes();
+	}
+
+	// Display .BIN file list
+
+	#ifdef LEVEL_EDITOR
+	strcpy(text,backdropModelName[0]);
+	strupr(text);
+	if (backdropCount > 0 && strstr(text,".BIN")) {
+		if (binFileList.find(text) < 0) {
+			binFileList.add(text);
+		}
+	}
+	if (binFileList.getCount() > 0) {
+		i = binFileList.getCount();
+		sprintf(text,"%d .BIN file model%s in .SIT file!",i,(i != 1) ? "s" : "");
+		binFileList.setCancelButtonText("");
+		binFileList.setColumnCount(1);
+		binFileList.sort();
+		binFileList.ui(text);
+	}
+	#endif
+
+	/* Build the simulation list */
+
+	gLevelIndicator->update(Message("Preparing simulator"));
+
+	buildSimList();
+
+	/* Load up your cockpit */
+
+	gLevelIndicator->update(Message("Loading truck models"));
+
+	if (loadCockpitFlag) loadCockpit(yourTruck->panelName);
+
+	// Compute course length (saved the next time)
+
+	gTrackLength = gCourse->getLength();
+
+	// Build hash sort table for display list
+
+	gDisplayList->init();
+
+	// Build collidable box list
+
+	buildSimBoxList();
+
+//	//!TEST! Save light level
+//
+//	saveLightLevel("mark.lte");
+
+	// Initialize particle system
+
+	if (loadParticlesFlag) {
+		gParticleManager->setup();
+	}
+
+	// Initialize AI life system
+
+	if (loadBirdsFlag) {
+		gAILife->setup();
+	}
+
+}
+
+
+/*
+
+	save - Save the situation
+
+*/
+
+void	CSituation::save(char *name) {
+
+	/* Open up the situation file */
+
+	COutStreamFile file;
+	if (!file.open("world", name, "wt")) {
+		if (!file.open(name,"wt")) {
+			GTFO("Unable to create %s", name);
+		}
+	}
+
+	// Write the situation data
+
+	terseSitCommentFlag = 0;
+	save(file);
+
+	// Save the last name, in case we reload
+
+	strcpy(filename,name);
+}
+
+void	CSituation::save(COutStream &file) {
+	int	i,n;
+
+	/* Write out the file version */
+
+	file.printf("version\n");
+	file.printf("%d\n",SITFILE_VERSION);
+
+	/* Write out the level name */
+
+	file.printf("%s\n",levelName);
+
+	/* Write out the author name */
+
+	writeSitComment(file, "authorName");
+	file.printf("%s\n",authorName);
+
+	/* Write out the detailed description */
+
+	writeSitComment(file, "detailed description");
+	file.printf("%s\n",detailedDescription);
+
+	/* Write out extended level info */
+	/* Write formal track name */
+	writeSitComment(file, "!Race Track Name");
+	file.printf("%s\n",name);
+
+//	/* Write track locale */
+//	writeSitComment(file, "Race Track Locale");
+//	file.printf("%s\n",ourLevel.trackLocale);
+
+//	/* Write track long,lat */
+//	writeSitComment(file, "Track Longtitude, Latitude");
+//	file.printf("%d,%d\n",ourLevel.trackLong,ourLevel.trackLat);
+
+	/* Write track logo */
+	writeSitComment(file, "Track Logo .BMP file");
+	file.printf("%s\n",trackThumbFilename);
+
+//	/* Write track map */
+//	writeSitComment(file, "Track Map .BMP file");
+//	file.printf("%s\n",ourLevel.trackMap);
+
+//	/* Write track fly-by */
+//	writeSitComment(file, "Track Fly-By .AVI file");
+//	file.printf("%s\n",ourLevel.trackFlyBy);
+
+//	/* Write track announcer */
+//	writeSitComment(file, "Track Announcer .WAV file");
+//	file.printf("%s\n",ourLevel.trackAnnouncer);
+
+//	/* Write track description */
+//	writeSitComment(file, "Track Description .TXT file");
+//	file.printf("%s\n",ourLevel.trackDescr);
+
+	writeSitComment(file, "Track Race Type");
+	file.printf("%d\n",raceModeFlag);
+
+	/* Write redbook track */
+	writeSitComment(file, "@Redbook Audio Track");
+	file.printf("%d\n",ourLevel.redbookTrack);
+
+	// Write out track length and ambient sound
+
+	writeSitComment(file, "!ambient sound,track length,weather mask");
+	gTrackLength = gCourse->getLength();
+	file.printf("%d,%f,%d\n",gAmbientSound,gTrackLength,gWeatherMask);
+
+	/* Write out the view mode and position */
+
+	writeSitComment(file, "viewmode,spotd,spotp,spoth,zoom");
+	file.printf("%d,%d,%d,%d,%d\n",gMainView->viewmode,gMainView->spotd,gMainView->spotp,gMainView->spoth,gMainView->zoom);
+
+/* Timing & Scoring Info */
+	writeSitComment(file, "$racetime, raceStartTime, dragDebugTimer");
+	file.printf("%f,%f,%f\n",racetime,raceStartTime,dragDebugTimer);
+
+/* Control Variables */
+	int	autoShift = 1;
+	int	controlflag = 0;
+	writeSitComment(file, "controlflag, autoShift, autoStage, bothStaged, bothStagedPrev");
+	file.printf("%d,%d,%d,%d,%d\n",controlflag,autoShift,autoStage,bothStaged,bothStagedPrev);
+
+/* Global flags */
+	writeSitComment(file, "stageComFlag, bonusLapFlag");
+	file.printf("%d,%d\n",stageComFlag,bonusLapFlag);
+
+
+//	/* Write out your truck */
+//
+//	writeSitComment(file, "*** Your Truck (Not used anymore) ***");
+//	vehicleList[0].saveDynamic(file);
+
+	/* Write out the truck list */
+
+	writeSitComment(file, "*** Vehicles ***");
+	file.printf("%d\n",vehicleCount);
+
+	for (i = 0; i < vehicleCount; i++) {
+		vehicleList[i].saveDynamic(file);
+	}
+
+//	/* Write out the ramp list */
+//
+//	writeSitComment(file, "*** Ramps ***");
+//	file.printf("%d\n",0/*rampCount*/);
+//
+//// M3	for (i = 0; i < rampCount; i++) {
+////		saveRamp(&rampList[i],f);
+////	}
+
+	/* Write out the box list */
+
+	writeSitComment(file, "*** Boxes ***");
+	file.printf("%d\n",boxCount);
+
+	for (i = 0; i < boxCount; i++) {
+		boxList[i].saveDynamic(file);
+	}
+
+//	/* Write out the cylinder list */
+//
+//	writeSitComment(file, "*** Cylinders ***");
+//	file.printf("%d\n",0/*cylinderCount*/);
+//
+//// M3	for (i = 0; i < cylinderCount; i++) {
+////		saveCylinder(&cylinderList[i],f);
+////	}
+//
+//	/* Write out the top crush list */
+//
+//	writeSitComment(file, "*** Top Crush ***");
+//	file.printf("%d\n",0/*topCrushCount*/);
+//
+//// M3	for (i = 0; i < topCrushCount; i++) {
+////		saveTopCrush(&topCrushList[i],f);
+////	}
+
+	/* Write out the environmental light list */
+
+	writeSitComment(file, "%%*** Environmental Lights ***");
+	gEnvLight->save(file);
+
+	/* Write out the course */
+
+	writeSitComment(file, "*** Course ***");
+	gCourse->save(file);
+
+	/* Write out the paths */
+
+	writeSitComment(file, "#*** Paths ***");
+	gObjectPath->save(file);
+
+	/* Write out the stadium */
+
+	file.printf("*** Stadium ***\n"); // file loader checks for this exact string
+	saveStadium(file);
+
+	/* Write out the backdrop */
+
+	file.printf("*** Backdrop ***\n"); // file loader checks for this exact string
+	saveBackdrop(file);
+
+	// Test for full disk
+	// should this be done here?? Savegame will report the same error.
+	/*
+	{
+		int result = fflush(f);
+		if(result < 0) {
+#ifdef WIN
+				char msg[256];
+				loadString(IDS_DISKFULLSIT, msg, 255);
+				winGTFO(msg);	// Does not exit process
+#endif
+		}
+	}*/
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Miscellaneous
+//
+/////////////////////////////////////////////////////////////////////////////
+
+///*
+//
+//	setupLight - Set the light source values in MRGL
+//
+//*/
+//
+//void	CSituation::setupLight() {
+//	point	l;
+//	l.x = sun.x * 65535.0;
+//	l.y = sun.y * 65535.0;
+//	l.z = sun.z * 65535.0;
+//	setLightSourceVector(l.x,l.y,l.z);
+//	setAmbientLight(65535.0 * ambient);
+//	setLightSourceVector(ourLevel.lightX,ourLevel.lightY,ourLevel.lightZ);
+//	setAmbientLight(ourLevel.ambientLight);
+//}
+
+/*
+
+	loadGroundBoxes - Load ground boxes into box list (for MTM/MTM2 levels only!)
+
+*/
+
+void	CSituation::loadGroundBoxes() {
+	int	x,z,fileSize;
+	int	tempGroundBoxCount;
+	char	base[80];
+	char	filename[80];
+	char	*p;
+	FILE	*fa,*ft;
+	unsigned short	textureList[6];
+
+	// Create a base filename for the extended ground system
+
+	strcpy(base,ourLevel.dnoise);
+	p = strchr(base,'.');
+	if (p == 0) GTFO("Cannot find extension in altitude file");
+	*p = 0;
+
+	// Allocate lower altitude list
+
+	unsigned char *y0List = new unsigned char[gGround->maxGroundZ * gGround->maxGroundX];
+
+	// Load up the ground box lower altitude database
+
+	sprintf(filename,"%s.ra0",base);
+	fa = dopen("data",filename,"rb");
+	if (fa == 0) {
+		// Just bail in case this is an older MC3 level (before 
+		// version control was added to the .SIT file)
+		delete [] y0List;
+		return;
+	}
+//	if (fa == 0) GTFO("Unable to read ground box layer 0");
+	for (z = 0; z < gGround->maxGroundZ; z++) {
+		for (x = 0; x < gGround->maxGroundX; x++) {
+			y0List[z * gGround->maxGroundZ + x] = getc(fa);
+		}
+	}
+	fclose(fa);
+
+	// Load up the ground box higher altitude database
+
+	tempGroundBoxCount = 0;
+
+	sprintf(filename,"%s.ra1",base);
+	fa = dopen("data",filename,"rb");
+	if (fa == 0) GTFO("Unable to read ground box layer 1");
+
+	// Load up the ground box texture database
+
+	sprintf(filename,"%s.cl0",base);
+	ft = dopen("data",filename,"rb");
+	if (ft == 0) GTFO("Unable to read ground box texture");
+	fileSize = dosFileLength("data",filename);
+
+	// Parse files
+
+	for (z = 0; z < gGround->maxGroundZ; z++) {
+		for (x = 0; x < gGround->maxGroundX; x++) {
+			// Read texture list
+			if (fileSize == gGround->maxGroundZ * gGround->maxGroundX * 6) {
+				fread(&textureList,6,sizeof(char),ft);
+			} else {
+				fread(&textureList,6,sizeof(short),ft);
+			}
+			// Get altitudes
+			unsigned char y0 = y0List[z * gGround->maxGroundZ + x];
+			unsigned char y1 = getc(fa);
+			// Check if there is a ground box here
+			if (y0 != y1) {
+				int count = boxCount + tempGroundBoxCount;
+				if (count < MAX_BOXES) {
+					// Clear out box variables
+					static CBox newBox;
+					boxList[count] = newBox;
+					// Set up "ground box"
+					int h0 = y0 * 2;
+					int h1 = y1 * 2;
+					boxList[count].wPos.x = float(x * gGround->groundXZ + gGround->groundXZ / 2);
+					boxList[count].wPos.z = float(z * gGround->groundXZ + gGround->groundXZ / 2);
+					boxList[count].wPos.y = float(h0 + (h1 - h0) / 2);
+					boxList[count].size.x = gGround->groundXZ;
+					boxList[count].size.z = gGround->groundXZ;
+					boxList[count].size.y = float(h1 - h0);
+					boxList[count].groundBoxFlag = 1;
+					boxList[count].boxType = BOX_DEFAULT;
+					boxList[count].number = count;
+					boxList[count].setupBox();
+					// Set texture index
+					if (fileSize == gGround->maxGroundZ * gGround->maxGroundX * 6) {
+						unsigned char *t = (unsigned char *)textureList;
+						for (int i = 0; i < 6; i++, t++) {
+							*((unsigned short *)(&boxList[count].staticName[2 + i * 2])) = *t;
+						}
+					} else {
+						unsigned short *t = (unsigned short *)textureList;
+						for (int i = 0; i < 6; i++, t++) {
+							*((unsigned short *)(&boxList[count].staticName[2 + i * 2])) = *t;
+						}
+					}
+					// Increment "ground box" count
+					tempGroundBoxCount++;
+				}
+			}
+		}
+	}
+
+	// Close files
+
+	fclose(ft);
+	fclose(fa);
+
+	// Free lower altitude list
+
+	delete [] y0List;
+
+	// Update box count
+
+	boxCount += tempGroundBoxCount;
+
+}
+
+/*
+
+	addGroundBoxesToBoxList - Add in the terrain system boxes to the
+				  internal box list for collision detection
+				  near vehicles only
+
+*/
+
+void	CSituation::addGroundBoxesToBoxList() {
+	int	i;
+
+	// Reset the ground box count
+
+	groundBoxCount = boxCount;
+
+	// Go through all vehicles, and find simulated ones
+
+	for (i = 0; i < vehicleCount; i++) {
+		if (vehicleList[i].simulate) {
+			addThisGroundBox(&vehicleList[i].wPos);
+		}
+	}
+
+	// Check your vehicle
+
+	if (yourTruck->simulate) {
+		addThisGroundBox(&yourTruck->wPos);
+	}
+
+	// Go through all simulated box objects
+
+//Greg got rid of this as simulate flags will stay on whether or not
+//boxes are in simList, and added to simList based on proximity and
+//velocity.  If this remains, groundBoxCount starts to grow causing
+//really bad things.
+//
+//	for (i = 0; i < boxCount; i++) {
+//		if (boxList[i].simulate) {
+//			addThisGroundBox(&boxList[i].wPos);
+//		}
+//	}
+
+}
+
+/*
+
+	addThisGroundBox - Add ground boxes around this location to the
+			   box list
+
+*/
+
+void	CSituation::addThisGroundBox(vector *wPos) {
+//@MR 2/23/99 No more ground boxes!  Hurray!
+//	int	x,z;
+//	int	y0,y1;
+//
+//	int	xp,zp;
+//	int	x1,z1;
+//
+//	//!SPEED! This algorithm may add in extra duplicate boxes!
+//
+//	xp = computeGridX((int)(wPos->x * 256.0));
+//	zp = computeGridZ((int)(wPos->z * 256.0));
+//
+//	for (x1 = xp - 1; x1 <=  xp + 1; x1++) {
+//		for (z1 = zp - 1; z1 <=  zp + 1; z1++) {
+//
+//			// Mask off for wrapping
+//
+//			x = x1 & gridMask;
+//			z = z1 & gridMask;
+//
+//			// Get heights of potential existing box
+//
+//			y0 = groundBoxArray[z][x].y0 * groundY / 256;
+//			y1 = groundBoxArray[z][x].y1 * groundY / 256;
+//
+//			// Check if this box really exists
+//
+//			if (y0 != y1) {
+//
+//				// Set a type
+//
+//				boxList[groundBoxCount].boxType = BOX_DEFAULT;
+//
+//				// We have a box, so add it into the list
+//
+//				boxList[groundBoxCount].groundBoxFlag = 1;
+//
+//				boxList[groundBoxCount].wPos.x = (float)(x * groundXZ + groundXZ / 2);
+//				boxList[groundBoxCount].wPos.z = (float)(z * groundXZ + groundXZ / 2);
+//				boxList[groundBoxCount].wPos.y = (float)(y0 + (y1 - y0) / 2);
+//
+//				boxList[groundBoxCount].wOrient.p = 0.0;
+//				boxList[groundBoxCount].wOrient.b = 0.0;
+//				boxList[groundBoxCount].wOrient.h = 0.0;
+//
+//				boxList[groundBoxCount].width = groundXZ;
+//				boxList[groundBoxCount].length = groundXZ;
+//				boxList[groundBoxCount].height = (float)(y1 - y0);
+//
+//				// Set a heavy mass for the hell of it
+//
+//				boxList[groundBoxCount].mass = 0.0;
+//
+//				// Clear all the velocities - these don't move
+//
+//				boxList[groundBoxCount].bvel.x = 0.0;
+//				boxList[groundBoxCount].bvel.y = 0.0;
+//				boxList[groundBoxCount].bvel.z = 0.0;
+//
+//				boxList[groundBoxCount].p = 0.0;
+//				boxList[groundBoxCount].q = 0.0;
+//				boxList[groundBoxCount].r = 0.0;
+//
+//				// Please do not load a model
+//
+//				boxList[groundBoxCount].modelName[0] = 0;
+//
+//				// And no friggin' voices!
+//
+//				boxList[groundBoxCount].soundEffectWavName[0] = 0;
+//				boxList[groundBoxCount].continuousWavName[0] = 0;
+//
+//				// Setup the scrape points and matrix
+//
+//				boxList[groundBoxCount].setup();
+//
+//				// One more box in the list
+//
+//				groundBoxCount++;
+//				if (groundBoxCount > MAX_BOX_LIST) {
+//					GTFO("Have mark increase box count!");
+//				}
+//			}
+//		}
+//	}
+//
+}
+
+/*
+
+	addSimListToDisplayList - Add all simulated objects to display list
+
+*/
+
+//void	CSituation::addSimListToDisplayList() {
+//	int	i;
+//	simStruct	*p;
+//	vehicle		*v;
+//	point	pos,size,orient;
+//	int	r;
+//
+////	// Reset visible vehicle count
+////
+////	visibleVehicleCount = 0;
+//
+//	// Add all simulated vehicles from the sim list to be drawn
+//
+//	for (i = 0; i < simCount; i++) {
+//		p = &simList[i];
+//
+//		switch(p->type) {
+//			case SIM_VEHICLE :
+//				pos.x = (int)(p->vehiclePtr->wPos.x * 256.0);
+//				pos.y = (int)(p->vehiclePtr->wPos.y * 256.0);
+//				pos.z = (int)(p->vehiclePtr->wPos.z * 256.0);
+//				orient.p = (int)(p->vehiclePtr->wOrient.p * 32768/pi);
+//				orient.b = (int)(p->vehiclePtr->wOrient.b * 32768/pi);
+//				orient.h = (int)(p->vehiclePtr->wOrient.h * 32768/pi);
+//				size.x = 8 * 256;
+//				size.y = 8 * 256;
+//				size.z = 9 * 256;
+//				r = addCallbackToDisplayList(
+//					(void(*)(void*))renderSimVehicle,
+//					p->vehiclePtr,
+//					&pos,
+//					&orient,
+//					&size
+//				);
+//				if (r == OBJECT_ON_SCREEN) {
+//					v = p->vehiclePtr;
+//					v->wasVisible = 1;
+////					visibleVehicleCount++;
+//					kickUpDirt(v,&v->faxle.rtire,0);
+//					kickUpDirt(v,&v->faxle.ltire,0);
+//					kickUpDirt(v,&v->raxle.rtire,1);
+//					kickUpDirt(v,&v->raxle.ltire,1);
+//
+//					// Check for helicopter
+//
+//					if (v->heliTimer > 0.0) {
+//
+//						pos.x = (int)(p->vehiclePtr->wPosHeli.x * 256.0);
+//						pos.y = (int)(p->vehiclePtr->wPosHeli.y * 256.0) + 12 * 256;
+//						pos.z = (int)(p->vehiclePtr->wPosHeli.z * 256.0);
+//						int	wh = getWaterLevel() + 10;
+//						if (pos.y < wh) pos.y = wh;
+//						orient.p = 0;
+//						orient.b = 0;
+//						orient.h = (int)(v->psiHeli / pi * 32768.0) + 0x8000;
+//						size.x = 32 * 256;
+//						size.y = 32 * 256;
+//						size.z = 32 * 256;
+//
+//						if (v != yourTruck || dactylMode != DACTYL_VALUE) {
+//
+//							addObjectToDisplayList(
+//								&pos,&orient,&size,
+//								getSceneryModel("heli.bin")
+//							);
+//
+//						} else {
+//
+//							addObjectToDisplayList(
+//								&pos,&orient,&size,
+//								getSceneryModel("teryl.bin")
+//							);
+//
+//						}
+//
+//					}
+//
+//				} else {
+//
+//					// Vehicle is off screen, reset
+//					// last position for tire tracks
+//
+//					v = p->vehiclePtr;
+//
+//					v->wasVisible = 0;
+//
+//					v->faxle.rtire.oldpos.x = 0.0;
+//					v->faxle.rtire.oldpos.y = 0.0;
+//					v->faxle.rtire.oldpos.z = 0.0;
+//					v->faxle.ltire.oldpos.x = 0.0;
+//					v->faxle.ltire.oldpos.y = 0.0;
+//					v->faxle.ltire.oldpos.z = 0.0;
+//					v->raxle.rtire.oldpos.x = 0.0;
+//					v->raxle.rtire.oldpos.y = 0.0;
+//					v->raxle.rtire.oldpos.z = 0.0;
+//					v->raxle.ltire.oldpos.x = 0.0;
+//					v->raxle.ltire.oldpos.y = 0.0;
+//					v->raxle.ltire.oldpos.z = 0.0;
+//
+//				}
+//				break;
+//		}
+//
+//	}
+//
+//	// Add all boxes that are not ground boxes
+//
+//	for (i = 0; i < boxCount; i++) {
+//
+//		// Check for version 2 invisible box
+//
+//		if ((editMode == 0) && (levelType != 4) && (boxList[i].modelName[0] == 0)) {
+//			continue;
+//		}
+//
+//		if (boxList[i].boxType == BOX_CHECKPOINT) {
+//			// Don't show these in drag, please!
+//			if (raceModeFlag == TRACK_DRAG) continue;
+//
+//			// Don't show checkpoint boxes in V2.0
+//
+//			if (levelType != 4) continue;
+//
+//			//!KLUDGE! Sometimes the raceModeFlag in replay is
+//			//	   set to zero.  Sheesh!
+//
+//			if (raceModeFlag == 0) continue;
+//
+//			if (showCheckpointBoxFlag == 0) {
+//				if (boxList[i].modelName[3] == 'O') continue;
+//			}
+//		}
+//		if (boxList[i].priority > detailLevel) continue;
+//
+//		pos.x = (int)(boxList[i].wPos.x * 256.0);
+//		pos.y = (int)(boxList[i].wPos.y * 256.0);
+//		pos.z = (int)(boxList[i].wPos.z * 256.0);
+//		orient.p = (int)(boxList[i].wOrient.p * 32768 / pi);
+//		orient.b = (int)(boxList[i].wOrient.b * 32768 / pi);  
+//		orient.h = (int)(boxList[i].wOrient.h * 32768 / pi);  
+//		size.x = (int)(boxList[i].width * 256.0 / 2.0);
+//		size.y = (int)(boxList[i].height * 256.0 / 2.0);
+//		size.z = (int)(boxList[i].length * 256.0 / 2.0);
+//
+//		if ((boxList[i].boxType == BOX_NEW_TREE) || (boxList[i].boxType == BOX_NON_COLLIDE_FACING)) {
+//			point	v;
+//			v = getViewOrientation();
+//			orient.h = v.z;
+//		}
+//
+//		addCallbackToDisplayList(
+//			(void(*)(void*))renderSimBox,
+//			&boxList[i],
+//			&pos,
+//			&orient,
+//			&size
+//		);
+//	}
+//
+////	//!TEST! Update XMAS tree randomly
+////
+////	rflag += deltaT;
+////	lflag += deltaT;
+////
+////	updateXmasTree(lflag,rflag);
+//
+//	// Check if we need to change your view if you go
+//	// on the helicopter
+//
+//	static int	helicopterMode = 0;
+//	static int	lastView;
+//
+//	if (yourTruck->heliTimer > 0.0) {
+//
+//		if (helicopterMode == 0) {
+//			helicopterMode = 1;
+//
+//			lastView = gMainView->viewmode;
+//			if (gMainView->viewmode != VIEW_CHASE_FAR) {
+//				gMainView->viewmode = VIEW_CHASE_FAR;
+//				setNewView();
+//				gMainView->spoth = 0x4000;
+//				clearGameScreen();
+//			}
+//
+//			// @FD 02/12/98 Moved to keys.c so this value would
+//			//              be incremented early enough for
+//			//              sound to know about it to use Dactyl sound
+//			//dactylMode++;
+//			//if (dactylMode > DACTYL_VALUE) {
+//			//	dactylMode = 0;
+//			//}
+//		}
+//
+//	} else {
+//
+//		if (helicopterMode) {
+//			helicopterMode = 0;
+//
+//			if (gMainView->viewmode != lastView) {
+//				gMainView->viewmode = lastView;
+//				setNewView();
+//				clearGameScreen();
+//			}
+//		}
+//
+//	}
+//
+//}
+
+/*
+
+	makeCheckpointPosts2 - Type checkpoint posts for V2.0 tracks
+
+*/
+
+void	CSituation::makeCheckpointPosts2() {
+	int	i,j;
+	boxStruct	*b = boxList;
+	boxStruct	*c;
+	FILE	*f;
+//	f = fopen("check.txt","wt");
+
+	for (i = 0; i < boxCount; i++) {
+		if (b->boxType == BOX_DEFAULT) {
+			c = checkpointList;
+			for (j = 0; j < numcheckpoints; j++) {
+				vector	d;
+				vector	p;
+				d.x = b->wPos.x - c->wPos.x;
+				d.y = b->wPos.y - c->wPos.y;
+				d.z = b->wPos.z - c->wPos.z;
+				p = xformi2b(&d,&c->dirmatrix);
+				if (fabs(p.x) < c->size.x) {
+					if (fabs(p.z) < c->size.z) {
+						b->boxType = BOX_CP_POST;
+//						file.printf("Converting %s\n",b->modelName);
+					}
+				}
+				c++;
+			}
+		}
+		b++;
+	}
+//	fclose(f);
+}
+
+/*
+
+	drawCheckpointBoxList - Draw lines in the drag race for ckpt boxes
+
+*/
+
+void	CSituation::drawCheckpointBoxList() {
+	int	i;
+	orginStruct	o;
+	point	p;
+	int	w,l;
+	outline2Struct	ol;
+
+	if (raceModeFlag != TRACK_DRAG) return;
+
+	bcolor = 0;
+
+	for (i = 0; i < numcheckpoints; i++) {
+
+		// Set coordinate origin to be on the bottom of the box
+
+		o.x3 = (int)(checkpointList[i].wPos.x * 256.0);
+		o.y3 = (int)((checkpointList[i].wPos.y - checkpointList[i].size.y / 2.0) * 256.0);
+		o.z3 = (int)(checkpointList[i].wPos.z * 256.0);
+
+		orgin(&o);
+
+		// Set rotational direction
+
+		instance(
+			0,
+			0,
+			(int)(checkpointList[i].wOrient.h / pi * 32768.0),
+			0,
+			0,
+			0
+		);
+
+		// Rotate two points for the line
+
+		p.x = 0;
+		p.y = 0;
+		p.z = 0;
+
+		w = (int)(checkpointList[i].size.x * 256.0);
+		l = (int)(checkpointList[i].size.z * 256.0);
+
+		if (w > l) {
+			p.x = w / 2;
+			rotatePoint(0,&p);
+			p.x = - p.x;
+			rotatePoint(1,&p);
+		} else {
+			p.z = l / 2;
+			rotatePoint(0,&p);
+			p.z = - p.z;
+			rotatePoint(1,&p);
+		}
+
+		// Draw the line segment
+
+		ol.n = 2;
+		ol.plist[0] = 0;
+		ol.plist[1] = 1;
+		outline((outlineStruct*)&ol);
+
+		// Restore rotational direction
+
+		instanceRestore();
+
+	}
+
+}
+
+/*
+
+	detectTrainCars - For each train car, detect if it is the first or last in a train
+
+*/
+
+void	CSituation::detectTrainCars() {
+
+	// Go through each train car in the box list
+	for (int i = 0 ; i < trainCount ; ++i) {
+		boxStruct *b = trainList[i];
+
+		// This is a train car.  First assume it is the first and last
+		// car in its train, and then turn off those bits when we find
+		// a car in front or behind
+		b->trainFlags = 3;
+		for (int j = 0 ; j < trainCount ; ++j) {
+			if (i == j) continue;
+			boxStruct *c = trainList[j];
+
+			// See if it's too far away to be adjacent to us
+			vector d = subvector(&c->wPos, &b->wPos);
+			if (vectormag(&d) > 120.0) continue;
+
+			// See if it's in front or behind us
+			float dot = d.x*b->velocity.x + d.y*b->velocity.y + d.z*b->velocity.z;
+			if (dot > 0) {
+				// Right in front of us, we are not an engine
+				b->trainFlags &= ~1;
+			} else {
+				// Right behind of us, we are not a caboose
+				b->trainFlags &= ~2;
+			}
+			
+		}
+	}
+
+}
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// C Code
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	getSceneryModel - Return a pointer to MRGL structure for a given scenery
+
+*/
+
+C3DModel	*getSceneryModel(const char *name) {
+	return(gSceneryManager->getModel(name));
+}
+
+/*
+
+	fGroundHeight - Compute height over point, excluding objects
+
+*/
+
+float	fGroundHeight(float z,float x) {
+//	int	i;
+//	float	dx,dz;
+//	float	x1,z1;
+//
+//// M3	for (i = 0; i < simCount; i++) {
+////		switch(simList[i].type) {
+////			case SIM_BOX :
+////				break;
+////			case SIM_VEHICLE :
+////				break;
+////		}
+////	}
+//
+//	/* Just return the altitude of the ground under this point */
+//
+//	return(((float)gGround->groundHeight((int)(z * 256.0),(int)(x * 256.0))) / 256.0);
+	CVector	p(x,0.0F,z);
+	return(gGround->fgroundHeight(p));
+}
+
+/*
+
+	fheight - Compute height over point, including objects
+
+*/
+
+float	fheight(float z,float x) {
+//	int	i;
+//	boxStruct	*box;
+//	float	dx,dz;
+//	float	x1,z1;
+//
+//	for (i = 0; i < gSim->simCount; i++) {
+//		switch(gSim->simList[i].type) {
+//			case SIM_BOX :
+//
+//				/* Get pointer to boxStruct */
+//
+//				box = gSim->simList[i].boxPtr;
+//
+//				/* Check for radius */
+//
+//				dx = box->wPos.x - x;
+//				if (fabs(dx) > box->crashradius) break;
+//				dz = box->wPos.z - z;
+//				if (fabs(dz) > box->crashradius) break;
+//
+//				/* Check detail */
+//
+//				//!TEST! Is this rotating into box system?
+//
+//				x1 = box->ch * dx - box->sh * dz;
+//				z1 = box->sh * dx + box->ch * dz;
+//
+//				/* x1,z1 are rotated into box coord sys */
+//
+//				if (x1 < - box->size.x / 2.0) break;
+//				if (x1 > box->size.x / 2.0) break;
+//				if (z1 < - box->size.z / 2.0) break;
+//				if (z1 > box->size.z / 2.0) break;
+//
+//				/* Return height of box */
+//
+//				return(box->wPos.y + box->size.y / 2.0);
+//                                break;
+//
+//			case SIM_VEHICLE :
+//				break;
+//		}
+//	}
+//
+//	/* Just return the altitude of the ground under this point */
+
+	return(fGroundHeight(z,x));
+
+}
+
+/*
+
+	fGroundSurfaceNormal - Compute surface normal ground, excluding objects
+
+*/
+
+vector	fGroundSurfaceNormal(float z,float x) {
+//	point	p;
+//	vector	r;
+//	p = gGround->groundNormal((int)(z * 256.0),(int)(x * 256.0));
+//	r.x = ((float) p.x) / 65536.0;
+//	r.y = ((float) p.y) / 65536.0;
+//	r.z = ((float) p.z) / 65536.0;
+//	return(r);
+	CVector	p(x,0.0F,z);
+	return(gGround->fgroundNormal(p));
+}
+
+///*
+//
+//	fsurfaceNormal - Compute height over point, including objects
+//
+//*/
+//
+//vector	fsurfaceNormal(float z,float x) {
+//	int	i;
+//	boxStruct	*box;
+//	float	dx,dz;
+//	float	x1,z1;
+//
+//	vector	r;
+//
+//	for (i = 0; i < gSim->simCount; i++) {
+//		switch(gSim->simList[i].type) {
+//			case SIM_BOX :
+//
+//				/* Get pointer to boxStruct */
+//
+//				box = gSim->simList[i].boxPtr;
+//
+//				/* Check for radius */
+//
+//				dx = box->wPos.x - x;
+//				if (fabs(dx) > box->crashradius) break;
+//				dz = box->wPos.z - z;
+//				if (fabs(dz) > box->crashradius) break;
+//
+//				/* Check detail */
+//
+//				//!TEST! Is this rotating into box system?
+//
+//				x1 = box->ch * dx - box->sh * dz;
+//				z1 = box->sh * dx + box->ch * dz;
+//
+//				/* x1,z1 are rotated into box coord sys */
+//
+//				if (x1 < - box->size.x / 2.0F) break;
+//				if (x1 > box->size.x / 2.0F) break;
+//				if (z1 < - box->size.z / 2.0F) break;
+//				if (z1 > box->size.z / 2.0F) break;
+//
+//				/* Return normal of box */
+//
+//				r.x = 0.0F;
+//				r.y = 1.0F;
+//				r.z = 0.0F;
+//				return(r);
+//
+//			case SIM_VEHICLE :
+//				break;
+//		}
+//	}
+//
+//	/* Just return the altitude of the ground under this point */
+//
+//	return(fGroundSurfaceNormal(z,x));
+//
+//}
+
+
+//@MR 4/12/00 - Comment out because nobody is using???
+//
+///*
+//
+//	height - Return height over ground, including objects
+//
+//*/
+//
+//int	height(int z,int x) {
+//	float	xx,zz,rr;
+//	int	r;
+//
+//	xx = ((float)x) / 256.0;
+//	zz = ((float)z) / 256.0;
+//
+//	rr = fheight(zz,xx);
+//
+//	r = (int)(256.0 * rr);
+//
+//	return(r);
+//}
+
+
+/*
+
+	loadRamp - Read in a ramp from a file
+
+*/
+
+static void	loadRamp(/*rampStruct *p,*/CInStream &file) {
+
+	/* Skip separator */
+
+	file.skipLine();
+
+	/* Read in position */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->ipos.x,&p->ipos.y,&p->ipos.z);
+
+	/* Read in orientation */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->theta,&p->phi,&p->psi);
+
+	/* Read in dimentions */
+
+	file.skipLine();
+	file.skipLine();
+// M3	if (strcmp(text,"model\n") == 0) {
+//		file.getLine(p, sizeof(p->modelName));
+//		/* Note that setupBox will compute l,w,h of model */
+//	} else {
+//		file.scanf("%f,%f,%f\n",&p->length,&p->width,&p->height);
+//		p->modelName[0] = 0;
+//	}
+
+
+	/* Read in mass */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f\n",&p->mass);
+
+	/* Read in bvel */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->bvel.x,&p->bvel.y,&p->bvel.z);
+
+	/* Read in p,q,r */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->p,&p->q,&p->r);
+
+	/* Fill in the rest of the structure */
+
+// M3	setupRamp(p);
+
+}
+
+/*
+
+	loadCylinder - Load a cylinder structure
+
+*/
+
+static void	loadCylinder(/*cylinderStruct *p,*/CInStream &file) {
+}
+
+/*
+
+	loadTopCrush - Load a topCrush structure
+
+*/
+
+static void	loadTopCrush(/*topCrushStruct *p,*/CInStream &file) {
+
+	char	text[256];
+
+	/* Skip separator */
+
+	file.skipLine();
+
+	/* Read in position */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->ipos.x,&p->ipos.y,&p->ipos.z);
+
+	/* Read in 2nd box position */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->ipos2.x,&p->ipos2.y,&p->ipos2.z);
+
+	/* Read in orientation */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->theta,&p->phi,&p->psi);
+
+	/* Reset ground box flag, so we don't write this one out */
+
+// M3	p->groundBoxFlag = 0;
+
+	/* Read in dimentions */
+
+	file.getLine(text, sizeof(text));
+	if (strcmp(text,"modelName\n") == 0) {
+		file.skipLine();
+// M3		file.getLine(p, sizeof(p->modelName));
+		file.skipLine();
+		file.skipLine();
+// M3		file.getLine(p, sizeof(p->cabModelName));
+		/* Note that setupBox will compute l,w,h of model */
+	} else {
+		file.skipLine();
+// M3		file.scanf("%f,%f,%f\n",&p->length,&p->width,&p->height);
+//		p->modelName[0] = 0;
+
+		file.skipLine();
+		file.skipLine();
+// M3		file.scanf("%f,%f,%f\n",&p->length2,&p->width2,&p->height2);
+//		p->modelName[0] = 0;
+	}
+
+	/* Read in mass */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f\n",&p->mass);
+
+	/* Read in bvel */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->bvel.x,&p->bvel.y,&p->bvel.z);
+
+	/* Read in p,q,r */
+
+	file.skipLine();
+	file.skipLine();
+// M3	file.scanf("%f,%f,%f\n",&p->p,&p->q,&p->r);
+
+	/* Fill in the rest of the structure */
+
+// M3	setupTopCrush(p);
+
+}
+
+/*
+
+	setupOutsideCheckpoint - Setup the box structure for the outer checkpoint
+				 list, so that we can detect if you have missed
+				 a checkpoint or not.
+
+*/
+
+static void	setupOutsideCheckpoint(boxStruct *b) {
+
+	// Turn "off" the model
+
+	b->staticName[0] = 0;
+
+	// Now we can change the width & height
+
+	b->size.x *= 3.0;
+	b->size.y *= 2.0;
+
+	// Resetup the box
+
+	b->setupBox();
+
+}
+
+/*
+
+	setupCheckpointPost - Setup the checkpoint posts, so that a vehicle
+			      can hit them
+
+*/
+
+static void	setupCheckpointPost(boxStruct *l,boxStruct *r) {
+
+	// Setup the boxes initially
+
+	l->setupBox();
+	r->setupBox();
+
+	// Adjust their scrape points, but first, set the model name to
+	// nothing, so that the width, length, and height will be used
+
+	l->staticName[0] = 0;
+	r->staticName[0] = 0;
+
+	// Translate over the box
+
+	r->wPos.x += (r->size.x / 2.0 - 1.5) * r->dirmatrix.m1;
+	r->wPos.y += (r->size.x / 2.0 - 1.5) * r->dirmatrix.m4;
+	r->wPos.z += (r->size.x / 2.0 - 1.5) * r->dirmatrix.m7;
+
+	l->wPos.x -= (l->size.x / 2.0 - 1.5) * l->dirmatrix.m1;
+	l->wPos.y -= (l->size.x / 2.0 - 1.5) * l->dirmatrix.m4;
+	l->wPos.z -= (l->size.x / 2.0 - 1.5) * l->dirmatrix.m7;
+
+	// Reset width
+
+	l->size.x = 3.0;
+	r->size.x = 3.0;
+
+	// Resetup the boxes
+
+	l->setupBox();
+	r->setupBox();
+
+//	// Set the model name to a "null" model
+//
+//	strcpy(l->staticName,"null");
+//	strcpy(r->staticName,"null");
+
+}
+
+/*
+
+	dirtvelrandomizer
+
+*/
+
+static vector	dirtvelrandomizer(vector *v) {
+	float	rn;
+	vector	b;
+	float	a;
+
+	rn = (float)rand() / (float)RAND_MAX;
+	rn -= 0.5;
+//	rn *= 0.2;
+	b.y = rn * v->y + v->y;
+
+	rn = (float)rand() / (float)RAND_MAX;
+	rn -= 0.5;
+	rn *= 0.2;
+	b.x = rn * v->x + v->x;
+	
+	rn = (float)rand() / (float)RAND_MAX;
+	rn -= 0.5;
+	rn *= 0.2;
+	b.z = rn * v->z + v->z;
+
+	return(b);
+}
+
+/*
+
+	kickUpDirt - Kick up dirt from a tire
+
+*/
+
+static int lastDirt = 0;
+
+void	kickUpDirt(vehicle *v,tire *t,int rtire) {
+
+	if (yourTruck->heliTimer != 0.0F) {
+		t->oldpos.x = 0.0F;
+		t->oldpos.y = 0.0F;
+		t->oldpos.z = 0.0F;
+		return;
+	}
+
+//	gSkid->add(v,t,&t->dirtorigin[0]);
+
+	if ((t->on_gnd != 0) && (simmode != 0))
+	{
+		t->oldpos = t->dirtorigin[0];
+	} else {
+		t->oldpos.x = 0.0F;
+		t->oldpos.y = 0.0F;
+		t->oldpos.z = 0.0F;
+	}
+
+}
+
+
+/*
+
+	CSituation::resetTimingAndScoring
+	
+	reset timing and scoring variables to the
+	values they should have at the start of the race
+
+*/
+
+void	CSituation::resetTimingAndScoring() {
+	racetime = 0.0F;
+	raceStartTime = 0.0F;
+	dragDebugTimer = 0.0F;
+	//autoStage = 0;
+	//bothStaged = 0;
+	//bothStagedPrev = 0;
+	//stageComFlag = 0;
+	bonusLapFlag = 0;
+	for (int i = 0 ; i < vehicleCount ; ++i) {
+		vehicleList[i].resetTimingAndScoring();
+	}
+}
+
+/*
+
+	CSituation::resetToRaceStart
+	
+	Reset all variables to what they should be at the start of a race
+
+*/
+
+void	CSituation::resetToRaceStart() {
+
+	// Reset the timing and scoring variables
+
+	resetTimingAndScoring();
+
+	// Reset all trucks to the start of the race
+
+	for (int i = 0 ; i < vehicleCount ; ++i) {
+		vehicleList[i].resetToRaceStart();
+	}
+
+}
+
+/*
+
+	CSituation::buildSimBoxList - Build list of boxes that have collision
+
+*/
+
+void	CSituation::buildSimBoxList() {
+	int	i;
+	simBoxCount = 0;
+	for (i = 0; i < boxCount; i++) {
+		CBox *b = &boxList[i];
+		if (b->boxType == BOX_CRUSH3_TREE) continue;
+		if (b->boxType == BOX_NON_COLLIDE) continue;
+		if (b->boxType == BOX_NON_COLLIDE_FACING) continue;
+		if (b->boxType == BOX_CHECKPOINT) continue;
+		if (b->boxType == BOX_FLYING_OBJECT) continue;
+		if (b->priority > detailLevel) continue;
+		if (b->boxType == BOX_TREASURE) continue;
+		simBoxList[simBoxCount] = b;
+		simBoxCount++;
+	}
+}
+
+/*
+
+	CSituation::process - Update frame animations of scenery objects
+
+*/
+
+void	CSituation::process(float dt) {
+	int	i;
+	if (gEditor->off()) {
+		for (i = 0; i < animatedBoxCount; i++) {
+			CBox *b = animatedBoxList[i];
+			float	fc = (float)b->model->getFrameCount();
+			// Update frame of this box
+			if (b->timePerFrame != 0.0F) {
+				b->currentFrame += dt / b->timePerFrame;
+				if (b->currentFrame >= fc) {
+					b->currentFrame -= fc;
+				}
+			}
+			//!KLUDGE! Make sure we haven't overflowed
+			if (b->currentFrame >= (float)fc) {
+				b->currentFrame = 0.0F;
+			}
+		}
+	} else {
+		// In the editor, let's ALWAYS only use the box list,
+		// since we may be adding and removing boxes
+		for (i = 0; i < boxCount; i++) {
+			CBox *b = &boxList[i];
+			if (b->model == 0) continue;
+			float	fc = (float)b->model->getFrameCount();
+			if (fc < 2.0f) continue;
+			// Update frame of this box
+			if (b->timePerFrame != 0.0F) {
+				b->currentFrame += dt / b->timePerFrame;
+				if (b->currentFrame >= fc) {
+					b->currentFrame -= fc;
+				}
+			}
+			//!KLUDGE! Make sure we haven't overflowed
+			if (b->currentFrame >= (float)fc) {
+				b->currentFrame = 0.0F;
+			}
+		}
+	}
+	// Check if player found a treasure box
+	if (treasureBox != 0) {
+		float	dist = (treasureBox->wPos - yourTruck->wPos).length();
+		if (dist < 10.0F) {
+			treasureBox->wPos.zero();
+			treasureBox = 0;
+			int treasureCash = (rand() % 2401) + 100;
+			gRace->setMyCash(0,gRace->getMyCash(0) + treasureCash);
+			char	text[256];
+			sprintf(text,MessageEncrypt("You just found $%d!!!"),treasureCash);
+			gGameMessage->postMessage(eGameMessageGeneric,text);
+			gRace->setMyTreasure(0,filename);
+		}
+	}
+}
+
+#ifdef LEVEL_EDITOR
+
+/*
+
+	CSituation::saveLiteLevel - Save light version of a level
+
+*/
+
+void	CSituation::saveLiteLevel(char *liteLevelName) {
+
+	terseSitCommentFlag = 1;
+
+	CLZWCompress	lzw;
+	COutStreamFile	f;
+	if (!f.open("","temp.lte","wb")) {
+		GTFO("CSituation::saveLiteLevel - Can't write %s",liteLevelName);
+	}
+
+	f.printf("LTE %d\n", CURRENT_LTE_VERSION);
+	f.printf("%s\n", levelBaseName);
+	// Save situation to stream
+	save(f);
+	// Save ground to stream
+	gGround->save(f);
+	f.close();
+	// Compress it
+	char	finalName[256];
+	sprintf(finalName,"%s\\%s",CUSTOM_TRACKS_DIR, liteLevelName);
+	lzw.convertFileToFile("temp.lte",finalName);
+
+	terseSitCommentFlag = 0;
+}
+
+#endif

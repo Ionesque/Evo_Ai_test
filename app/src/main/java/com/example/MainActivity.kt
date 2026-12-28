@@ -386,6 +386,7 @@ fun Evo4x4StudioApp(
                 onChangeSnowFlakeCount = { cnt -> viewModel.setSnowFlakeCount(cnt) },
                 onToggleCameraCulling = { viewModel.toggleTerrainCameraCulling() },
                 onResetGraphicsDefaults = { viewModel.resetTerrainGraphicsSettings() },
+                skidMarks = viewModel.skidMarkTracker,
               )
             }
 

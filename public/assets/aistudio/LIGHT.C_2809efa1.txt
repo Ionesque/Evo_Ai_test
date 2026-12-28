@@ -1,0 +1,318 @@
+/*
+
+LIGHT.C - MRGL polygon lighting model
+
+Revision History:
+
+08/18/95	MR	Initial Version
+
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <limits.h>
+#include <string.h>
+
+#include "global.h"
+#include "light.h"
+#include "matrix.h"
+#include "64bit.h"
+#include "engine.h"
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Externals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+//extern int	lx,ly,lz;
+//extern int	xv,yv,zv;
+
+extern vertexStruct	vertexList[];
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global light system variables
+//
+/////////////////////////////////////////////////////////////////////////////
+
+int	lightX,lightY,lightZ;		/* Initial light source vector */
+
+int	ambientFraction = 32768;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Local variables
+//
+/////////////////////////////////////////////////////////////////////////////
+
+static int	lightModel = LIGHT_MODEL_SPECULAR;
+
+static int	lightKd = 65536;
+static int	lightKs = 65536;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Code
+//
+/////////////////////////////////////////////////////////////////////////////
+
+/*
+
+	initLight - Initialiaze lighting system
+
+*/
+
+void	initLight() {
+}
+
+/*
+
+	killLight - Shutdown lighting system
+
+*/
+
+void	killLight() {
+}
+
+/*
+
+	setAmbientLight - Set ambient light variable
+
+*/
+
+void	setAmbientLight(int a) {
+
+	//!TEST! Bounds check to make sure we don't overflow
+
+	if (a < 0) a = 0;
+	if (a > 65535) a = 65535;
+
+	// Set the fractional value
+
+	ambientFraction = a;
+}
+
+/*
+
+	getAmbientLight - Get current ambient light value
+
+*/
+
+int	getAmbientLight() {
+	return(ambientFraction);
+}
+
+/*
+
+	setLightSourceVector - Set the global light source vector
+
+*/
+
+void	setLightSourceVector(int x,int y,int z) {
+	lx = lightX = x;
+	ly = lightY = y;
+	lz = lightZ = z;
+}
+
+/*
+
+	setLightModel - Set lighting model for lightCalc routine
+
+*/
+
+void	setLightModel(int t) {
+	lightModel = t;
+}
+
+/*
+
+	setLightConstants - Set lighting constants
+
+*/
+
+void	setLightConstants(int kd,int ks) {
+	lightKd = kd;
+	lightKs = ks;
+}
+
+/*
+
+	lightCalc - Return intensity for a given surface normal, using
+		    the view vector for the specular highlighting
+
+*/
+
+static point	lastv;
+static point	lhv;
+
+int	lightCalc(int x,int y,int z) {
+	int	i;
+	int	diff;
+	int	spec;
+
+	int	rx,ry,rz;
+
+	// Compute diffuse lighting
+
+	i = diff = fmul(lx,x) + fmul(ly,y) + fmul(lz,z);
+
+	diff = -diff;
+
+	if (diff < 0) diff = 0;
+	if (diff > 65535) diff = 65535;
+
+	diff = ambientFraction + fmul(65535 - ambientFraction,diff);
+
+	if (diff < 0) diff = 0;
+	if (diff > 65535) diff = 65535;
+
+	// Check for lighting model
+
+	if (lightModel == LIGHT_MODEL_DIFFUSE) {
+
+		// Use diffuse light only
+
+		i = fmul(diff,lightKd);
+
+	} else {
+
+		// Compute specular lighting
+
+		rx = 2 * fmul(i,x) - lx;
+		ry = 2 * fmul(i,y) - ly;
+		rz = 2 * fmul(i,z) - lz;
+
+		// Check for a change in view vector
+
+		if ((xv != lastv.x) || (yv != lastv.y) || (zv != lastv.z)) {
+
+			// Save last view vector
+
+			lastv.x = xv;
+			lastv.y = yv;
+			lastv.z = zv;
+
+			// Compute normalized view vector
+
+			lhv = normalizeVectorLong(&lastv);
+
+		}
+
+		spec = fmul(lhv.x,rx) + fmul(lhv.y,ry) + fmul(lhv.z,rz);
+		spec = -spec;
+
+		if (spec < 0) {
+
+			// No highlighting, return diffuse only
+
+			i = diff;
+
+		} else {
+
+			// Make sure we saturate specular at 100%
+
+			if (spec > 65535) spec = 65535;
+
+			// Raise the cosine of the angle to the eight power
+
+	//		if (spec >= 16384) {
+			if (spec > 48000) {
+
+				// If greater than one quarter, then the
+				// result raised to the eight power will be
+				// significant enough to compute
+
+				spec = fmul(spec,spec);	// ^2
+				spec = fmul(spec,spec); // ^4
+				spec = fmul(spec,spec); // ^8
+				spec = fmul(spec,spec); // ^16
+				spec = fmul(spec,spec); // ^32
+				//@MR 1/7/98 Add more specular
+				//spec = fmul(spec,spec); // ^64
+
+			} else {
+
+				// Otherwise, we run out of significant digits,
+				// and the answer is zero
+
+				spec = 0;
+
+			}
+
+			// Add diffuse and spec to total 200% max
+
+			i = fmul(diff,lightKd) + fmul(spec,lightKs);
+
+		}
+
+	}
+
+	// Adjust return value for quick pixel lookup table conversion
+
+	return(i / 16 + 0x100);
+
+}
+
+/*
+
+	lightCalcDiffuse - Return intensity for a given surface normal
+
+*/
+
+int	lightCalcDiffuse(int x,int y,int z) {
+	int	i;
+	int	diff;
+	int	spec;
+
+	int	rx,ry,rz;
+
+	// Compute diffuse lighting
+
+	i = diff = fmul(lx,x) + fmul(ly,y) + fmul(lz,z);
+
+	diff = -diff;
+
+	if (diff < 0) diff = 0;
+	if (diff > 65535) diff = 65535;
+
+	diff = ambientFraction + fmul(65535 - ambientFraction,diff);
+
+	if (diff < 0) diff = 0;
+	if (diff > 65535) diff = 65535;
+
+	i = diff;
+
+	// Adjust return value for quick pixel lookup table conversion
+
+	return(i / 16 + 0x100);
+
+}
+
+/*
+
+	lightCalcSpec - Return intensity for a given surface normal, using
+			the vector to the point
+
+*/
+
+int	lightCalcSpec(point *p,point *n) {
+
+	//!TEST! Use older faster routine
+	return(lightCalc(n->x,n->y,n->z));
+
+}
+
+/*
+
+	setVertexLight - Set the light on this vertex for gouraud shaded
+			 polygons
+
+*/
+
+void	setVertexLight(int i,point *n) {
+	vertexList[i].i = lightCalc(n->x,n->y,n->z);
+}
+
+

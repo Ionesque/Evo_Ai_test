@@ -1,0 +1,201 @@
+/*
+
+ENVLGT.H - Environmental light system
+
+Revision history:
+
+10/15/99	AB	Initial Version (Some code moved from WEATHER.CPP/H)
+
+*/
+
+#ifndef __ENVLGT__
+#define __ENVLGT__
+
+#ifndef __VECTOR__
+#include "vector.h"
+#endif
+
+#ifndef __WEATHER__
+#include "weather.h"
+#endif
+
+class CInStream;
+class COutStream;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Enums
+//
+/////////////////////////////////////////////////////////////////////////////
+
+enum envLightType {
+	ENV_LIGHT_POINT    = 0,
+	ENV_LIGHT_DIRECTED = 1
+};
+
+enum envLightSourceOrient {
+	ENV_LIGHT_SOURCE_ALIGNED    = 0,
+	ENV_LIGHT_SOURCE_FACING_H   = 1,
+	ENV_LIGHT_SOURCE_FACING_PBH = 2
+};
+
+enum truckLightType {
+	TRUCK_LIGHT_NON_TRUCK = -1,  // non-truck vehicle light (train, blimp, helicopter, etc.)
+	TRUCK_LIGHT_HEAD      =  0,
+	TRUCK_LIGHT_BRAKE     =  1,
+	TRUCK_LIGHT_PARKING   =  2,
+	TRUCK_LIGHT_FOG       =  3,
+	TRUCK_LIGHT_OTHER     =  4,
+	TRUCK_LIGHT_REVERSE   =  5
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+#define MAX_ENV_LIGHTS			20
+#define MAX_ENV_LIGHT_TYPES		2
+#define MAX_ENV_LIGHT_SOURCE_ORIENTS	3
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CVehicle;
+
+struct SD3DLVertex;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CEnvLight class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+struct envLightStruct {
+	int		type;			// Type
+	int		number;			// Number in list
+	CMatrix		dirMat;			// Direction matrix
+	CVector		wPos;			// World position (FT)
+	CVector		wOrient;		// World orientation (RADIANS)
+	CVector		initWOrient;		// Initial world orientation (RADIANS)
+	float		headingSpinSpeed;	// Heading spin speed (RADIANS/SECOND)
+	float		sourceRadius;		// Radius of the light source texture (FT)
+	float		coneLength;		// Distance where cone fades to completely transparent (0 if no cone)
+	float		coneRimRadius;		// Radius at the far end of the cone (FT)
+	float		coneBaseRadius;		// Radius of the cone at the light source (FT)
+	textureStruct	sourceTexture;		// Light source texture
+	textureStruct	coneTexture;		// Light cone texture
+	int		sourceOrient;		// Source orientation (Aligned to local axis, Facing H, Facing PBH)
+	int		intensity;		// Intensity of light (ii.ff)
+	int		msOn;			// Number of ms light is on
+	int		msOff;			// Number of ms light is off (0 if light doesn't blink)
+	int		createsLensFlare;	// Does this light create a lens flare if viewed "head-on"?
+	CBox		*parent;		// Parent object this light is linked to
+	CXForm		bodyToParentXForm;	// Body to parent transformation matrix
+};
+
+class CEnvLight {
+
+public:
+
+	CEnvLight();
+	~CEnvLight();
+
+	void		init();
+	void		kill();
+	void		cache();
+	void		reset();
+	void		load(CInStream &file);
+	void		save(COutStream &file);
+	void		process();
+	void		render3D();
+	void		draw2D();
+
+	void		addGroundLights();
+
+	void		processLights();
+	void		renderLights3D();
+	void		positionRelativeToParent(envLightStruct *l);
+
+inline	void		resetCount() { lightCount = 0; }
+inline	int		getCount() const { return lightCount; }
+inline	envLightStruct	*getLight(int i) { return &lightList[i]; }
+
+#ifdef LEVEL_EDITOR
+
+	void		makeBoxFromLight(CBox *b, envLightStruct *l);
+	envLightStruct	*getEditorCurrentLight();
+	CBox		*getEditorCurrentLightBox();
+	CBox		*getEditorCurrentMouseLightBox();
+	CBox		*getEditorSelectedMouseLightBox();
+
+	void		resetEditor();
+	void		editorKeys();
+	void		editorMouse(CVector *lightWPos);
+	void		editorCursor(CBox *b = NULL);
+	int		findLightAtPoint(int x, int y, CVector *wPos = NULL);
+
+#endif	// LEVEL_EDITOR
+
+protected:
+
+	void		initLight(envLightStruct *l);
+	void		resetLight(envLightStruct *l);
+	void		renderLight3D(envLightStruct *l);
+
+	void		setupConeSinCosLists(float *sinList, float *cosList, int numSides);
+	void		setupConeVertexListUVs(SD3DLVertex *vList, int numSides, 
+			                       float baseRadius, float rimRadius, 
+			                       float rand1, float rand2);
+	void		setupConePolyList(unsigned short *pList, int numSides);
+
+	void		computeBodyToParent(envLightStruct *l);
+
+	void		initAllTruckLights();
+	void		killAllTruckLights();
+	void		processAllTruckLights();
+	void		renderAllTruckLights3D();
+	void		drawAllTruckLights2D();
+
+	void		resetTruckLights();
+	void		initTruckLights();
+	void		killTruckLights();
+	void		processTruckLights(CVehicle *v);
+	void		renderTruckLight3D(truckLightStruct *l, const CVector &wPos, 
+			                   const CVector &wOrient, const CMatrix &dirmat, 
+			                   const CVehicle *v, int cockpitView);
+	void		renderTruckLights3D(CVehicle *v);
+
+#ifdef LEVEL_EDITOR
+
+	void		editorEditProperties(envLightStruct *l);
+
+#endif	// LEVEL_EDITOR
+
+	int		lightCount;
+	envLightStruct	lightList[MAX_ENV_LIGHTS];
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global class pointer
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern CEnvLight *gEnvLight;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern char	*envLightTypeList[];
+extern char	*envLightSourceOrientList[];
+
+#endif	// __ENVLGT__

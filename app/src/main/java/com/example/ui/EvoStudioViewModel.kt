@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioPlaybackState
 import com.example.audio.PcmAudioPlayer
 import com.example.data.EvoContentRepository
+import com.example.data.SkidMarkTracker
 import com.example.data.TruckAssemblyResult
 import com.example.data.TruckDriveInput
 import com.example.data.TruckDrivePhysics
@@ -133,6 +134,7 @@ data class EvoStudioUiState(
   val driveState: TruckDriveState = TruckDriveState(),
   val driveChaseCameraEnabled: Boolean = true,
   val driveHeadlightsEnabled: Boolean = false,
+  val skidMarksVersion: Long = 0L,
 
   // Truck Assembly Preview State (.TRK)
   val activeTruckItem: EvoAssetItem? = null,
@@ -199,6 +201,7 @@ class EvoStudioViewModel(
   private var trackLoadJob: Job? = null
   private var atmosphereJob: Job? = null
   private var distantVersionCounter = 0L
+  val skidMarkTracker = SkidMarkTracker()
 
   fun importFolderTree(treeUri: Uri) {
     runCatching {
@@ -736,12 +739,14 @@ class EvoStudioViewModel(
 
           val detailTex =
             runCatching { repository.loadTerrainDetailTexture(_uiState.value.catalog, item) }.getOrNull()
+          skidMarkTracker.reset()
           _uiState.update {
             it.copy(
               activeTrackItem = item,
               activeTrack = track,
               activeTrackTexture = tex,
               activeTerrainDetailTexture = detailTex,
+              skidMarksVersion = skidMarkTracker.version,
               activeTrackDistantBitmap = distantBmp,
               activeTrackDistantVersion = distantVer,
               activeTrackPropAssets = propAssets,
@@ -792,7 +797,7 @@ class EvoStudioViewModel(
     if (_uiState.value.isTrackLoading) return
     _uiState.update { st ->
       val track = st.activeTrack ?: return@update st
-      if (track.terrainData == null) return@update st
+      val terrain = track.terrainData ?: return@update st
       val nextDrive =
         TruckDrivePhysics.step(
           state = st.driveState,
@@ -803,15 +808,35 @@ class EvoStudioViewModel(
           surfaceMode = st.terrainSurfaceMode,
           weather = st.weather,
         )
-      st.copy(driveState = nextDrive)
+      skidMarkTracker.updateFromDriveState(
+        state = nextDrive,
+        profile = st.drivePhysicsProfile,
+        tileSizeFt = terrain.tileSizeFt,
+        gridSize = terrain.gridSize,
+      ) { tileX, tileZ ->
+        TruckDrivePhysics.effectiveGroundHeightFt(
+          terrain = terrain,
+          track = track,
+          tileX = tileX,
+          tileZ = tileZ,
+          weather = st.weather,
+          surfaceMode = st.terrainSurfaceMode,
+          sitVersion = track.sitVersion,
+        )
+      }
+      st.copy(driveState = nextDrive, skidMarksVersion = skidMarkTracker.version)
     }
   }
 
   fun resetTestDrive() {
     if (_uiState.value.isTrackLoading) return
+    skidMarkTracker.reset()
     _uiState.update { st ->
       val initial = TruckDrivePhysics.initialStateForTrack(st.activeTrack, st.terrainSurfaceMode, st.weather)
-      st.copy(driveState = initial.copy(lowRange = st.driveState.lowRange))
+      st.copy(
+        driveState = initial.copy(lowRange = st.driveState.lowRange),
+        skidMarksVersion = skidMarkTracker.version,
+      )
     }
   }
 
@@ -1453,6 +1478,7 @@ class EvoStudioViewModel(
           )
         val detailTex =
           runCatching { repository.loadTerrainDetailTexture(items, initialTrackItem) }.getOrNull()
+        skidMarkTracker.reset()
         _uiState.update {
           it.copy(
             activeTrackItem = initialTrackItem,
@@ -1465,6 +1491,7 @@ class EvoStudioViewModel(
             terrainCenterX = initialDrive.tileX,
             terrainCenterZ = initialDrive.tileZ,
             driveState = initialDrive.copy(lowRange = it.driveState.lowRange),
+            skidMarksVersion = skidMarkTracker.version,
           )
         }
       }.onFailure { err ->

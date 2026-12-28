@@ -1,0 +1,776 @@
+/*
+
+VEHICLE.H - Simple vehicle definition file
+
+Revision History:
+
+02/28/98	MR/GS	Initial Version
+02/07/99	AB	Metal Crush 3
+
+*/
+
+#ifndef __VEHICLE__
+#define __VEHICLE__
+
+#ifndef __BOX__
+#include "box.h"
+#endif
+
+#ifndef __SIMANTEN__
+#include "simanten.h"
+#endif
+
+#ifndef __SIMHEAD__
+#include "simhead.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Enums
+//
+/////////////////////////////////////////////////////////////////////////////
+
+enum EVehicleControl {
+	COMPUTER_CONTROL = 0,
+	HUMAN_CONTROL = 1,
+	REMOTE_CONTROL = 2,
+	GHOST_CONTROL = 3
+};
+
+enum EVehicleSuspType {
+	eSuspTypeInd,
+	eSuspTypeLive,
+	eSuspTypeStrut
+};
+
+enum EVehicleSuspSpringType {
+	eSuspSpringTypeCoil,
+	eSuspSpringTypeTorsion,
+	eSuspSpringTypeLeaf
+};
+
+enum EXmissionType {
+	eXmissionTypeManual,
+	eXmissionTypeAuto
+};
+
+enum ESlipDiffType {
+	eSlipDiffTypeLocked,
+	eSlipDiffTypeOpen,
+	eSlipDiffTypeLimited
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+#define MAX_CHECKPOINTS 32
+
+#define MAX_LAPS 20
+
+#define MAX_TRUCK_LIGHTS 14
+
+#define MAX_TRUCK_COLORS 16
+
+#define MAX_TRUCK_STOCK_PARTS 20
+
+#define MAX_GEARS 10
+
+#define FRONT_SPRING 1.0
+#define REAR_SPRING 1.0
+
+#define FRONT_SHOCK 1
+#define REAR_SHOCK 1
+
+#define TWO_WHEEL_DRIVE 0
+#define FOUR_WHEEL_DRIVE 1
+#define ALL_WHEEL_DRIVE 2
+
+// Added #defines for the driveMode variable.
+#define TWO_WHEEL_DRIVE_MODE 0
+#define FOUR_WHEEL_DRIVE_HIGH_MODE 1
+#define FOUR_WHEEL_DRIVE_LOW_MODE 2
+
+// Optimal distance from cgoffset.y to the ground
+#define CG_HEIGHT 2.685
+
+// Global torque boost scalar
+#define TORQUE_BOOST 1.5
+
+// Tire cuts
+
+#define SHALLOW_CUT	0
+#define MEDIUM_CUT	1
+#define DEEP_CUT	2
+#define STUD_CUT	3			/* Added studded tires that work well on snow or ice. */
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CSimpleModel;
+class C3DModel;
+class CInStream;
+class COutStream;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CVehicle base class, derived from the CBox class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// Tire definition
+
+struct tire {
+	int		noacflag;		// 0 = call axlecomp, 1 = no axlecomp
+	int		on_gnd;			// 0=in air 1=right edge -1=left edge
+	int		cutType;		// type of tire cut (effects cf)
+	CVector		bpos;			// body axis contact position (ft)
+	CVector		ipos;
+	CVector		last_ipos;
+	CVector		static_bpos;		// body axis static x center position(ft)
+	CVector		bvel;			// body axis velocity (fps)
+	CVector		gvel;			// ground plane velocity (fps)
+	float		theta;			// inertial pitch orientation (deg)
+	float		phi;			// inertial roll orientation (deg)
+	float		psi;			// inertial yaw orientation (deg)
+	CVector		bforce;			// body axis force (lbs)
+	float		radius;			// radius of tire (ft)
+	float		crashradius;
+	float		width;			// tire width (ft)
+	float		compression;		// spring compression (ft)
+	float		damping_velocity;	// velocity of damper (fps)
+	float		spring_force;		// spring force (lbs)
+	float		slip_angle;		// slip angle (deg)
+	float		CF;
+	float		origCF;			// Base CF value
+	float		initCF;			// original CF value
+	float		corneringCF;
+	float		maxCF;			// tire cf X surface cf
+	float		max_force;
+	float		slip_ratio;		// tires slipping amount.
+	float		compr;
+	float		swingradius;
+	float		spring_arm;		// lateral spring location (ft)
+	float		drive_force;
+	float		latang;
+	float		longang;
+	CVector		surfnormal;		// surface normal at tire contact point
+	float		rotationrate;
+	int		terrainType;		// integer type of terrain we are on
+	CVector		oldpos;
+	CVector		dirtorigin[4];
+//@MR 2/12/00 - Don't need this anymore - nobody was using it
+//	CVector		dirtvelocity;
+	float		htUnderSurf;
+	int		noise;
+	int		lastNoise;
+	float		critlFx;
+	float		slipRatio;
+	float		latFfricLit;	
+        float		tileDepthCount;	
+};
+
+// Axle definition
+
+struct axle {
+	tire		rtire;			// right tire structure
+	tire		ltire;			// left tire structure
+	float		angle;			// body axis angle (deg)
+	float		cosangle;
+	float		sinangle;
+	float		maxangle;		// maximum body axis angle (deg)
+	float		maxcompr;		// maximum body axis compression (ft)
+	float		p;			// body axis axle roll velocity (rad/sec)
+	CVector		bpos;			// body axis position (ft)
+	float		steering_angle;		// steering angle (deg)
+	float		spring_rate;		// spring constant (lbs/ft)
+	float		damping_cf;		// damper constant (lbs*sec/ft)
+	float		damping_friction;	// frictional damping (lbs)
+	float		ixx;			// roll moment of inertia (slugs/sqft)
+	float		weight;			// weight of unsprung axle mass (lbs)
+	float		y_bvel;			// vertical axle velocity (fps)
+	float		brake_pct;		// percentage of full brakes
+	float		torque_pct;		// percentage total torque to this axle
+//@KP 8/17/00 - Don't need this anymore - nobody was using it                        
+//	float		deltaTorque;
+	float		lTirePct;
+	float		rTirePct;
+	float		axleBias;		// percentage increase or decrease of cf for this axle
+        float           deltaTorqTransfer;      // increment of torque transfer by center differential.
+        float           torque_pct1;
+        int             slipDiffType;           // flag for axle differential (locked, open, limited)
+};
+
+// Engine definition
+
+struct engine {
+	float		rpm;			// engine speed (rpm)
+	float		torque;			// torque output (ft*lbs)
+	float		fuel_consum;		// fuel consumption (pps)
+	float		friction_cf;		// friction to slow engine to stop (?)
+	float		trq_mag;		// magnitude of max torque
+	float		trqc2;			// parabolic coefficients     rpm**2
+	float		trqc1;			// for torque curve           rpm
+	float		trqc;			//                            constant
+	float		redline;		// rpm redline
+	float		redlineTimer;		// countdown timer to cause blown engines
+	float		upshift_rpm;		// rpm to shift up at
+	float		dnshift_rpm;		// rpm to shift down at
+	float		throttle;		// 0-1 percent throttle
+	float		last_throttle;		// 0-1 percent throttle
+	float		effInertia;		// effective inertia 
+	float		maxHP;			// maximum horsepower output (HP)
+	float		maxHPRPM;		// rpm at maximum horsepower output (HP)
+	float		maxTorque;		// maximum torque output (ft*lbs)
+	float		maxTorqueRPM;		// rpm at maximum torque output (ft*lbs)
+        int		torqueTableCount;	// torque lookup table count
+        float		torqueTable[1+11*2];	// torque lookup table (0rpm up to 11000rpm in 500rpm steps)
+	int		type;			// I4, I6, V6, V8, etc.
+	int		aspiration;		// aspiration (normally aspirated, turbo, etc.)
+	float		displacement;		// displacement (liters)
+        float           iniRPM;                 // rpm at neutral gear
+};
+
+// Transmission definition
+
+struct xmission {
+	float		gear_ratio[MAX_GEARS];	// gear ratio (# to 1)
+	float		final_drive;		// final drive ratio (# to 1)
+	float		origFinal_drive;	// Original final drive ratio
+	float		axle_ratio;		// axle ratio (# to 1)
+	float		xfrLowRatio;		// Four Wheel Drive Low gear ratio.
+	float		finalRatio;		// Final effective ratio of gear train (final drive * low gear * axle ratio)
+	float		pct_loss;		// percent of power loss (0-1 pct)
+	int		gear;			// gear currently engaged in
+	int		maxGear;		// The maximum gear that can be obtained
+	int		shift;			// 1 = upshift, -1 = downshift
+	float		gearInertia[MAX_GEARS];	// Inertia for that gear used in wheel spin calculations.
+	int		type;			// type (manual, auto, etc.)
+};
+
+// Fuel tank definition
+
+struct fueltank {
+	CVector		bpos;			// body axis position (ft)
+	float		weight;			// weight of fuel (lbs)
+};
+
+// Autopilot definition
+
+struct autop {
+	int		autopilot;		// 0 = no autopilot, 1 = autopilot in use
+	int		cnumber;		// number of course leg we will follow
+	float		speed;			// governing speed
+	float		speed_gain;		// gain applied to speed error (throttle)
+	float		accel_gain;		// gain applied to accel error (throttle)
+	float		speed_control;		// integrated and scaled error
+	float		course_control;		// integrated and scaled error
+	float		course_gain;		// gain applied to course error (steer)
+	float		coupler_gain;		// gain applied to coupler (steer)
+	float		decel_gain;
+	float		decel_k;
+	float		aggression;
+	float		zaccel;
+	float		pct_complete;
+	float		steer_gain;
+	float		lambda;
+	float		lasterror;
+	int		last_pass;
+	float		time2end;
+	int		guy2pass;
+	int		guy2follow;
+	float		latdis;
+	int		num2pass;
+	int		segments;
+	int		laps;
+	int		place;
+	int		staged;
+	int		bonusLaps;
+//	int		finishedRace;
+	int		lastMissedCP;
+	float		dragTimer;
+	float		time2checkpoint[MAX_LAPS][MAX_CHECKPOINTS];
+	float		lapTime[MAX_LAPS];
+	float		fastestLap;
+	float		totalracetime;
+	int		nextcheckpoint;
+	int		finishedCheckpoints;
+	int		autoShift;
+	// @MR 11/29/95
+	int		courseToFollow;		// Which course shall I follow?
+};
+
+// Truck light definition
+
+struct truckLightStruct {
+	int		type;			// type (see envlgt.cpp for types)
+	CVector		initbpos;		// initial position in body axis
+	CVector		bpos;			// position in body axis
+	float		radius;			// radius of the light bitmap (ft)
+	float		initHeading;		// initial heading in truck body axis (rad)
+	float		heading;		// current heading in truck body axis (rad)
+	float		initPitch;		// initial pitch in truck body axis (rad)
+	float		pitch;			// pitch in truck body axis (rad)
+	float		headingSpinSpeed;	// heading spin speed in rad/sec
+	float		coneLength;		// distance where cone fades to completely transparent (0 if no cone)
+	float		coneRimRadius;		// radius at the far end of the cone (ft)
+	float		coneBaseRadius;		// radius of the cone at the light source (ft)
+	textureStruct	coneTexture;		// light cone texture
+	textureStruct	sourceTexture;		// light source texture
+	int		msOn;			// number of ms light is on
+	int		msOff;			// number of ms light is off (0 if light doesn't blink)
+	int		bgra;			// bgra
+};
+
+// Truck HSV color definition
+
+struct truckColorStruct {
+	float		dh;			// delta hue value
+	float		ds;			// delta saturation value
+	float		dv;			// delta value (brightness) value
+	float		r;			// R value
+	float		g;			// G value
+	float		b;			// B value
+	char		name[32];		// fancy manufacturer name
+};
+
+// Truck special parts definition
+
+struct truckSpecialPartsStruct {
+	CVector		intakePos;		// Intake position
+	int		drivingLightsFlag;	// Driving lights (on/off)
+	int		fogLightsBushBarFlag;	// Fog lights on bush bar (on/off)
+	int		fogLightsRoofFlag;	// Fog lights on roof (on/off)
+	int		skidPlateFlag;		// Skid plate flag (on/off)
+	int		winchFlag;		// Winch flag (on/off)
+	int		bushBarFlag;		// Bush bar flag (on/off)
+	int		whipAntennaFlag;	// Whip antenna flag (on/off)
+	float		lightIntensity;		// Ground light intensity
+	float		lightFalloff;		// Ground light falloff
+	float		lightZoom;		// Ground light zoom
+};
+
+// Variables needed to track the vehicle stats
+
+struct SStatistics {
+	float	iterations;
+	float	totalSpeed;
+	CVector	aJumpPosition;
+	CVector	bJumpPosition;
+	float	currentLapDistance;
+	int	currentLap;
+
+	float	longestHangTime;
+	float	currentHangTime;
+	float	longestJump;
+	float	topSpeed;
+	float	fullBrakeTime;
+	float	fullThrottleTime;
+	float	shortestLapDistance;
+
+	float	totalTime;
+	int	helicopterFlag;
+};
+
+// Vehicle definition
+
+class CVehicle : public CBox {
+
+public:
+
+	axle		faxle;			// front axle structure
+	axle		raxle;			// rear axle structure
+	engine		eng;			// engine structure
+	xmission	xm;			// transmission structure
+	fueltank	fuel;			// fuel tank weight and location
+	autop		ap;			// autopilot structure
+//	scrape		sc;			// scrape point structure
+	CVector		bacc;
+	float		theta_dot;		// inertial pitch orientation (deg)
+	float		phi_dot;		// inertial roll orientation (deg)
+	float		psi_dot;		// inertial yaw orientation (deg)
+	float		p_dot;			// body axis roll accel (rad/sec^2)
+	float		q_dot;			// body axis pitch accel (rad/sec^2)
+	float		r_dot;			// body axis yaw accel (rad/sec^2)
+	float		dry_weight;		// weight without fuel (lbs)
+	float		ixx;			// roll moment of inertia (slugs/sqft)
+	float		iyy;			// pitch moment of inertia (slugs/sqft)
+	float		izz;			// yaw moment of inertia (slugs/sqft)
+	CVector		refArea;
+	float		CL;			// lift coefficient
+	float		CD;			// drag coefficient
+	float		CY;			// side force coefficient
+	float		clp;
+	float		cmq;
+	float		cnr;
+	float		max_brake_force_pct;
+	int		drive_type;		// drive type (2WD, 4WD, AWD)
+	int		driveMode;		// Flag to tell if in 2WD, or 4WD mode.
+	int		ebrakeFlag;		// Flag signifying if ebrake is on or not
+	float		heliTimer;
+	float		heliTheta;
+	float		heliPhi;
+	float		heliPsi;
+	CVector		heliPos;
+	float		systemAM;		// system angular momentum
+	float		AMmoment;		// pitch moment caused by tire AM
+	int		body;			// body btyle
+	CVector		cgoffset;		// cg offset from reference point (ft)
+	CVector		cgModifier;		// cg modifier
+	float		steering_scaler;	// % of front wheel steering used for rear wheels
+	int 		tractionControlFlag;
+	int		orientstatusFlag;
+	int		tireSlippingFlag;
+	float		brakeBalance;		// Controls the balance of braking. 0.0 is front bias, 1.0 is rear bias.
+	int		truckDetail;		// Truck detail level
+	int		tireDetail;		// Tire detail level
+	int		frontSuspType;		// Front suspension type
+	int		rearSuspType;		// Rear suspension type
+	int		frontSuspSpringType;	// Front suspension spring type
+	int		rearSuspSpringType;	// Rear suspension spring type
+	float		origTirecfMod;		// Store original tirecfMod
+	float		torqueGain;		// % Torque increased for AI to get faster. Anything greater than 1.0 will be an increase.
+	float		tireGripGain;		// % Grip increased for AI to get faster. Anything greater than 1.0 will be an increase.
+
+	CDriverHead	driverHead;
+	CAntenna	whipAntenna;
+
+//!BFK! @MR 9/12/00 - Can't include truck.h in this file!!!
+//	CSimpleModel	*frontAxleModel[MAX_TRUCK_DETAIL_LEVELS];
+//	CSimpleModel	*rearAxleModel[MAX_TRUCK_DETAIL_LEVELS];
+	CSimpleModel	*frontAxleModel[3];
+	CSimpleModel	*rearAxleModel[3];
+	CSimpleModel	*lowDetailBody;
+	CSimpleModel	*lowDetailBed;
+
+	CSimpleModel	*lightBrakeC;
+	CSimpleModel	*lightBrakeL;
+	CSimpleModel	*lightBrakeR;
+	CSimpleModel	*lightFogL;
+	CSimpleModel	*lightFogR;
+	CSimpleModel	*lightHeadL;
+	CSimpleModel	*lightHeadR;
+	CSimpleModel	*lightReverseL;
+	CSimpleModel	*lightReverseR;
+
+	truckLightStruct	*lightListBrakeC;
+	truckLightStruct	*lightListBrakeL;
+	truckLightStruct	*lightListBrakeR;
+	truckLightStruct	*lightListHeadL;
+	truckLightStruct	*lightListHeadR;
+	truckLightStruct	*lightListReverseL;
+	truckLightStruct	*lightListReverseR;
+
+	// Stuff from .TRK file
+
+	int		truckVersion;		// 1 if MTM, 2 if MTM2, 3+ if later
+
+	char		truckName[80];		// Name
+	char		truckMake[32];		// Make
+	char		truckModel[80];		// Model
+	char		truckClass[32];		// Class
+	int		truckQuickClass;	// "Quick" class
+	int		truckCost;		// Cost in US dollars
+	int		truckModelYear;		// Model year
+	float		truckLength;		// Length (ft)
+	float		truckWidth;		// Width (ft)
+	float		truckHeight;		// Height (ft)
+	float		truckWheelbase;		// Wheelbase (ft)
+	float		truckFrontTrack;	// Front track (ft)
+	float		truckRearTrack;		// Rear track (ft)
+	float		truckAcceleration;	// Acceleration
+	float		truckTopSpeed;		// Top speed
+	float		truckHandling;		// Handling
+
+	char		truckModelBaseName[16];	// Truck body base name
+	char		truckModelName[3][16];	// Truck body names
+
+	char		tireModelBaseName[16];	// Tire model base name
+	char		tireModelNameL[3][16];	// Left tire model names
+	char		tireModelNameR[3][16];	// Right tire model names
+
+	C3DModel	*tireListL[3];
+	C3DModel	*tireListR[3];
+
+	char		axleModelName[16];	// Axle model name
+
+	C3DModel	*axleModel;
+
+//	char		shockTextureName[16];	// Shock texture name
+//	char		barTextureName[16];	// Bar texture name
+
+	textureStruct	shockTexture;		// Shock texture
+	textureStruct	barTexture;		// Bar texture
+
+	char		panelName[16];		// Instrument panel base name
+
+	char		waveFile[16];		// Spoken name of truck (neutral)
+	char		waveFile1[16];		// Beginning sentence truck name
+	char		waveFile2[16];		// End sentence truck name
+
+	int		headlightsOn;
+	int		numLights;
+	truckLightStruct	lightList[MAX_TRUCK_LIGHTS];
+
+	int		currentColor;
+	int		numColors;
+	truckColorStruct	colorList[MAX_TRUCK_COLORS];
+
+	int		numStockParts;
+	int		stockPartList[MAX_TRUCK_STOCK_PARTS];
+
+	truckSpecialPartsStruct	specialParts;
+
+	// Pre-calculated, static total truck model dimensions
+
+	float		truckStaticTotalLength;	// Initial, static total length of model
+	float		truckStaticTotalWidth;	// Initial, static total width of model
+	float		truckStaticTotalHeight;	// Initial, static total height of model
+
+	// Visual tire z positions (used to limit wheelbase in sim, but not on screen)
+
+	float		faxle_rtire_static_bpos_z_visual;	// Visual tire body axis static z positions (ft)
+	float		faxle_ltire_static_bpos_z_visual;
+	float		raxle_rtire_static_bpos_z_visual;
+	float		raxle_ltire_static_bpos_z_visual;
+
+	// Visual tire track scalar (used to widen track on screen, so tires don't cut into low detail body)
+
+	float		visualTrackScalar;
+
+	// Suspension positions
+
+	CVector		axlebarOffset;		// Position where the axlebars attach
+	CVector		driveshaftPos;		// Position where the driveshafts "connect"
+
+	// Detail level code
+
+	unsigned int	detailLevelCode;	// Detail level bitfields
+
+	// Damage variables
+
+	float		smashForce;		// Magnitude of force causing damage
+
+	unsigned int	damageCode;		// Damage level / scrape point bitfields
+	unsigned int	prevDamageCode;		// Previous copy of damage level / scrape point bitfields
+
+	// Human or Computer control flag
+
+	EVehicleControl	control;		// Computer, human, or remote
+	int		controllerID;		// If human, what controller is being used
+	int		localPlayerIndex;	// If human and local, what player am I?
+	int		skillLevel;		// AI ability of computer driven vehicle
+	char		driverName[32];		// Driver name of the truck
+	int		finishedRace;		// True if finished race
+	float		lapInfoTimer;		// Timer when crossing start finish
+
+	CVector		wPosHeli;		// Helicopter or big bird position
+	float		psiHeli;		// Helicopter or big bird heading
+
+	// Was the truck visible this frame?
+
+	int		wasVisible;
+	int		shadowWasVisible;
+
+	// Force feedback variables
+
+	CVector		FF_stackCancel;
+	CVector		FF_crash, FF_ground;
+	CVector		FF_aero;
+	float		FF_latForce;
+
+	// Net game variables
+
+	CVector		netDeltaPos;
+	CVector		netDeltaOrient;
+
+	// Aero force values
+
+	CVector		finalAeroForce;
+
+	// Constructor/destructor
+
+			CVehicle();
+	virtual		~CVehicle();
+
+	// Sim list / display list routines
+
+	virtual int	simListTrivialReject(CBox *b);
+	virtual void	addToDisplayList();
+
+	// Loading and saving of static information
+
+	virtual void	loadStatic();
+	virtual void	saveStatic();
+
+	void		calcStaticFromModels();
+
+	// Loading and saving of dynamic information to file stream
+
+	virtual void	loadDynamic(CInStream &file);
+	virtual void	saveDynamic(COutStream &file);
+
+	static int saveTimingAndScoringFlag;
+
+	// Setup of object
+
+	void		setupVehicle(const int *partList = NULL, int partCount = 0);
+
+	void		setupDefault();
+	void		setupFogLights(const int *pList, int pCount);
+	void		setupModelParts(const int *pList, int pCount);
+	void		setupPerformanceParts(const int *pList, int pCount);
+	void		setupAxle();
+	void		setupCalc();
+	void		setupDriverHeadPos();
+	void		setupWhipAntennaPos();
+	void		setupIntakePos();
+
+	// Legacy garage routines (delete when done)
+
+	void		setSuspension(float suspension);
+	void		setSkillLevel(int n);
+
+	// Garage routines
+
+	void		setTireCut(int tireCut);
+	void		setSprings(float f);
+	void		setShocks(float f);
+	void		setTransferGear(float transferGear);
+	void		setAutoShift(int i);
+	void		setHandling(float f);
+	void		setSuspensionTravel(float f);
+	void		setBrakeBalance(float f);
+	void		setTorqueSplit(float f);
+
+	// More routines
+
+	void		resetTimingAndScoring();
+	void		resetToRaceStart();
+
+	// Rendering routines
+
+	virtual void	render();
+	void		renderTruck();
+	void		setupRenderTruck();
+	void		setTruckAndTireDetail();
+	void		renderLightParts();
+	void		renderDriverBody();
+	void		renderDriverHead();
+	void		renderWhipAntenna();
+	void		setupSuspension(const CVector &frontAxlePos,
+			                float frontAxleCosAngle,
+			                float frontAxleSinAngle,
+			                const CVector &rearAxlePos,
+			                float rearAxleCosAngle,
+			                float rearAxleSinAngle);
+	void		setupMTSuspension(const CVector &frontAxlePos,
+			                  float frontAxleCosAngle,
+			                  float frontAxleSinAngle,
+			                  const CVector &rearAxlePos,
+			                  float rearAxleCosAngle,
+			                  float rearAxleSinAngle);
+	void		renderSuspension();
+	void		renderMTSuspension();
+	void		renderUnderbodyBoxes(const CVector &frontAxlePos, 
+			                     const CVector &rearAxlePos);
+	void		renderDriveshaft(const axle *a, int sign);
+	void		renderDriveshaftFaces(const axle *a, int sign);
+	void		drawShadow();
+	void		drawWaterWake();
+	void		drawName();
+
+//	void		renderTire(const CVector *bPos, const CVector *bOrient, 
+//			           const char *tireModel, const char *wheelModel);
+//	void		renderAxle(const axle *a, const char *axleModel, int sign);
+//	void		rotateSuspension(int sign);
+//	void		renderSuspension(int axleZ, int sign);
+//	void		renderSuspensionComponent(const point *p, int p1, int p2, int componentId);
+//	void		renderDriveshaft(const axle *a, int sign);
+//	void		dumpTireInfo();
+
+	// Scrape point routines
+
+	void		generateBodyBoundingBox(CVector *pointArray);
+	void		generateBodyShell(CVector *pointArray);
+	void		generateScrapePoints();
+	CVector		getClosestVertex(CVector shellPoint);
+	virtual void	drawScrapePoints(int drawColor);
+
+	// A vehicle has more scrape points
+
+	scrape		vehicleScrapePoints[17];
+
+	// Statistics
+
+	void		resetStatistics();
+	void		processStatistics(float dt);
+	int		isOnGround() const;
+	int		getTiresOnGround() const;
+	float		getFastLapTime() const { return(ap.fastestLap); }
+	float		getAverageLapTime() const;
+	float		getLongestHangTime() const { return(statistics.longestHangTime); }
+	float		getLongestJump() const { return(statistics.longestJump); }
+	float		getTopSpeed() const { return(statistics.topSpeed); }
+	float		getAverageSpeed() const;
+	float		getFullBrakePercent() const;
+	float		getFullThrottlePercent() const;
+	float		getShortestLapDistance() const { return(statistics.shortestLapDistance); }
+	float		getRaceTime() const;
+	int		getLapsFinished() const { return(ap.laps); }
+	int		getLapsRemaining() const;
+	float		getLapTime(int index) const { return(ap.lapTime[index]); }
+	float		getLastLapTime() const;
+	int		getNextCheckpoint() const { return(ap.nextcheckpoint); }
+	float		getCurrentLapTime() const;
+	float		getCurrentSectorTime() const;
+
+	SStatistics	statistics;
+
+	// Sound effects
+
+	void	tireCorneringNoise(tire *t);
+	void	spinTiresNoise();
+	void	skidTiresNoise();
+	void	stopTireNoise();
+	void	stopTireCorneringNoise();
+	void	hitVehicleNoise(int severity);
+	void	bottomSuspensionNoise();
+	void	scrapeNoise(int pt);
+	void	hornNoise();
+	void	summitScoreNoise(int status);
+
+protected:
+
+	// Loading and saving of static information
+
+	void		loadStaticFileStream(CInStream &file);
+	void		saveStaticFileStream(COutStream &file);
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Common models
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern C3DModel	*helmetModel;
+extern C3DModel	*driverModel[6];
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Typedefs
+//
+/////////////////////////////////////////////////////////////////////////////
+
+typedef CVehicle	vehicle;
+typedef vehicle		vehicleStruct;
+
+#endif	// __VEHICLE__
+

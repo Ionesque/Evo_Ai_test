@@ -1,17 +1,21 @@
 package com.example.data
 
+import com.example.model.EngineAspiration
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
+import com.example.model.SlipDiffType
 import com.example.model.SuspensionType
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackCollisionBox
 import com.example.model.TrackTerrainData
+import com.example.model.TransferCaseType
 import com.example.model.WeatherType
 import com.example.render.EndlessTerrainBuilder
 import com.example.render.TerrainSplineProcessor
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -38,6 +42,7 @@ data class TruckPhysicsProfile(
   val rearSuspType: SuspensionType = SuspensionType.LIVE_AXLE,
   val reverseGearRatio: Float,
   val forwardGearRatios: List<Float>,
+  val gearInertias: List<Float> = emptyList(),
   val effectiveFinalDrive: Float,
   val lowRangeMultiplier: Float,
   val redlineRpm: Float,
@@ -46,6 +51,11 @@ data class TruckPhysicsProfile(
   val torqueTable: List<Float>,
   val estimatedTopMph: Float,
   val powerToWeightHpPerTon: Float,
+  val transferCaseType: TransferCaseType = TransferCaseType.PART_TIME_4WD,
+  val frontSlipDiffType: SlipDiffType = SlipDiffType.OPEN,
+  val rearSlipDiffType: SlipDiffType = SlipDiffType.OPEN,
+  val aspiration: EngineAspiration = EngineAspiration.NATURALLY_ASPIRATED,
+  val hasLowRange: Boolean = true,
 ) {
   companion object {
     private val DEFAULT_FORWARD_GEARS = listOf(3.58f, 2.08f, 1.36f, 1.00f, 0.81f)
@@ -92,7 +102,7 @@ data class TruckPhysicsProfile(
             val dia = max(maxY - minY, maxZ - minZ)
             if (dia in 1.2f..7.5f) dia * 0.5f else null
           }
-      val tireRadius = (modelTireRadius ?: 1.62f).coerceIn(0.8f, 3.8f)
+      val tireRadius = (modelTireRadius ?: SimVehicleDefaults.TIRE_RADIUS_FT).coerceIn(0.8f, 3.8f)
 
       val negGear = spec.gearRatios.firstOrNull { it < -0.1f }?.let { abs(it) }
       val revRatio = (negGear ?: 3.55f).coerceIn(1.5f, 8.0f)
@@ -101,11 +111,19 @@ data class TruckPhysicsProfile(
         if (posGears.isNotEmpty()) posGears.sortedDescending() else DEFAULT_FORWARD_GEARS
 
       val finalDrive = (spec.finalDriveRatio * spec.axleRatio).coerceIn(1.8f, 8.5f)
-      val lowRange = spec.lowRangeRatio.coerceIn(1.25f, 4.0f)
+      val hasLowRange = spec.lowRangeRatio > 1.05f
+      val lowRange = if (hasLowRange) spec.lowRangeRatio.coerceIn(1.25f, 4.0f) else 1.0f
       val redline = spec.redlineRpm.coerceIn(3500f, 9500f)
       val upshift = spec.upshiftRpm.coerceIn(2800f, redline * 0.96f)
       val downshift = spec.downshiftRpm.coerceIn(1100f, upshift * 0.72f)
-      val is4wd = spec.driveTypeCode != 0
+      val is4wd = spec.transferCaseType.supportsFourWheelDrive && spec.driveTypeCode != 0
+      val driveLabel =
+        when (spec.transferCaseType) {
+          TransferCaseType.TWO_WD -> "2WD"
+          TransferCaseType.AWD_LSD -> "AWD"
+          TransferCaseType.FULL_TIME_4WD -> "FT 4WD"
+          TransferCaseType.PART_TIME_4WD -> if (is4wd) "4WD" else "2WD"
+        }
       val cd = spec.dragCoeff.coerceIn(0.15f, 1.2f)
       val steerScaler = spec.steeringScaler.coerceIn(0.18f, 1.2f)
       val brakePct = spec.maxBrakeForcePct.coerceIn(0.35f, 2.0f)
@@ -132,7 +150,7 @@ data class TruckPhysicsProfile(
         trackWidthFt = trackW,
         tireRadiusFt = tireRadius,
         isFourWheelDrive = is4wd,
-        driveTypeLabel = if (is4wd) "4WD" else "2WD",
+        driveTypeLabel = driveLabel,
         dragCoeff = cd,
         steeringScaler = steerScaler,
         maxBrakeForcePct = brakePct,
@@ -143,6 +161,7 @@ data class TruckPhysicsProfile(
         rearSuspType = rSusp,
         reverseGearRatio = revRatio,
         forwardGearRatios = forwardGears,
+        gearInertias = spec.gearInertias,
         effectiveFinalDrive = finalDrive,
         lowRangeMultiplier = lowRange,
         redlineRpm = redline,
@@ -151,23 +170,32 @@ data class TruckPhysicsProfile(
         torqueTable = spec.torqueTable,
         estimatedTopMph = estTopMph,
         powerToWeightHpPerTon = hp / (weight / 2000f),
+        transferCaseType = spec.transferCaseType,
+        frontSlipDiffType = spec.frontSlipDiffType,
+        rearSlipDiffType = spec.rearSlipDiffType,
+        aspiration = spec.aspiration,
+        hasLowRange = hasLowRange,
       )
     }
   }
 
   fun sampleEngineTorque(rpm: Float): Float {
-    if (torqueTable.isEmpty()) {
-      // Smooth torque curve peaking near 60% redline
-      val norm = (rpm / redlineRpm).coerceIn(0.15f, 1.0f)
-      val factor = 0.72f + 0.28f * sin(norm * PI).toFloat()
-      return maxTorqueFtLbs * factor
-    }
-    val normIdx = ((rpm / redlineRpm).coerceIn(0f, 1f)) * (torqueTable.size - 1)
-    val i0 = normIdx.toInt().coerceIn(0, torqueTable.size - 1)
-    val i1 = (i0 + 1).coerceIn(0, torqueTable.size - 1)
-    val frac = normIdx - i0
-    val raw = torqueTable[i0] + (torqueTable[i1] - torqueTable[i0]) * frac
-    return if (raw > 10f) raw else maxTorqueFtLbs
+    val baseTorque =
+      if (torqueTable.isEmpty()) {
+        // Smooth torque curve peaking near 60% redline
+        val norm = (rpm / redlineRpm).coerceIn(0.15f, 1.0f)
+        val factor = 0.72f + 0.28f * sin(norm * PI).toFloat()
+        maxTorqueFtLbs * factor
+      } else {
+        val normIdx = ((rpm / redlineRpm).coerceIn(0f, 1f)) * (torqueTable.size - 1)
+        val i0 = normIdx.toInt().coerceIn(0, torqueTable.size - 1)
+        val i1 = (i0 + 1).coerceIn(0, torqueTable.size - 1)
+        val frac = normIdx - i0
+        val raw = torqueTable[i0] + (torqueTable[i1] - torqueTable[i0]) * frac
+        if (raw > 10f) raw else maxTorqueFtLbs
+      }
+    // VEHICLE.H / VEHICLE.CPP: global TORQUE_BOOST = 1.5x applied when loading torque curve
+    return baseTorque * SimVehicleDefaults.TORQUE_BOOST
   }
 }
 
@@ -183,7 +211,7 @@ data class TruckDriveState(
   val headingDeg: Float = 0f,
   val speedFtPerSec: Float = 0f,
   val mph: Float = 0f,
-  val rpm: Float = 850f,
+  val rpm: Float = SimTireModel.IDLE_RPM,
   val gearIndex: Int = 1, // -1 = Reverse, 1..N = Forward gears
   val lowRange: Boolean = false,
   val pitchDeg: Float = 0f,
@@ -204,6 +232,29 @@ data class TruckDriveState(
   val rearAxleHeaveModel: Float = 0f,
   val rearAxleRollDeg: Float = 0f,
   val isBraking: Boolean = false,
+  val bodyVelX: Float = 0f,
+  val bodyVelY: Float = 0f,
+  val bodyVelZ: Float = 0f,
+  val bodyAccX: Float = 0f,
+  val bodyAccY: Float = 0f,
+  val bodyAccZ: Float = 0f,
+  val turboBoost: Float = 0f,
+  val onGroundFL: Boolean = true,
+  val onGroundFR: Boolean = true,
+  val onGroundRL: Boolean = true,
+  val onGroundRR: Boolean = true,
+  val compFL: Float = 0f,
+  val compFR: Float = 0f,
+  val compRL: Float = 0f,
+  val compRR: Float = 0f,
+  val groundType: Int = GroundTypes.GROUND_DIRT,
+  val groundActions: Int = GroundTypes.CAN_THROW_DIRT or GroundTypes.CAN_LEAVE_TRACKS,
+  val antenna: SimAntennaState = SimAntennaState(),
+  val driverHead: SimDriverHeadState = SimDriverHeadState(),
+  val frontSlipRatio: Float = 0f,
+  val rearSlipRatio: Float = 0f,
+  val leftTorquePct: Float = 0.5f,
+  val rightTorquePct: Float = 0.5f,
 ) {
   val gearLabel: String
     get() =
@@ -226,18 +277,28 @@ data class TruckLightingState(
   val isBlueishHeadlightTint: Boolean = false,
 ) {
   companion object {
-    val YELLOW_HEADLIGHT_TINT = Triple(1.0f, 0.88f, 0.42f)
-    val BLUE_HEADLIGHT_TINT = Triple(0.52f, 0.78f, 1.0f)
-    val FOG_LIGHT_TINT = Triple(1.0f, 0.90f, 0.48f)
+    // Exact ENVLGT.CPP RGB light colors (lines 865–872)
+    val YELLOW_HEADLIGHT_TINT = Triple(1.0f, 192f / 255f, 180f / 255f)
+    val BLUE_HEADLIGHT_TINT = Triple(192f / 255f, 192f / 255f, 1.0f)
+    val FOG_LIGHT_TINT = Triple(1.0f, 1.0f, 1.0f)
   }
 }
 
 object TruckDrivePhysics {
 
-  private const val GRAVITY_FT_S2 = 32.174f
+  private const val GRAVITY_FT_S2 = SimMath.GRAVITY_FT_S2
   private const val FT_PER_SEC_TO_MPH = 0.681818f
-  private const val IDLE_RPM = 850f
+  private const val IDLE_RPM = SimTireModel.IDLE_RPM
   private const val MAX_LIVE_AXLE_ROLL_DEG = 22f
+
+  private fun SlipDiffType.toSimCode(): Int =
+    when (this) {
+      SlipDiffType.OPEN -> 1
+      SlipDiffType.LIMITED_SLIP -> 2
+      SlipDiffType.SPOOL,
+      SlipDiffType.SELECTABLE,
+      SlipDiffType.BRAKE_TRACTION_CONTROL -> 0
+    }
 
   /**
    * Rearward red cone and LightBL/LightBR additive illumination intensity:
@@ -346,8 +407,31 @@ object TruckDrivePhysics {
     surfaceMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
     weather: WeatherType = WeatherType.CLEAR,
   ): TruckDriveState {
-    val dt = dtSec.coerceIn(0.001f, 0.05f)
+    val dt = dtSec.coerceIn(0.001f, 0.1f)
     val terrain = track?.terrainData ?: return state
+    val maxSubDt = 1.0f / SimTireModel.DT_THRESHOLD
+    if (dt > maxSubDt) {
+      val subSteps = ceil(dt / maxSubDt).toInt().coerceIn(2, 4)
+      val subDt = dt / subSteps
+      var cur = state
+      repeat(subSteps) {
+        cur = stepSingle(cur, input, profile, track, terrain, subDt, surfaceMode, weather)
+      }
+      return cur
+    }
+    return stepSingle(state, input, profile, track, terrain, dt, surfaceMode, weather)
+  }
+
+  private fun stepSingle(
+    state: TruckDriveState,
+    input: TruckDriveInput,
+    profile: TruckPhysicsProfile,
+    track: EvoTrackData,
+    terrain: TrackTerrainData,
+    dt: Float,
+    surfaceMode: TerrainSurfaceMode,
+    weather: WeatherType,
+  ): TruckDriveState {
     val sitVer = track.sitVersion
     val scratch25 = IntArray(25)
 
@@ -361,7 +445,8 @@ object TruckDrivePhysics {
     if (gear > gearCount) gear = gearCount
     if (gear == 0) gear = 1
 
-    val transferMult = if (state.lowRange) profile.lowRangeMultiplier else 1.0f
+    val effectiveLowRange = state.lowRange && profile.hasLowRange
+    val transferMult = if (effectiveLowRange) profile.lowRangeMultiplier else 1.0f
     val wheelCircumferenceFt = (2.0 * PI * profile.tireRadiusFt).toFloat()
 
     // Determine reverse vs forward automatic engagement
@@ -397,11 +482,33 @@ object TruckDrivePhysics {
         max(IDLE_RPM + throttle * 550f, rawDrivetrainRpm).coerceAtMost(profile.redlineRpm)
       }
 
-    // Auto-shift forward gears based on .TRK upshift/downshift RPM thresholds
+    // Auto-shift forward gears using .TRK RPM thresholds and SIM.C shift road-speed gates
+    val currentMph = abs(state.speedFtPerSec) * FT_PER_SEC_TO_MPH
+    val upshiftMph =
+      SimTireModel.shiftSpeedMph(
+        tireRadiusFt = profile.tireRadiusFt,
+        targetRpm = profile.upshiftRpm,
+        gearRatio = activeGearRatio,
+        finalRatio = profile.effectiveFinalDrive * transferMult,
+      )
+    val downshiftMph =
+      SimTireModel.shiftSpeedMph(
+        tireRadiusFt = profile.tireRadiusFt,
+        targetRpm = profile.downshiftRpm,
+        gearRatio = activeGearRatio,
+        finalRatio = profile.effectiveFinalDrive * transferMult,
+      )
     if (gear > 0 && !wantReverseDrive) {
-      if (rpm >= profile.upshiftRpm && gear < gearCount && throttle > 0.1f && !state.isAirborne) {
+      if ((rpm >= profile.upshiftRpm || (upshiftMph > 5f && currentMph >= upshiftMph)) &&
+        gear < gearCount &&
+        throttle > 0.1f &&
+        !state.isAirborne
+      ) {
         gear += 1
-      } else if (rpm <= profile.downshiftRpm && gear > 1) {
+      } else if (rpm <= profile.downshiftRpm &&
+        (downshiftMph <= 1f || currentMph <= downshiftMph * 1.15f) &&
+        gear > 1
+      ) {
         gear -= 1
       }
     }
@@ -422,49 +529,166 @@ object TruckDrivePhysics {
         scratch25 = scratch25,
       )
     val onFrozenWater = isDrivingOnFrozenWater(terrain, track, state.tileX, state.tileZ, weather, surfaceMode, sitVer, scratch25)
+    val groundInfo =
+      GroundTypes.inferGroundTypeForTile(
+        track = track,
+        tileX = state.tileX.toInt(),
+        tileZ = state.tileZ.toInt(),
+        terrainHeightFt = preAttitude.centerHeightFt,
+        weather = weather,
+      )
     val inOpenWater =
       !onFrozenWater &&
         track.hasActiveWaterPlane &&
         track.waterHeightFt != null &&
         preAttitude.centerHeightFt < track.waterHeightFt - 0.35f
 
-    // Compute longitudinal forces (lb)
+    // Engine aspiration spool (TURBOCHARGED spools with lag; SUPERCHARGED gives immediate boost)
+    val targetBoost =
+      when (profile.aspiration) {
+        EngineAspiration.TURBOCHARGED -> (throttle * ((rpm / profile.redlineRpm).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+        EngineAspiration.SUPERCHARGED -> throttle
+        EngineAspiration.NATURALLY_ASPIRATED -> 0f
+      }
+    val nextTurboBoost =
+      when (profile.aspiration) {
+        EngineAspiration.TURBOCHARGED -> state.turboBoost + (targetBoost - state.turboBoost) * (3.2f * dt).coerceIn(0.05f, 1f)
+        EngineAspiration.SUPERCHARGED -> targetBoost
+        EngineAspiration.NATURALLY_ASPIRATED -> 0f
+      }
+    val aspirationTorqueMult =
+      when (profile.aspiration) {
+        EngineAspiration.TURBOCHARGED -> 0.88f + 0.34f * nextTurboBoost
+        EngineAspiration.SUPERCHARGED -> 1.0f + 0.22f * nextTurboBoost
+        EngineAspiration.NATURALLY_ASPIRATED -> 1.0f
+      }
+
+    // Slip differential + transfer case traction bonus (per SimWin/TRK drivetrain fields)
+    val diffTractionBonus =
+      fun(diff: SlipDiffType): Float =
+        when (diff) {
+          SlipDiffType.SPOOL -> 1.12f
+          SlipDiffType.SELECTABLE -> 1.08f
+          SlipDiffType.LIMITED_SLIP -> 1.06f
+          SlipDiffType.BRAKE_TRACTION_CONTROL -> 1.04f
+          SlipDiffType.OPEN -> 1.0f
+        }
+    val transferBase =
+      when (profile.transferCaseType) {
+        TransferCaseType.FULL_TIME_4WD -> 1.02f
+        TransferCaseType.AWD_LSD -> 1.00f
+        TransferCaseType.PART_TIME_4WD -> if (profile.isFourWheelDrive) 0.98f else 0.72f
+        TransferCaseType.TWO_WD -> 0.72f
+      }
+    val avgDiffBonus =
+      if (profile.isFourWheelDrive) {
+        0.5f * (diffTractionBonus(profile.frontSlipDiffType) + diffTractionBonus(profile.rearSlipDiffType))
+      } else {
+        diffTractionBonus(profile.rearSlipDiffType)
+      }
+
+    // Compute longitudinal forces (lb) using SIM.C MAX_LONG_FORCE_PCT, ROLL_RESIST, and slip ratios
     val speedAbs = abs(state.speedFtPerSec)
-    val surfaceGripScale = when {
-      onFrozenWater -> 0.72f
-      inOpenWater -> 0.84f
-      else -> 1.0f
-    }
+    val surfaceGripScale = groundInfo.gripScale
+    val gripCapFactor = (transferBase * avgDiffBonus) * surfaceGripScale
+    val maxTractionLbs =
+      profile.dryWeightLbs *
+        SimTireModel.MAX_LONG_FORCE_PCT *
+        gripCapFactor *
+        (profile.tireCorneringGrip / 1.75f).coerceIn(0.8f, 1.35f)
+    val rawDriveForceLbs =
+      when {
+        brakingForward -> -(profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
+        brakingReverse -> (profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
+        wantReverseDrive -> {
+          val revTorque = profile.sampleEngineTorque(rpm) * aspirationTorqueMult * (0.45f + 0.55f * brakeRev) * brakeRev
+          -((revTorque * profile.reverseGearRatio * profile.effectiveFinalDrive * transferMult * 0.85f) / profile.tireRadiusFt)
+        }
+        throttle > 0.02f -> {
+          // SIM.C fuel cutoff at redline - 250 RPM
+          val revLimiter = if (rpm >= profile.redlineRpm - 250f) 0.15f else 1.0f
+          val engineTorque = profile.sampleEngineTorque(rpm) * aspirationTorqueMult * throttle * revLimiter
+          (engineTorque * totalDriveRatio * 0.88f) / profile.tireRadiusFt
+        }
+        else -> 0f
+      }
     val driveForceLbs =
       if (!state.isAirborne) {
-        val gripCapFactor = (if (profile.isFourWheelDrive) 0.98f else 0.72f) * surfaceGripScale
-        val maxTractionLbs = profile.dryWeightLbs * gripCapFactor * (profile.tireCorneringGrip / 1.75f).coerceIn(0.8f, 1.35f)
-        when {
-          brakingForward -> -(profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
-          brakingReverse -> (profile.dryWeightLbs * 1.12f * profile.maxBrakeForcePct * surfaceGripScale)
-          wantReverseDrive -> {
-            val revTorque = profile.sampleEngineTorque(rpm) * (0.45f + 0.55f * brakeRev) * brakeRev
-            val revWheelForce = (revTorque * profile.reverseGearRatio * profile.effectiveFinalDrive * transferMult * 0.85f) / profile.tireRadiusFt
-            -revWheelForce.coerceAtMost(maxTractionLbs)
-          }
-          throttle > 0.02f -> {
-            val revLimiter = if (rpm >= profile.redlineRpm * 0.99f) 0.15f else 1.0f
-            val engineTorque = profile.sampleEngineTorque(rpm) * throttle * revLimiter
-            // Effective driveline multiplier (scaled so real-world .TRK torque feels brisk on mobile scale)
-            val rawWheelForce = (engineTorque * totalDriveRatio * 0.88f) / profile.tireRadiusFt
-            rawWheelForce.coerceAtMost(maxTractionLbs)
-          }
-          else -> 0f
-        }
+        rawDriveForceLbs.coerceIn(-maxTractionLbs, maxTractionLbs)
       } else {
         0f
       }
+
+    // Center differential torque split + SIM.C wheelspin slip ratios (0..100)
+    val transInertia = SimVehicleDefaults.gearInertiaForGearIndex(gear, profile.gearInertias)
+    val effInertia = SimTireModel.effectiveInertia(activeGearRatio, profile.effectiveFinalDrive * transferMult, transInertia)
+    val frontOnGnd = !state.isAirborne && (state.onGroundFL || state.onGroundFR)
+    val rearOnGnd = !state.isAirborne && (state.onGroundRL || state.onGroundRR)
+    var frontTorqueSplit = if (profile.isFourWheelDrive) 0.5f else 0.0f
+    var rearTorqueSplit = if (profile.isFourWheelDrive) 0.5f else 1.0f
+    if (profile.isFourWheelDrive) {
+      val slipDiff = abs(state.frontSlipRatio - state.rearSlipRatio)
+      val oneAxleAir = (!frontOnGnd || !rearOnGnd) && speedAbs < 2.0f
+      if ((profile.transferCaseType == TransferCaseType.AWD_LSD || oneAxleAir) && slipDiff > 30f) {
+        if (state.frontSlipRatio > state.rearSlipRatio) {
+          frontTorqueSplit = 0.4f
+          rearTorqueSplit = 0.6f
+        } else {
+          frontTorqueSplit = 0.6f
+          rearTorqueSplit = 0.4f
+        }
+      }
+    }
+    val nextFrontSlip =
+      if (profile.isFourWheelDrive) {
+        SimTireModel.stepSlipRatio(
+          prevSlipRatio = state.frontSlipRatio,
+          rawDriveForce = rawDriveForceLbs * frontTorqueSplit,
+          maxForce = profile.dryWeightLbs * 0.5f,
+          maxCF = surfaceGripScale,
+          bodySpeedMag = speedAbs,
+          effInertia = effInertia,
+          onGround = frontOnGnd,
+          dtSec = dt,
+        )
+      } else {
+        state.frontSlipRatio * 0.99f
+      }
+    val nextRearSlip =
+      SimTireModel.stepSlipRatio(
+        prevSlipRatio = state.rearSlipRatio,
+        rawDriveForce = rawDriveForceLbs * rearTorqueSplit,
+        maxForce = profile.dryWeightLbs * 0.5f,
+        maxCF = surfaceGripScale,
+        bodySpeedMag = speedAbs,
+        effInertia = effInertia,
+        onGround = rearOnGnd,
+        dtSec = dt,
+      )
+    val avgSlipRatio =
+      if (profile.isFourWheelDrive) 0.5f * (nextFrontSlip + nextRearSlip) else nextRearSlip
+
+    // SIM.C open / limited-slip / locked differential left-right torque transfer
+    val rollLoadBias = (sin(Math.toRadians(state.rollDeg.toDouble())).toFloat() * 0.25f).coerceIn(-0.35f, 0.35f)
+    val leftForceZ = (profile.dryWeightLbs * (0.5f - rollLoadBias)).coerceAtLeast(1f)
+    val rightForceZ = (profile.dryWeightLbs * (0.5f + rollLoadBias)).coerceAtLeast(1f)
+    val activeDiffCode = profile.rearSlipDiffType.toSimCode()
+    val (nextLeftPct, nextRightPct) =
+      SimTireModel.deltaTorqueTransfer(
+        slipDiffTypeCode = activeDiffCode,
+        leftSlipRatio = avgSlipRatio + rollLoadBias.coerceAtLeast(0f) * 20f,
+        rightSlipRatio = avgSlipRatio + (-rollLoadBias).coerceAtLeast(0f) * 20f,
+        leftForceZ = leftForceZ,
+        rightForceZ = rightForceZ,
+        prevLeftPct = state.leftTorquePct,
+        prevRightPct = state.rightTorquePct,
+      )
 
     // Slope gravity along heading
     val slopeGrade = sin(Math.toRadians(preAttitude.terrainPitchDeg.toDouble())).toFloat()
     val gravityHillForceLbs = if (!state.isAirborne) -profile.dryWeightLbs * slopeGrade else 0f
 
-    // Aerodynamic drag + rolling resistance
+    // Aerodynamic drag + surface-scaled rolling resistance (SIM.C ROLL_RESIST = 0.02)
     val aeroDragLbs = 0.0012f * profile.dragCoeff * 38f * state.speedFtPerSec * speedAbs
     val rollingSign =
       when {
@@ -474,9 +698,10 @@ object TruckDrivePhysics {
       }
     val rollingResistLbs =
       if (!state.isAirborne) {
-        val baseRoll = profile.dryWeightLbs * 0.018f
+        val baseRoll = profile.dryWeightLbs * SimTireModel.ROLL_RESIST * groundInfo.rollingDragScale
         val coastDrag = if (throttle < 0.02f && brakeRev < 0.02f) profile.dryWeightLbs * 0.032f else 0f
-        (baseRoll + coastDrag) * rollingSign
+        val waterExtra = if (inOpenWater) profile.dryWeightLbs * 0.028f else 0f
+        (baseRoll + coastDrag + waterExtra) * rollingSign
       } else {
         0f
       }
@@ -490,7 +715,7 @@ object TruckDrivePhysics {
     }
 
     // Softly cap reverse and top forward speed to profile's geared/aero capability
-    val maxFwdFtPerSec = (profile.estimatedTopMph / FT_PER_SEC_TO_MPH) / if (state.lowRange) 1.55f else 1.0f
+    val maxFwdFtPerSec = (profile.estimatedTopMph / FT_PER_SEC_TO_MPH) / if (effectiveLowRange) 1.55f else 1.0f
     val maxRevFtPerSec = 36f / FT_PER_SEC_TO_MPH
     nextSpeed = nextSpeed.coerceIn(-maxRevFtPerSec, maxFwdFtPerSec)
 
@@ -500,8 +725,12 @@ object TruckDrivePhysics {
     val steerBlend = (12f * dt).coerceIn(0.15f, 1f)
     val wheelSteerDeg = state.wheelSteerDeg + (targetWheelSteerDeg - state.wheelSteerDeg) * steerBlend
     val steerRad = Math.toRadians((wheelSteerDeg * 0.85f).toDouble()).toFloat()
+    val slipAngleRad = SimTireModel.slipAngleSafe(state.bodyVelX, nextSpeed)
+    val slipCfMag = abs(SimTireModel.slipLookup(slipAngleRad))
+    // Keep crisp low-angle steering response while applying SIM.C slip-curve saturation at larger slip angles
+    val slipFactor = if (abs(slipAngleRad) > 0.35f) slipCfMag.coerceIn(0.65f, 1.0f) else 1.0f
     val gripReduction = (1f / (1f + (abs(nextSpeed) / 95f))).coerceIn(0.32f, 1f) *
-      (profile.tireCorneringGrip / 1.75f).coerceIn(0.7f, 1.3f)
+      (profile.tireCorneringGrip / 1.75f).coerceIn(0.7f, 1.3f) * slipFactor
     val effectiveSpeedForTurn =
       if (abs(nextSpeed) > 0.2f) nextSpeed else 0f
     val yawRateRad =
@@ -520,8 +749,9 @@ object TruckDrivePhysics {
     var nextTileX = wrapTile(state.tileX + (fwdX * dDistFt) / terrain.tileSizeFt, terrain.gridSize)
     var nextTileZ = wrapTile(state.tileZ + (fwdZ * dDistFt) / terrain.tileSizeFt, terrain.gridSize)
 
-    // Wheel rotation angle around axle X-axis
-    val dSpinDeg = Math.toDegrees((dDistFt / profile.tireRadiusFt).toDouble()).toFloat()
+    // Wheel rotation angle around axle X-axis (includes SIM.C 0.3 * slipRatio wheelspin term)
+    val wheelOmega = SimTireModel.wheelSpinOmegaRadPerSec(nextSpeed, profile.tireRadiusFt, avgSlipRatio)
+    val dSpinDeg = Math.toDegrees((wheelOmega * dt).toDouble()).toFloat()
     val nextWheelSpinDeg = (state.wheelSpinDeg + dSpinDeg) % 360f
 
     // Check .SIT collision boxes in wrapped tile space
@@ -676,6 +906,49 @@ object TruckDrivePhysics {
         dt = dt,
       )
 
+    // Body-space velocity & acceleration (ft/s, ft/s²) matching SIMANTEN.CPP / SIMHEAD.CPP conventions
+    val bodyVelZ = nextSpeed
+    val latAccel = if (!airborne) nextSpeed * yawRateRad else 0f
+    val targetBodyVelX = (latAccel / (surfaceGripScale.coerceAtLeast(0.4f) * 6.0f)).coerceIn(-25f, 25f)
+    val bodyVelX = state.bodyVelX + (targetBodyVelX - state.bodyVelX) * (8f * dt).coerceIn(0.08f, 1f)
+    val bodyVelY = nextVertVel
+    val bodyAccX = (latAccel).coerceIn(-1000f, 1000f)
+    val bodyAccY = ((bodyVelY - state.bodyVelY) / dt).coerceIn(-1000f, 1000f)
+    val bodyAccZ = ((bodyVelZ - state.bodyVelZ) / dt).coerceIn(-1000f, 1000f)
+
+    // 4-corner wheel contact & compression (feet, positive = compressed)
+    val compFL = frontArticulation.leftOffset.coerceAtLeast(0f)
+    val compFR = frontArticulation.rightOffset.coerceAtLeast(0f)
+    val compRL = rearArticulation.leftOffset.coerceAtLeast(0f)
+    val compRR = rearArticulation.rightOffset.coerceAtLeast(0f)
+    val onGndFL = !airborne && frontArticulation.leftOffset > -maxDroopModel * 0.92f
+    val onGndFR = !airborne && frontArticulation.rightOffset > -maxDroopModel * 0.92f
+    val onGndRL = !airborne && rearArticulation.leftOffset > -maxDroopModel * 0.92f
+    val onGndRR = !airborne && rearArticulation.rightOffset > -maxDroopModel * 0.92f
+
+    // Advance 1999 SIMANTEN.CPP whip antenna and SIMHEAD.CPP driver head dynamics
+    val nextAntenna =
+      SimAntenna.step(
+        state = state.antenna,
+        bvelX = bodyVelX,
+        bvelZ = bodyVelZ,
+        baccX = bodyAccX,
+        baccZ = bodyAccZ,
+        dtSec = dt,
+      )
+    val nextDriverHead =
+      SimDriverHead.step(
+        state = state.driverHead,
+        bvelZ = bodyVelZ,
+        baccX = bodyAccX,
+        compFl = compFL,
+        compFr = compFR,
+        compRl = compRL,
+        compRr = compRR,
+        steeringAngleRad = wheelSteerDeg * SimMath.DEG_TO_RAD,
+        dtSec = dt,
+      )
+
     val outRpm =
       if (gear < 0) {
         max(IDLE_RPM + brakeRev * 1100f, ((abs(nextSpeed) * 60f) / wheelCircumferenceFt) * totalDriveRatio)
@@ -709,6 +982,29 @@ object TruckDrivePhysics {
       rearAxleHeaveModel = rearArticulation.axleHeave,
       rearAxleRollDeg = rearArticulation.axleRollDeg,
       isBraking = isBrakingNow,
+      bodyVelX = bodyVelX,
+      bodyVelY = bodyVelY,
+      bodyVelZ = bodyVelZ,
+      bodyAccX = bodyAccX,
+      bodyAccY = bodyAccY,
+      bodyAccZ = bodyAccZ,
+      turboBoost = nextTurboBoost,
+      onGroundFL = onGndFL,
+      onGroundFR = onGndFR,
+      onGroundRL = onGndRL,
+      onGroundRR = onGndRR,
+      compFL = compFL,
+      compFR = compFR,
+      compRL = compRL,
+      compRR = compRR,
+      groundType = groundInfo.groundType,
+      groundActions = groundInfo.actionFlags,
+      antenna = nextAntenna,
+      driverHead = nextDriverHead,
+      frontSlipRatio = nextFrontSlip,
+      rearSlipRatio = nextRearSlip,
+      leftTorquePct = nextLeftPct,
+      rightTorquePct = nextRightPct,
     )
   }
 
@@ -927,6 +1223,7 @@ object TruckDrivePhysics {
     val posHeightFt = effectiveGroundHeightFt(terrain, track, curX, curZ, weather, surfaceMode, sitVersion)
 
     for (box in boxes) {
+      if (!SimBoxTypes.isCollidable(box.boxType)) continue
       val halfX = (max(box.lengthFt, 1f) * 0.5f)
       val halfZ = (max(box.widthFt, 1f) * 0.5f)
       val maxExtentTiles = (max(halfX, halfZ) + radiusFt) / tileSize + 0.25f

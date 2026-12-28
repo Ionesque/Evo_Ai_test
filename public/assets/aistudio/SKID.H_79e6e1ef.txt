@@ -1,0 +1,99 @@
+/*
+
+SKID.CPP - Control both real-time and track skid marks
+
+Revision History:
+
+04/03/97	MR	Initial version
+
+*/
+
+#ifndef __SKID__
+#define __SKID__
+
+#ifndef __MINI3D__
+#include "mini3d.h"
+#endif
+
+#ifndef __VEHICLE__
+#include "vehicle.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+const int	MAX_SKID_QUAD = 25;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// SSkidQuad struct
+//
+/////////////////////////////////////////////////////////////////////////////
+
+struct SSkidQuad {
+	float	lnth;
+	CVector	p1,p2,p3,p4;
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CSkidList class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CSkidList {
+
+public:
+	void	reset();
+	void	trackTire(CVehicle *v,CVector *pos,int onGnd,int tireNum);
+
+	void	render();
+
+protected:
+
+	int	lastGround;
+
+	int	next;
+	int	wrapped;
+
+	CVector	startPoint;
+
+	SSkidQuad	quadList[MAX_SKID_QUAD];
+
+	SSkidQuad	*addSkid(CVector *start,CVector *end,SSkidQuad *last,float width,int tireNum,float lnth,int perm);
+
+	SSkidQuad	*lastQuad;
+
+	SSkidQuad	danglingMark;
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CSkid class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CSkid {
+
+public:
+	void	init();
+	void	kill();
+	void	reset();
+	void	render();
+	void	add(CVehicle *v,tire *t,CVector *p);
+	void	cache();
+	void	process(float dt);
+
+protected:
+	CSkidList	skidList[8][4];
+
+};
+
+extern CSkid	*gSkid;
+
+#endif	// __SKID__
+

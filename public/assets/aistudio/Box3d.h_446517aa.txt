@@ -1,0 +1,152 @@
+/*
+
+BOX3D.H - 3D box class
+
+Revision history:
+
+05/14/98	FD	Initial version
+09/01/99	AB	Updated to share with other projects
+
+*/
+
+#ifndef __BOX3D__
+#define __BOX3D__
+
+#ifndef __VECTOR__
+#include "vector.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// class CBox3D
+//
+// generic 3d box class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CBox3D {
+public:
+	CVector min, max;
+
+	// Setup the bounding volume to contain only the single point
+	inline void setToPoint(const CVector &p) {
+		min = p; max = p;
+	}
+
+	// Return true if the bounding volume contains the point
+	inline int contains(const CVector &p) const {
+		return
+			min.x <= p.x && min.y <= p.y && min.z <= p.z &&
+			max.x >= p.x && max.y >= p.y && max.z >= p.z;
+	}
+
+	// Add the point into the bounding volume
+	void add(const CVector &point);
+	inline void operator |=(const CVector &p) { add(p); }
+
+	// Return corner point 0..7.  Each bit determines min/max on one axis
+	CVector corner(int n) const;
+
+	// Return false if box is completely hidden, true otherwise
+	int isVis(int dontUseShadowVis = 0) const;
+
+	// Make sure min's <= max's
+	void sort();
+
+	// Generate bounding box for point/vector list
+	void build(int n, const CVector list[]);
+	void build(int n, const point list[]);
+
+	// "Empty" a box, test if it is empty
+	void empty();
+	int isEmpty() const;
+
+	// Return dimensions of box
+	inline CVector size() const { return max - min; }
+	inline float xSize() const { return max.x - min.x; }
+	inline float ySize() const { return max.y - min.y; }
+	inline float zSize() const { return max.z - min.z; }
+	inline CVector center() const { return (min + max) * .5; }
+
+	float rayIntersect(const CVector &p, const CVector &delta, CVector *returnNormal = NULL) const;
+
+	float calcPixelHeight() const;
+
+	// Return a radius that contains the box
+
+	float	radius() const;
+
+	// Draw a solid box as my representation
+
+	void	drawBox();
+
+	// Return closest point on the box to another point
+
+	CVector	closestPoint(const CVector &p) const;
+
+	// Return true if we intersect the sphere
+
+	int	intersectSphere(const CVector &center, float radius) const;
+
+	// Other operations we might want to add:
+	//  - constructor
+	//  - intersection and union with other CBox3D
+	//  - "empty" a box, determine if box is empty - requires a good definition of "empty"
+	//  - calc volume of box
+
+protected:
+	int	isReallyVis() const;
+	int	isShadowVis() const;
+};
+
+// Return true if the boxes intersect
+
+int boxesIntersect(const CBox3D &a, const CBox3D &b);
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Box corner point layout as returned by the corner() function:
+//
+//            6                                7
+//              ------------------------------
+//             /|                           /|
+//            / |                          / |
+//           /  |                         /  |
+//          /   |                        /   |
+//         /    |                       /    |
+//        /     |                      /     |
+//       /      |                     /      |
+//      /       |                    /       |
+//     /        |                   /        |
+//  2 /         |                3 /         |
+//   /----------------------------/          |
+//   |          |                 |          |
+//   |          |                 |          |      +Y
+//   |        4 |                 |          | 
+//   |          |-----------------|----------|      |
+//   |         /                  |         /  5    |
+//   |        /                   |        /        |       +Z
+//   |       /                    |       /         |
+//   |      /                     |      /          |     /
+//   |     /                      |     /           |    /
+//   |    /                       |    /            |   /
+//   |   /                        |   /             |  /
+//   |  /                         |  /              | /
+//   | /                          | /               |/
+//   |/                           |/                ----------------- +X
+//   ------------------------------
+//  0                              1
+//
+// List of faces in clockwise vertex order, and plane equations:
+//
+// 0,4,6,2  -1, 0, 0,-min.x
+// 1,3,7,5  +1, 0, 0, max.x
+// 0,1,5,4   0,-1, 0,-min.y
+// 2,6,7,3   0,+1, 0, max.y
+// 0,2,3,1   0, 0,-1,-min.z
+// 4,5,7,6   0, 0,+1, max.z
+//
+/////////////////////////////////////////////////////////////////////////////
+
+
+#endif // #ifndef __BOX3D__

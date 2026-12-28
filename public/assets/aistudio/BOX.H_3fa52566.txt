@@ -1,0 +1,276 @@
+/*
+
+BOX.H - Simple box definition file
+
+Revision History:
+
+02/28/98	MR/GS	Initial version
+02/07/99	AB	Metal Crush 3
+
+*/
+
+#ifndef __BOX__
+#define __BOX__
+
+#ifndef __VECTOR__
+#include "vector.h"
+#endif
+
+#ifndef __DIRMAT__
+#include "dirmat.h"
+#endif
+
+#ifndef __XFORM__
+#include "xform.h"
+#endif
+
+#ifndef __MINI3D__
+#include "mini3d.h"
+#endif
+
+//#ifndef __BOX3D__
+//#include "box3d.h"
+//#endif
+
+struct envLightStruct;
+
+class CInStream;
+class COutStream;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Enums
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// NOTE: Update the boxTypeList string list and MAX_BOX_TYPES if you 
+//       add, delete, or change a type!!
+
+enum boxType {
+	BOX_DEFAULT            = 0,
+	BOX_SIGN               = 1,
+	BOX_BARRICADE          = 2,
+	BOX_TREE               = 3,
+	BOX_CONE               = 4,
+	BOX_VEHICLE            = 5,
+	BOX_CHECKPOINT         = 6,
+	BOX_NON_COLLIDE        = 7,
+	BOX_NON_COLLIDE_FACING = 8,
+	BOX_TREE2              = 9,
+	BOX_TRAIN              = 10,
+	BOX_CP_POST            = 11,
+	BOX_CRUSH3_TREE        = 12,
+	BOX_FLYING_OBJECT      = 13,
+	BOX_TREASURE           = 14
+};
+
+enum boxFlag {
+	BOX_MOVE    = 1,
+	BOX_FLATTEN = 2,
+	BOX_DESTROY = 4,
+	BOX_CRUSH   = 8
+};
+
+enum boxPriority {
+	BOX_SPARSE  = 0,
+	BOX_NORMAL  = 1,
+	BOX_COMPLEX = 2
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+#define MAX_BOX_TYPES      15
+#define MAX_BOX_FLAGS       4
+#define MAX_BOX_PRIORITIES  3
+#define MAX_BOX_CHILDREN    8
+#define MAX_BOX_LIGHTS      8
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class C3DModel;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CBox base class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// Scrape point definition
+
+struct scrape {
+	CVector		pt;
+	CVector		last_ipos;
+	CVector		normal;
+	float		height;
+	float		htUnderSurf;
+};
+
+// Box definition
+
+class CBox {
+
+public:
+
+	int		simulate;		// 0 = don't simulate, 1 = simulate
+        int		simulate1;		// 0 = don't simulate, 1 = simulate
+	CMatrix		dirmatrix;
+	CMatrix		last_dirmatrix;
+	CVector		wPos;
+	CVector		wOrient;
+	CVector		size;			// width (x), height (y), and length (z) of box (FT)
+	CVector		bMax;			// body axis maximum extents of box (FT)
+	CVector		bMin;			// body axis minimum extents of box (FT)
+//	CBox3D		bBox;			// body axis bounding box
+	float		mass;			// mass (SLUGS)
+	float		crashradius;
+	CVector		crashforce;
+	CVector		crashmom;
+	float		crushpct;
+	CVector		ivel;
+	CVector		bvel;
+	float		p;			// body axis roll velocity (rad/sec)
+	float		q;			// body axis pitch velocity (rad/sec)
+	float		r;			// body axis yaw velocity (rad/sec)
+	float		sh,ch;			// Sin, Cos of heading
+
+	char		staticName[16];		// Model name or static file name
+
+	int		groundBoxFlag;		// Is this box a terrain model?
+
+//	int		activeFlag;		// Is this box activated into the sim list?
+
+	int		boxType; 		// identifies the type of box
+//	int		boxFlags;		// identifies what can be done to this box
+
+	int		priority;		// 0..2 means essential to non-essential
+
+	int		castShadowOnMe;		// Should vehicle cast shadow?
+
+	C3DModel	*model;			// Pointer to model
+	SViewStack	viewParam;		// View parameters
+	float		currentFrame;		// Current frame (for multi-frame model)
+	float		timePerFrame;		// Time per frame (for multi-frame model)
+	mutable float	opacity;		// Opacity when fading in
+
+	// Position in list for demo identification
+
+	int		number;
+
+#ifndef WINCE
+	char		soundEffectWavName[20];	// Effect to play when hit/activated
+	char		continuousWavName[20];	// .WAV file for continuous sound effect
+#endif
+
+	// Static position information
+
+//	int		minX,minY,minZ;		// Static min/max relative to center
+//	int		maxX,maxY,maxZ;		// in world coordinates.
+
+	// Velocity for train object
+
+	CVector		velocity;
+	int		trainFlags;		// 1 = first car, 2 = last car (can be ORed)
+
+	// Relationship to parent information
+
+	CBox		*parent;
+	CXForm		bodyToParentXForm;
+
+	int		childBoxCount;
+	CBox		*childBoxList[MAX_BOX_CHILDREN];
+	int		childLightCount;
+	envLightStruct	*childLightList[MAX_BOX_LIGHTS];
+
+	// Constructor/destructor
+
+			CBox();
+	virtual		~CBox();
+
+	// Sim list / display list routines
+
+	virtual int	simListTrivialReject(CBox *b);
+	virtual void	addToDisplayList();
+
+	// Loading and saving of static information
+
+	virtual void	loadStatic();
+	virtual void	saveStatic();
+
+	// Loading and saving of dynamic information to file stream
+
+	virtual void	loadDynamic(CInStream &file);
+	virtual void	saveDynamic(COutStream &file);
+
+	// Setup of object and rendering
+
+	void		setupBox();
+	CVector		getModelSize(const C3DModel *model);
+	CVector		getModelSizeMax(const C3DModel *model);
+	CVector		getModelSizeMin(const C3DModel *model);
+	virtual void	render();
+	void		renderBoundingBox();
+
+	// Scrape point routines
+
+	virtual	void	drawScrapePoints(int drawColor);
+
+	// Relationship to parent routines
+
+	void		computeBodyToParent();
+	void		positionRelativeToParent();
+	void		positionMyChildren();
+	void		relinkAllChildren();
+
+	// Useful routines
+
+	int		contains(const CVector &point);
+
+	// Hash table
+
+	CBox		*next;
+
+	int		numScrape;
+	scrape		*sc;
+	scrape		boxScrapePoints[9];
+
+	// Sound effects
+
+	void	playBoxCollisionSfx(float collisionForce = 0.0f);
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Typedefs
+//
+/////////////////////////////////////////////////////////////////////////////
+
+typedef	CBox	boxStruct;
+
+#ifndef MAC
+	// In the Mac build this is defined in the precompiled header to prevent
+	// conflicts with the standard library
+	typedef	CVector	vector;
+#endif
+typedef	CMatrix	xfermat;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern int	showObjectBoundingBoxes;
+
+extern char	*boxTypeList[];
+extern char	*boxFlagList[];
+extern char	*boxPriorityList[];
+
+#endif	// __BOX__

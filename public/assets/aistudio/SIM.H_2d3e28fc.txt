@@ -1,0 +1,317 @@
+/*
+
+SIM.H - Sim module
+
+Revision History:
+
+??/??/??	MR/GS	Initial Version
+02/03/99	MR/AB	Metal Crush 3
+
+*/
+
+#ifndef __SIM__
+#define __SIM__
+
+#ifndef __GLOBAL__
+#include "global.h"
+#endif
+
+#ifndef __BOX__
+#include "box.h"
+#endif
+
+#ifndef __VEHICLE__
+#include "vehicle.h"
+#endif
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+#define MAX_AXLE_ANGLE 0.5F
+//#define MAX_COMPRESSION 2.0
+#define fMAX_COMPRESSION 2.0F
+#define rMAX_COMPRESSION 2.0F
+
+//#define STEERING_SCALER 0.5
+//#define STEERING_SCALER 0.0
+
+//#define STEERING_LIMIT 0.349
+#define STEERING_LIMIT 0.45F
+
+// Slip factor. Controls % of tire spin.
+#define SLIP_FACTOR 0.0F
+
+//#define STEERING_LIMIT 0.5236
+//#define STEERING_LIMIT 0.2618
+//#define KB_LR_INC_K 1.5
+//#define KB_LR_DEC_K 3.0
+#define KB_LR_INC_K 1.0F
+#define KB_LR_DEC_K 4.0F
+#define KB_FA_INC_K 3.5F
+#define KB_FA_DEC_K 8.0F
+#define JS_LR_SPEED_OFFSET 40.0F
+////#define JS_LR_SPEED_MAX_K 1.0
+////#define JS_LR_NONLINEAR_K 2.5
+//#define JS_LR_SPEED_MAX_K 1.1
+//#define JS_LR_NONLINEAR_K 1.5
+
+#define JS_LR_SPEED_MAX_K 1.1F
+#define JS_LR_NONLINEAR_K 3.0F
+
+#define KB_LR_SPEED_OFFSET 40.0F
+//#define KB_LR_SPEED_MAX_K 1.1
+//#define KB_LR_NONLINEAR_K 1.5
+#define KB_LR_SPEED_MAX_K 1.1F
+#define KB_LR_NONLINEAR_K 1.25F
+#define MAX_ENG_BLOW_TIMER 30.0F
+#define IDLE_RPM 800.0F
+//#define STATIC_SPRING_COMPRESSION 0.6;
+//#define STATIC_SPRING_COMPRESSION 0.75;
+// JO 11/11/99 Added front and rear spring compression constants.
+#define fSTATIC_SPRING_COMPRESSION 1.0F;
+#define rSTATIC_SPRING_COMPRESSION 1.0F;
+
+#define XMAS_TREE_TIME 0.5F
+#define XMAS_TREE_DELAY 2.0F
+#define MAX_RACE_VEHICLES 8
+
+#define HELICOPTER_TOTAL_TIME 15.0F
+#define HELICOPTER_LIFT_TIME 10.0F
+#define HELICOPTER_OFFSET 40.0F		// This number times the difference between
+					// total and lift time determines how far
+					// away helicopter starts
+					// i.e. 40 * (15 - 10) = 200 feet (x,y,& z)
+
+#define HELI_HEADING_GAIN 2.0F		// gain for heading lag
+#define	DRAG_STEERING_KLUDGE 1.25F
+
+#define COURSE_STRAIGHT	1
+#define COURSE_CURVE	2
+
+// JO 3/11/99 Added define for course direction type.
+#define COURSE_NORMAL	0
+#define COURSE_BACKWARDS 1
+
+// JO 3/11/99 Added define for user control type.
+#define UCNTRL_ALL	0
+#define UCNTRL_THRT_STR 1
+#define UCNTRL_STEER	2
+#define UCNTRL_NONE	3
+
+#define COURSE_SPEEDUP	0
+#define COURSE_CONST	1
+
+//@MR 12/9/99 - Define 600 objects for non-editor build to save 750KB of
+//		memory
+
+#ifdef LEVEL_EDITOR
+#define	MAX_SIM_LIST	(10 + 1200)
+#else
+#define	MAX_SIM_LIST	(10 + 600)
+#endif
+
+//@MR 12/9/99 - Define the crash list size, so we don't leak memory
+
+#define MAX_CRASH_LIST	80
+
+#define SIM_IGNORE	0
+#define SIM_BOX		1
+#define SIM_VEHICLE	2
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Structs and classes
+//
+/////////////////////////////////////////////////////////////////////////////
+
+// Crash list definition
+
+struct crashListStruct {
+	unsigned short		c[MAX_CRASH_LIST];
+};
+
+// Course definition
+
+struct course {
+	int		ctype;
+	int		cspeed_type;		// 0 = max, 1 = constant
+	CVector		cstart;
+	CVector		cend;
+	float		cdec_point;
+	float		cspeed;
+	float		cSpeedLimit;		// in feet per second, 0.0 = NO LIMIT
+	float		cTrackWidth;		// 1/2 full width (feet) default to 32.0
+	float		cbank;
+	int		lastentry;
+};
+
+// Sim struct definition
+
+struct simStruct {
+	int	type;
+	union {
+		CBox		*boxPtr;
+		CVehicle	*vehiclePtr;
+	};
+};
+
+// Sim class definition
+
+class CSim {
+
+public:
+
+	// List of simulated objects in the world
+
+	int		simCount;
+	simStruct	simList[MAX_SIM_LIST];
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global class pointer
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern CSim	*gSim;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Externals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern int	simmode;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Prototype externals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern void	sim();
+extern void	initsim();
+extern void	killsim();
+
+extern void	genMatrix();
+extern CVector	xformb2i(CVector *v, CMatrix *s);
+extern CVector	xformi2b(CVector *v, CMatrix *s);
+extern course	radiusSpeed2(CVector *pt1, CVector *pt2, CVector *pt3, int calctype, int radtype);
+extern CMatrix	equatematrix(CMatrix *p);
+extern void	xfermatrixgen();
+extern CVector	subvector(CVector *p, CVector *q);
+extern CVector	xzlineint(CVector *pt1, CVector *pt2, CVector *pt3, CVector *pt4);
+extern CVector	xzlineint2(CVector *pt1, CVector *pt2, CVector *pt3, CVector *pt4);
+extern float	vectormag(CVector *p);
+extern CVector	addvector(CVector *p, CVector *q);
+extern CVector	scalevector(CVector *p, float x);
+extern void	groundTypeCF(CVector *ipos);
+extern void	groundTireCF(CVector *ipos);
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Prototypes
+//
+/////////////////////////////////////////////////////////////////////////////
+
+void	newsim();
+void	vehiclesimulation();
+void	boxsimulation();
+void	tirescrapept();
+void	tirevelocity();
+void	forcecalc();
+void	draftCheck();
+void	momentcalc();
+void	boxforcecalc();
+void	boxmomentcalc();
+void	axlesimulation();
+void	massnweight();
+void	scrapepointforce();
+void	repositionbox();
+void	reposition1();
+void	reposition2();
+void	enginecalc();
+void	scrapeone();
+void	scrapetwo();
+void	scrapethree();
+void	scrapefour();
+void	axle_compression();
+void	suspensionforce();
+void	maxtireforce();
+void	tireforcelimits();
+void	tireforcelong();
+void	tireforcelat();
+void	tirescrapecalc();
+void	tirevelcalc();
+void	axle_repo();
+void	autopilotcalc();
+void	autopilotspeed();
+void	autopilotcourse();
+void	courseap();
+void	checkarc();
+void	collisionavoidence();
+void	apprioritization();
+void	testcircuit();
+void	crashdetect();
+void	crashdetect2();
+void	crashdetect3();
+void	crashsort();
+void	checkbounds();
+void	t2b();
+void	tireintersect2(CVector *ba);
+void	bodyintersect(CVector *ba);
+void	newscrapepointsbody();
+void	b2bcrashforcecalc();
+void	b2tcrashforcecalc();
+void	tp(vehicle *v);
+void	tiredetect();
+void	t2tcrashforcecalc();
+void	t2bcrashforcecalc();
+void	newscrapepoints2();
+void	newscrapepoints();
+void	checkbodylineint();
+void	checkboxlineint();
+void	edgereponforceB();
+void	checktirelineintobj();
+void	box2vehicle();
+void	vehicle2box();
+void	tireboxcrashpt();
+void	box2bodyscrape();
+void	ramp2vehicle();
+void	vehicle2ramp();
+void	ramp2bodyforce();
+void	ramp2tireforce();
+void	box2boxscrape();
+void	helicopterSet();
+void	helicopterSet2();
+void	newt2tcrashforcecalc();
+void	squishybox2();
+void	calcdirtvel();
+void	tiretcboxcrashpt();
+void	tiretcboxcrashpt2();
+void	topCrush2vehicle();
+void	vehicle2topCrush();
+void	tcbox2bodyscrape();
+void	tcbox2bodyscrape2();
+void	box2box();
+void	startTheRaceNow();
+int	haveWeStartedTheRace();
+void	effictiveInertia();
+void	slipping();
+void	latFLimit();
+void    deltaTorqueTrans(int slipDiffType);
+//void	corneringStatus();
+void	vehicleReachedCheckpoint(vehicle *v);
+//void	orientationStatusFlag();
+float	engTabLookup(float rpm );
+//float   disturbH(CVector gndPt);
+//int     filtering(float radius, int ramdomPct, float speed);
+//float   transient(float amplitude, float ssTime, float time);
+
+
+#endif	// __SIM__
+

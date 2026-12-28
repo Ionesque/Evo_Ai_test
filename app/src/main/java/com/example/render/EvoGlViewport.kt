@@ -23,6 +23,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.SkidMarkTracker
 import com.example.data.TruckDrivePhysics
 import com.example.data.TruckLightingState
 import com.example.data.WeatherSpriteTextures
@@ -80,11 +81,15 @@ internal enum class PlayerPartRole {
   LIGHT_HL,
   LIGHT_HR,
   LIGHT_FOG_B,
+  WHIP_ANTENNA,
+  DRIVER_HEAD,
 }
 
 internal fun classifyTruckPartRole(name: String): PlayerPartRole {
   val lower = name.trim().lowercase()
   return when {
+    lower == "whip_antenna_dynamic" || lower.contains("whip_antenna") -> PlayerPartRole.WHIP_ANTENNA
+    lower.startsWith("driver_helmet") -> PlayerPartRole.DRIVER_HEAD
     isRearBrakeLightPartName(lower) -> {
       if (lower.endsWith("lightbr")) PlayerPartRole.LIGHT_BR else PlayerPartRole.LIGHT_BL
     }
@@ -133,6 +138,12 @@ data class TruckArticulationState(
   val headlightsEnabled: Boolean = false,
   val fogLightsInstalled: Boolean = false,
   val drivingLightsInstalled: Boolean = false,
+  val antennaPitchDeg: Float = 0f,
+  val antennaRollDeg: Float = 0f,
+  val driverHeadPitchDeg: Float = 0f,
+  val driverHeadYawDeg: Float = 0f,
+  val driverHeadRollDeg: Float = 0f,
+  val driverHeadOffsetYModel: Float = 0f,
 )
 
 @Composable
@@ -186,6 +197,8 @@ fun Evo3DViewport(
   rainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
   snowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
   weatherTextures: WeatherSpriteTextures? = null,
+  skidMarks: SkidMarkTracker? = null,
+  skidMarksVersion: Long = 0L,
   modifier: Modifier = Modifier,
 ) {
   var yawDeg by remember(chaseCameraEnabled) { mutableFloatStateOf(if (chaseCameraEnabled) 0f else 35f) }
@@ -266,6 +279,8 @@ fun Evo3DViewport(
     rainDropCount = rainDropCount,
     snowFlakeCount = snowFlakeCount,
     weatherTextures = weatherTextures,
+    skidMarks = skidMarks,
+    skidMarksVersion = skidMarksVersion,
   )
 
   var surfaceViewRef: GLSurfaceView? = remember { null }
@@ -348,6 +363,13 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   @Volatile private var liveTerrainCenterZ = 0f
   private var builtAnchorTileX = 0
   private var builtAnchorTileZ = 0
+  private var builtDetailUvOffsetX = 0f
+  private var builtDetailUvOffsetZ = 0f
+  @Volatile private var activeSkidMarks: SkidMarkTracker? = null
+  @Volatile private var activeSkidMarksVersion: Long = 0L
+  private var skidQuadData = FloatArray(0)
+  private var skidQuadBuffer: FloatBuffer? = null
+  private var skidQuadCapFloats = 0
 
   private var pendingTerrainRadius = EndlessTerrainBuilder.DEFAULT_RENDER_RADIUS
   private var pendingTerrainDistantRadius = EndlessTerrainBuilder.DEFAULT_DISTANT_RADIUS
@@ -418,6 +440,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val rearLightDir: Triple<Float, Float, Float> = Triple(0f, -0.22f, -1f),
     val frontLightPos: Triple<Float, Float, Float> = Triple(0f, 2.2f, 6.5f),
     val frontLightDir: Triple<Float, Float, Float> = Triple(0f, -0.16f, 1f),
+    val antennaBase: Triple<Float, Float, Float>? = null,
+    val driverHeadPivot: Triple<Float, Float, Float>? = null,
   )
 
   private data class PlayerDrawBatch(
@@ -510,6 +534,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private var detailTexSamplerHandle = 0
   private var detailTileSizeHandle = 0
   private var detailScaleHandle = 0
+  private var detailUvOffsetHandle = 0
+  private var detailFocusPosHandle = 0
+  private var detailFadeStartHandle = 0
+  private var detailFadeEndHandle = 0
   private var rearLightIntensityHandle = 0
   private var rearLightPosHandle = 0
   private var rearLightDirHandle = 0
@@ -780,6 +808,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     rainDropCount: Int = TerrainGraphicsSettings.DEFAULT_RAIN_COUNT,
     snowFlakeCount: Int = TerrainGraphicsSettings.DEFAULT_SNOW_COUNT,
     weatherTextures: WeatherSpriteTextures? = null,
+    skidMarks: SkidMarkTracker? = null,
+    skidMarksVersion: Long = 0L,
   ) {
     wireframeEnabled = wireframe
     autoRotateEnabled = autoRotate
@@ -810,6 +840,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     activeWeather = weather
     activeRainDropCount = rainDropCount
     activeSnowFlakeCount = snowFlakeCount
+    activeSkidMarks = skidMarks
+    activeSkidMarksVersion = skidMarksVersion
 
     val newAnchorX = kotlin.math.floor(terrainCenterX.toDouble()).toInt()
     val newAnchorZ = kotlin.math.floor(terrainCenterZ.toDouble()).toInt()
@@ -942,6 +974,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     detailTexSamplerHandle = GLES20.glGetUniformLocation(programId, "uDetailTexture")
     detailTileSizeHandle = GLES20.glGetUniformLocation(programId, "uDetailTileSize")
     detailScaleHandle = GLES20.glGetUniformLocation(programId, "uDetailScale")
+    detailUvOffsetHandle = GLES20.glGetUniformLocation(programId, "uDetailUvOffset")
+    detailFocusPosHandle = GLES20.glGetUniformLocation(programId, "uDetailFocusPos")
+    detailFadeStartHandle = GLES20.glGetUniformLocation(programId, "uDetailFadeStart")
+    detailFadeEndHandle = GLES20.glGetUniformLocation(programId, "uDetailFadeEnd")
     rearLightIntensityHandle = GLES20.glGetUniformLocation(programId, "uRearLightIntensity")
     rearLightPosHandle = GLES20.glGetUniformLocation(programId, "uRearLightPos")
     rearLightDirHandle = GLES20.glGetUniformLocation(programId, "uRearLightDir")
@@ -1572,6 +1608,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
           GLES20.glUniform1i(detailTexSamplerHandle, 1)
           GLES20.glUniform1f(detailTileSizeHandle, EndlessTerrainBuilder.TILE_WORLD_SIZE)
           GLES20.glUniform1f(detailScaleHandle, terrainDetailModulateScale)
+          GLES20.glUniform2f(detailUvOffsetHandle, builtDetailUvOffsetX, builtDetailUvOffsetZ)
+          GLES20.glUniform3f(detailFocusPosHandle, lookTargetX, lookTargetY, lookTargetZ)
+          // GROUND.CPP::addToDetailList distance fade (extended slightly for wide overview camera)
+          val fadeScale = if (chaseCamEnabled || freeCamEnabled) 1.0f else 1.8f
+          GLES20.glUniform1f(detailFadeStartHandle, 6.0f * EndlessTerrainBuilder.TILE_WORLD_SIZE * fadeScale)
+          GLES20.glUniform1f(detailFadeEndHandle, 14.0f * EndlessTerrainBuilder.TILE_WORLD_SIZE * fadeScale)
           GLES20.glUniform1i(useDetailTextureHandle, 1)
         } else {
           GLES20.glUniform1i(useDetailTextureHandle, 0)
@@ -1680,6 +1722,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
       GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
       GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
+    }
+
+    // 2d. Real-time Tire Tracks / Skid Marks (port of SKID.CPP ring-buffer ribbons)
+    val skidTracker = activeSkidMarks
+    if (isTrackScene && isEndlessTerrain && terrainData != null && skidTracker != null) {
+      drawSkidMarks(skidTracker, terrainData, curCenterX, curCenterZ)
     }
 
     // 3. Optional Wireframe Overlay (detail + distant)
@@ -2124,10 +2172,148 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       PlayerPartRole.SUSP_LEAF_FR -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetFrModel * 0.72f, 0f)
       PlayerPartRole.SUSP_LEAF_RL -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetRlModel * 0.72f, 0f)
       PlayerPartRole.SUSP_LEAF_RR -> Matrix.translateM(partLocalMatrix, 0, 0f, art.wheelOffsetRrModel * 0.72f, 0f)
+      PlayerPartRole.WHIP_ANTENNA -> {
+        val base = pivots.antennaBase
+        if (base != null && (abs(art.antennaPitchDeg) > 0.05f || abs(art.antennaRollDeg) > 0.05f)) {
+          val (bx, by, bz) = base
+          Matrix.translateM(partLocalMatrix, 0, bx, by, bz)
+          if (abs(art.antennaPitchDeg) > 0.05f) {
+            Matrix.rotateM(partLocalMatrix, 0, art.antennaPitchDeg, 1f, 0f, 0f)
+          }
+          if (abs(art.antennaRollDeg) > 0.05f) {
+            Matrix.rotateM(partLocalMatrix, 0, art.antennaRollDeg, 0f, 0f, 1f)
+          }
+          Matrix.translateM(partLocalMatrix, 0, -bx, -by, -bz)
+        }
+      }
+      PlayerPartRole.DRIVER_HEAD -> {
+        val piv = pivots.driverHeadPivot
+        if (piv != null) {
+          val (hx, hy, hz) = piv
+          Matrix.translateM(partLocalMatrix, 0, hx, hy + art.driverHeadOffsetYModel, hz)
+          if (abs(art.driverHeadYawDeg) > 0.05f) {
+            Matrix.rotateM(partLocalMatrix, 0, art.driverHeadYawDeg, 0f, 1f, 0f)
+          }
+          if (abs(art.driverHeadPitchDeg) > 0.05f) {
+            Matrix.rotateM(partLocalMatrix, 0, art.driverHeadPitchDeg, 1f, 0f, 0f)
+          }
+          if (abs(art.driverHeadRollDeg) > 0.05f) {
+            Matrix.rotateM(partLocalMatrix, 0, art.driverHeadRollDeg, 0f, 0f, 1f)
+          }
+          Matrix.translateM(partLocalMatrix, 0, -hx, -hy, -hz)
+        }
+      }
     }
 
     Matrix.multiplyMM(partWorldMatrix, 0, baseMatrix, 0, partLocalMatrix, 0)
     return partWorldMatrix
+  }
+
+  private fun drawSkidMarks(
+    tracker: SkidMarkTracker,
+    terrainData: com.example.model.TrackTerrainData,
+    curCenterX: Float,
+    curCenterZ: Float,
+  ) {
+    val quads = tracker.snapshotQuads()
+    if (quads.isEmpty()) return
+    val vertCount = quads.size * 6
+    val requiredFloats = vertCount * FLOATS_PER_VERTEX
+    if (requiredFloats > skidQuadCapFloats) {
+      skidQuadCapFloats = requiredFloats.coerceAtLeast(256 * 6 * FLOATS_PER_VERTEX)
+      skidQuadData = FloatArray(skidQuadCapFloats)
+      skidQuadBuffer = allocateFloatBuffer(skidQuadData)
+    }
+    val buf = skidQuadBuffer ?: return
+
+    val refHeightFt = (terrainData.minHeightFt + terrainData.maxHeightFt) * 0.5f
+    val tileSize = terrainData.tileSizeFt
+    val grid = terrainData.gridSize
+    val spanFt = grid * tileSize
+    val halfSpanFt = spanFt * 0.5f
+    val centerXFt = curCenterX * tileSize
+    val centerZFt = curCenterZ * tileSize
+    val xzScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / tileSize
+    val yScale = EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+
+    fun toLocalX(xFt: Float): Float {
+      var d = (xFt - centerXFt) % spanFt
+      if (d > halfSpanFt) d -= spanFt
+      if (d < -halfSpanFt) d += spanFt
+      return d * xzScale
+    }
+    fun toLocalZ(zFt: Float): Float {
+      var d = (zFt - centerZFt) % spanFt
+      if (d > halfSpanFt) d -= spanFt
+      if (d < -halfSpanFt) d += spanFt
+      return d * xzScale
+    }
+    fun toLocalY(yFt: Float): Float = (yFt - refHeightFt) * yScale + 0.004f
+
+    var idx = 0
+    for ((q, alpha) in quads) {
+      val shade = if (q.isDarkSkid) 0.08f else 0.24f
+      val r = if (q.isDarkSkid) shade else 0.28f * alpha
+      val g = if (q.isDarkSkid) shade else 0.22f * alpha
+      val b = if (q.isDarkSkid) shade else 0.16f * alpha
+
+      val x1 = toLocalX(q.p1x); val y1 = toLocalY(q.p1y); val z1 = toLocalZ(q.p1z)
+      val x2 = toLocalX(q.p2x); val y2 = toLocalY(q.p2y); val z2 = toLocalZ(q.p2z)
+      val x3 = toLocalX(q.p3x); val y3 = toLocalY(q.p3y); val z3 = toLocalZ(q.p3z)
+      val x4 = toLocalX(q.p4x); val y4 = toLocalY(q.p4y); val z4 = toLocalZ(q.p4z)
+
+      // Skip quads that wrapped far away from the camera window
+      if (abs(x1) > 12f || abs(z1) > 12f) continue
+
+      val pts =
+        floatArrayOf(
+          x1, y1, z1,
+          x2, y2, z2,
+          x4, y4, z4,
+          x1, y1, z1,
+          x4, y4, z4,
+          x3, y3, z3,
+        )
+      for (v in 0 until 6) {
+        skidQuadData[idx++] = pts[v * 3]
+        skidQuadData[idx++] = pts[v * 3 + 1]
+        skidQuadData[idx++] = pts[v * 3 + 2]
+        skidQuadData[idx++] = 0f
+        skidQuadData[idx++] = 1f
+        skidQuadData[idx++] = 0f
+        skidQuadData[idx++] = 0f
+        skidQuadData[idx++] = 0f
+        skidQuadData[idx++] = r
+        skidQuadData[idx++] = g
+        skidQuadData[idx++] = b
+      }
+    }
+
+    val emittedVerts = idx / FLOATS_PER_VERTEX
+    if (emittedVerts <= 0) return
+    buf.clear()
+    buf.put(skidQuadData, 0, idx)
+    buf.position(0)
+
+    val idMat = FloatArray(16)
+    Matrix.setIdentityM(idMat, 0)
+    Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+    GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+    GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, idMat, 0)
+    GLES20.glEnable(GLES20.GL_BLEND)
+    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+    GLES20.glDepthMask(false)
+    GLES20.glUniform1i(useTextureHandle, 0)
+    GLES20.glUniform1i(useVertexColorHandle, 1)
+    GLES20.glUniform4f(flatColorHandle, 1.0f, 1.0f, 1.0f, 0.48f)
+    bindInterleavedBuffer(buf)
+    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, emittedVerts)
+    GLES20.glDepthMask(true)
+
+    Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0)
+    Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+    GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+    GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
   }
 
   private fun applyWheelTransform(
@@ -2551,6 +2737,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val built = scene.terrainMesh
     builtAnchorTileX = scene.anchorTileX
     builtAnchorTileZ = scene.anchorTileZ
+    builtDetailUvOffsetX = built.detailUvOffsetX
+    builtDetailUvOffsetZ = built.detailUvOffsetZ
 
     meshVertexBuffer = if (built.triVertexCount > 0) allocateFloatBuffer(built.triFloats) else null
     meshVertexCount = built.triVertexCount
@@ -2868,6 +3056,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       }
     val frontLightDir = Triple(0f, -0.16f, frontSign)
 
+    val antennaBase =
+      roleBounds[PlayerPartRole.WHIP_ANTENNA]?.let { b ->
+        if (b.minY.isFinite()) Triple((b.minX + b.maxX) * 0.5f, b.minY, (b.minZ + b.maxZ) * 0.5f) else null
+      }
+    val driverHeadPivot = roleBounds[PlayerPartRole.DRIVER_HEAD]?.centerOrNull()
+
     playerRigPivots =
       PlayerRigPivots(
         flHub = flHub,
@@ -2880,6 +3074,8 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         rearLightDir = rearLightDir,
         frontLightPos = frontLightPos,
         frontLightDir = frontLightDir,
+        antennaBase = antennaBase,
+        driverHeadPivot = driverHeadPivot,
       )
     playerMeshVertexBuffer = allocateFloatBuffer(triFloats)
     playerMeshVertexCount = vertCursor
@@ -3379,6 +3575,10 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       uniform sampler2D uDetailTexture;
       uniform float uDetailTileSize;
       uniform float uDetailScale;
+      uniform vec2 uDetailUvOffset;
+      uniform vec3 uDetailFocusPos;
+      uniform float uDetailFadeStart;
+      uniform float uDetailFadeEnd;
       uniform float uRearLightIntensity;
       uniform vec3 uRearLightPos;
       uniform vec3 uRearLightDir;
@@ -3408,9 +3608,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
         }
         baseColor *= uColorTint;
         if (uUseDetailTexture == 1) {
-          vec2 detailUv = vLocalPos.xz / max(uDetailTileSize, 0.0001);
+          vec2 detailUv = vLocalPos.xz / max(uDetailTileSize, 0.0001) + uDetailUvOffset;
           vec4 detailCol = texture2D(uDetailTexture, detailUv);
-          float detailAlpha = clamp(detailCol.a * uDetailScale, 0.0, 1.0);
+          float distXZ = length(vWorldPos.xz - uDetailFocusPos.xz);
+          float fadeRange = max(uDetailFadeEnd - uDetailFadeStart, 0.0001);
+          float distFade = 1.0 - clamp((distXZ - uDetailFadeStart) / fadeRange, 0.0, 1.0);
+          float detailAlpha = clamp(detailCol.a * uDetailScale, 0.0, 1.0) * distFade;
           baseColor.rgb = mix(baseColor.rgb, detailCol.rgb, detailAlpha);
         }
 

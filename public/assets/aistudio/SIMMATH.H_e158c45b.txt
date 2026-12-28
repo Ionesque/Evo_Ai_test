@@ -1,0 +1,76 @@
+/*
+
+SIMMATH.H - Math utitlies to make sure results are same
+            across different platforms	
+
+Revision History:
+
+02/28/98	GS and nothing but the GS ...until the Bone came along
+		Initial version
+
+*/
+
+#ifndef __SIMMATH__
+#define __SIMMATH__
+
+#include <math.h>
+
+#define PI               3.141592654F
+#define PIOVERTWO        1.570796327F
+#define THREEPIOVERTWO   4.712388980F
+#define PIOVERTHREE      1.047197551F
+#define PIOVERFOUR       0.785398163F
+#define PIOVERSIX        0.523598775F
+#define TWOPIOVERTHREE   2.094395102F
+#define TWOPI            6.283185307F
+#define GRAVITY         32.174F
+
+#define ONEOVER256    (1.0F / 256.0F)
+#define ONEOVER65536  (1.0F / 65536.0F)
+
+#define FLT2FXD8(x)   int((x) * 256.0F)
+#define FXD2FLT8(x)      ((x) * ONEOVER256)
+
+#define FLT2FXD16(x)  int((x) * 65536.0F)
+#define FXD2FLT16(x)     ((x) * ONEOVER65536)
+
+#define RAD2PSEUDO(x) int((x) * (32768.0F / PI))
+#define PSEUDO2RAD(x)    ((x) * (PI / 32768.0F))
+
+#define DEG2PSEUDO(x) int((x) * (32768.0F / 180.0F))
+#define PSEUDO2DEG(x)    ((x) * (180.0F / 32768.0F))
+
+#define RAD2DEG(x)       ((x) * (180.0F / PI))
+#define DEG2RAD(x)       ((x) * (PI / 180.0F))
+
+#define FPS2MPH(x)       ((x) * (3600.0F   / 5280.0F  ))
+#define MPH2FPS(x)       ((x) * (5280.0F   / 3600.0F  ))
+
+#define FPS2KPH(x)       ((x) * (3600.0F   / 3280.833F))
+#define KPH2FPS(x)       ((x) * (3280.833F / 3600.0F  ))
+
+#define MPH2KPH(x)       ((x) * (3280.833F / 5280.0F  ))
+#define KPH2MPH(x)       ((x) * (5280.0F   / 3280.833F))
+
+#define simMax(a,b)   (((a) > (b)) ? (a) : (b))
+#define simMin(a,b)   (((a) < (b)) ? (a) : (b))
+
+extern float	wrapPi(float x);
+extern float	wrap2Pi(float x);
+extern float	simRand();
+extern float	simAtan2(float x, float y);
+extern float	simAsin(float x);
+extern float	simAcos(float x);
+
+///*
+//
+//	simSqrt()
+//
+//*/
+//
+//inline float	simSqrt(float x) {
+//	if (x <= 0.0F) return(0.0F);
+//	return (float)sqrt( (double)x );
+//}
+
+#endif // __SIMMATH__

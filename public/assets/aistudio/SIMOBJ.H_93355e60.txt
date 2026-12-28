@@ -1,0 +1,246 @@
+/*
+
+Simulated object format routine
+
+Revision History:
+
+01/16/95	GS/MR	Initial Version
+
+*/
+
+#ifndef __SIMOBJ__
+#define __SIMOBJ__
+
+#ifndef __SIM__
+#include "sim.h"
+#endif
+
+class CInStream;
+class COutStream;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Forward class definitions
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class CModelManager;
+class C3DModel;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Externs
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern C3DModel	*getSceneryModel(const char *name);
+
+extern float	fGroundHeight(float z,float x);
+extern float	fheight(float z,float x);
+extern vector	fGroundSurfaceNormal(float z,float x);
+//extern vector	fsurfaceNormal(float z,float x);
+extern int	height(int z,int x);
+
+extern void	kickUpDirt(vehicle *v,tire *t,int rtire);
+
+extern CModelManager	*gSceneryManager;
+extern CModelManager	*gTireModelManager;
+extern CModelManager	*gAxleModelManager;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Defines
+//
+/////////////////////////////////////////////////////////////////////////////
+
+//@MR 12/9/99 Define 1200 boxes for editor, but only 600 for non-editor
+//	      build.
+
+#ifdef LEVEL_EDITOR
+#define MAX_BOXES	1200
+#else
+#define MAX_BOXES	600
+#endif
+
+#define MAX_VEHICLES	10
+#define	MAX_TRAINS	32
+
+#define	DACTYL_VALUE	2
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// CSituation class
+//
+/////////////////////////////////////////////////////////////////////////////
+
+class	CSituation {
+
+public:
+
+	int		fileVersion;				// File version
+
+	char		filename[40];				// Filename (.SIT file)
+	char		name[80];				// brief name of track
+	char		detailedDescription[256];		// Detailed description of track
+	char		authorName[40];				// Author's name
+	char		trackThumbFilename[80];			// filename of thumbnail
+//	int		type;					// Type
+//	char		groundName[32];				// Ground basename
+	char		*groundName;				// Ground name
+
+	int		boxCount;				// Number of non-ground boxes
+	CBox		boxList[MAX_BOXES];
+
+	int		groundBoxCount;				// Number of total boxes, incl. ground boxes
+
+	CBox		checkpointList[MAX_CHECKPOINTS];
+	CBox		outsideCheckpointList[MAX_CHECKPOINTS];
+
+	int		trainCount;
+	CBox		*trainList[MAX_TRAINS];
+
+	int		vehicleCount;
+	CVehicle	vehicleList[MAX_VEHICLES];
+
+	int		simBoxCount;
+	CBox		*simBoxList[MAX_BOXES];
+
+	CBox		*treasureBox;
+
+	int		setupBoxesFlag;
+	int		setupVehiclesFlag;
+	int		loadCockpitFlag;
+	int		loadParticlesFlag;
+	int		loadBirdsFlag;
+
+	int		oldTrackTextureFlag;
+
+	// Init/kill
+
+	void		init();
+	void		kill();
+
+	// Frame time processing (update object animations)
+
+	void		process(float dt);
+
+	// Free all memory and reset all variables
+
+	void		reset(int dontResetCounts = 0);
+
+	// Load all textures for all objects
+
+	void		loadTextures();
+
+	// Simulation routines
+
+	void		buildSimList();
+	void		createActiveSimList();
+	void		wrapObject(CBox *b);
+
+	// Re-position routines
+
+	void		repositionChildrenObjects();
+
+	// Render routines
+
+	void		renderObjects();
+
+	// Disk I/O routines
+
+	void		load(CInStream &in);
+	void		load(char *name);
+	void		save(COutStream &out);
+	void		save(char *name);
+
+	void		postSituationLoad(CInStream *f = 0);
+
+//	// Call setup light before rendering the world
+//
+//	void		setupLight();
+
+	// Miscellaneous
+
+	void		loadGroundBoxes();
+	void		addGroundBoxesToBoxList();
+	void		addThisGroundBox(vector *wPos);
+	void		makeCheckpointPosts2();
+	void		drawCheckpointBoxList();
+	void		detectTrainCars();
+	void		resetTimingAndScoring();
+	void		resetToRaceStart();
+	void		buildSimBoxList();
+
+#ifdef LEVEL_EDITOR
+
+	// Situation editor
+
+	CBox		*getBoxEditorCurrentBox();
+	CBox		*getVehicleEditorCurrentVehicle();
+	CBox		*getBoxEditorCurrentMouseBox();
+	CBox		*getVehicleEditorCurrentMouseVehicle();
+	CBox		*getBoxEditorSelectedMouseBox();
+	CBox		*getVehicleEditorSelectedMouseVehicle();
+
+	void		resetBoxEditor();
+	void		resetVehicleEditor();
+
+	void		boxEditorKeys();
+	void		vehicleEditorKeys();
+
+	void		boxEditorMouse(CVector *boxWPos);
+	void		vehicleEditorMouse(CVector *vehicleWPos);
+
+	void		boxEditorCursor(CBox *b = NULL);
+	void		vehicleEditorCursor();
+
+	int		findBoxAtPoint(int x, int y, CVector *wPos = NULL);
+	int		findVehicleAtPoint(int x, int y, CVector *wPos = NULL);
+
+#endif	// LEVEL_EDITOR
+
+	int	animatedBoxCount;
+	CBox	*animatedBoxList[MAX_BOXES];
+
+	int	repoBoxCount;
+	CBox	*repoBoxList[MAX_BOXES];
+
+	int	shadowBoxCount;
+	CBox	*shadowBoxList[MAX_BOXES];
+
+	// Lite level system
+
+	char	levelBaseName[256];
+	void	saveLiteLevel(char *liteLevelName);
+
+protected:
+
+#ifdef LEVEL_EDITOR
+
+	// Situation editor
+
+	void		boxEditorEditProperties(CBox *b);
+
+#endif	// LEVEL_EDITOR
+
+};
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Global class pointer
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern CSituation	*gSit;
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Globals
+//
+/////////////////////////////////////////////////////////////////////////////
+
+extern CVehicle		*yourTruck;
+
+extern void writeSitComment(COutStream &f, const char *cmt);
+
+#endif	// __SIMOBJ__

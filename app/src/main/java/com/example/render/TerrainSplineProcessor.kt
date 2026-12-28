@@ -67,10 +67,18 @@ object TerrainSplineProcessor {
   fun s75(p0: Int, p1: Int, p2: Int, p3: Int): Int =
     clampY((-3 * p0 + 29 * p1 + 111 * p2 - 9 * p3 + 64) shr 7)
 
+  /** Result of `CGround::fGroundNormalHeight` returning both surface normal and altitude (ft). */
+  data class GroundNormalHeight(
+    val heightFt: Float,
+    val nx: Float,
+    val ny: Float,
+    val nz: Float,
+  )
+
   /**
    * Samples the exact ground collision height in feet at continuous `(tileX, tileZ)` using the
    * 4×4 subdivided terrain triangles (`SPLINE_EVO`, `FLATTEN_MTM`, or `RAW` 4×4) and matching
-   * alternating-tile diagonal splits `(wx and 1) == (wz and 1)`.
+   * `GROUND.CPP` sub-tile diagonal parity `((wx * 4 + sx) and 1) == ((wz * 4 + sz) and 1)`.
    */
   fun sampleSubdividedHeightFt(
     terrain: TrackTerrainData,
@@ -80,19 +88,70 @@ object TerrainSplineProcessor {
     sitVersion: Int = 3,
     scratch25: IntArray? = null,
   ): Float {
+    val grid25 = if (scratch25 != null && scratch25.size >= 25) scratch25 else IntArray(25)
+    return sampleNormalAndHeightInternal(
+      terrain = terrain,
+      tileX = tileX,
+      tileZ = tileZ,
+      requestedMode = requestedMode,
+      sitVersion = sitVersion,
+      scratch25 = grid25,
+      frozenWaterHeightFt = null,
+      outNormal = null,
+    )
+  }
+
+  /**
+   * Direct port of `CGround::fGroundNormalHeight`: returns unit surface normal and altitude (ft)
+   * using exact sub-tile parity `((xp & 1) == (zp & 1))` and optional frozen water clamping.
+   */
+  fun sampleNormalAndHeight(
+    terrain: TrackTerrainData,
+    tileX: Float,
+    tileZ: Float,
+    requestedMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    scratch25: IntArray? = null,
+    frozenWaterHeightFt: Float? = null,
+  ): GroundNormalHeight {
+    val grid25 = if (scratch25 != null && scratch25.size >= 25) scratch25 else IntArray(25)
+    val n = FloatArray(3)
+    val h =
+      sampleNormalAndHeightInternal(
+        terrain = terrain,
+        tileX = tileX,
+        tileZ = tileZ,
+        requestedMode = requestedMode,
+        sitVersion = sitVersion,
+        scratch25 = grid25,
+        frozenWaterHeightFt = frozenWaterHeightFt,
+        outNormal = n,
+      )
+    return GroundNormalHeight(heightFt = h, nx = n[0], ny = n[1], nz = n[2])
+  }
+
+  private fun sampleNormalAndHeightInternal(
+    terrain: TrackTerrainData,
+    tileX: Float,
+    tileZ: Float,
+    requestedMode: TerrainSurfaceMode,
+    sitVersion: Int,
+    scratch25: IntArray,
+    frozenWaterHeightFt: Float?,
+    outNormal: FloatArray?,
+  ): Float {
     val wx = kotlin.math.floor(tileX.toDouble()).toInt()
     val wz = kotlin.math.floor(tileZ.toDouble()).toInt()
     val fx = (tileX - wx).coerceIn(0f, 1f)
     val fz = (tileZ - wz).coerceIn(0f, 1f)
 
-    val grid25 = if (scratch25 != null && scratch25.size >= 25) scratch25 else IntArray(25)
     computeSingleTile5x5(
       terrain = terrain,
       wx = wx,
       wz = wz,
       requestedMode = requestedMode,
       sitVersion = sitVersion,
-      out25 = grid25,
+      out25 = scratch25,
     )
 
     val sxF = fx * SUB_GRID
@@ -104,25 +163,112 @@ object TerrainSplineProcessor {
 
     val r0 = sz * 5 + sx
     val r1 = (sz + 1) * 5 + sx
-    val h00 = grid25[r0] / RAW_UNITS_PER_FT
-    val h10 = grid25[r0 + 1] / RAW_UNITS_PER_FT
-    val h01 = grid25[r1] / RAW_UNITS_PER_FT
-    val h11 = grid25[r1 + 1] / RAW_UNITS_PER_FT
+    val h00 = scratch25[r0] / RAW_UNITS_PER_FT
+    val h10 = scratch25[r0 + 1] / RAW_UNITS_PER_FT
+    val h01 = scratch25[r1] / RAW_UNITS_PER_FT
+    val h11 = scratch25[r1 + 1] / RAW_UNITS_PER_FT
 
-    val useDiag00To11 = (wx and 1) == (wz and 1)
-    return if (useDiag00To11) {
-      if (v >= u) {
-        h00 + (h11 - h01) * u + (h01 - h00) * v
+    // GROUND.CPP line 5717: sub-tile parity ((xp & 1) == (zp & 1))
+    val xp = wx * SUB_GRID + sx
+    val zp = wz * SUB_GRID + sz
+    val useDiag00To11 = (xp and 1) == (zp and 1)
+
+    val nx: Float
+    val ny = terrain.tileSizeFt / SUB_GRID
+    val nz: Float
+    val h: Float
+    if (useDiag00To11) {
+      if (u > v) {
+        nx = h00 - h10
+        nz = h10 - h11
+        h = h00 - nx * u - nz * v
       } else {
-        h00 + (h10 - h00) * u + (h11 - h10) * v
+        nx = h01 - h11
+        nz = h00 - h01
+        h = h00 - nx * u - nz * v
       }
     } else {
-      if (u + v <= 1f) {
-        h00 + (h10 - h00) * u + (h01 - h00) * v
+      if ((1f - u) > v) {
+        nx = h00 - h10
+        nz = h00 - h01
+        h = h10 + nx * (1f - u) - nz * v
       } else {
-        h11 + (h01 - h11) * (1f - u) + (h10 - h11) * (1f - v)
+        nx = h01 - h11
+        nz = h10 - h11
+        h = h10 + nx * (1f - u) - nz * v
       }
     }
+
+    if (frozenWaterHeightFt != null && h < frozenWaterHeightFt) {
+      if (outNormal != null) {
+        outNormal[0] = 0f
+        outNormal[1] = 1f
+        outNormal[2] = 0f
+      }
+      return frozenWaterHeightFt
+    }
+
+    if (outNormal != null) {
+      val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+      outNormal[0] = nx / len
+      outNormal[1] = ny / len
+      outNormal[2] = nz / len
+    }
+    return h
+  }
+
+  /**
+   * Port of `CGround::rayWorldIntersection` (4.0 ft Nyquist step along segment `p1 -> p2` in feet).
+   * Returns true if the ray hits or drops below the terrain surface.
+   */
+  fun rayWorldIntersection(
+    terrain: TrackTerrainData,
+    p1xFt: Float, p1yFt: Float, p1zFt: Float,
+    p2xFt: Float, p2yFt: Float, p2zFt: Float,
+    requestedMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    frozenWaterHeightFt: Float? = null,
+  ): Boolean =
+    rayWorldIntersectionPos(
+      terrain = terrain,
+      p1xFt = p1xFt, p1yFt = p1yFt, p1zFt = p1zFt,
+      p2xFt = p2xFt, p2yFt = p2yFt, p2zFt = p2zFt,
+      requestedMode = requestedMode,
+      sitVersion = sitVersion,
+      frozenWaterHeightFt = frozenWaterHeightFt,
+    ) != null
+
+  /**
+   * Port of `CGround::rayWorldIntersectionPos` returning the `(x, y, z)` hit position in feet, or null.
+   */
+  fun rayWorldIntersectionPos(
+    terrain: TrackTerrainData,
+    p1xFt: Float, p1yFt: Float, p1zFt: Float,
+    p2xFt: Float, p2yFt: Float, p2zFt: Float,
+    requestedMode: TerrainSurfaceMode = TerrainSurfaceMode.AUTO,
+    sitVersion: Int = 3,
+    frozenWaterHeightFt: Float? = null,
+  ): Triple<Float, Float, Float>? {
+    val dx = p2xFt - p1xFt
+    val dy = p2yFt - p1yFt
+    val dz = p2zFt - p1zFt
+    val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+    if (dist <= 1e-4f) return null
+    val steps = kotlin.math.ceil(dist / 4.0).toInt().coerceAtLeast(1)
+    val invSteps = 1f / steps
+    val scratch = IntArray(25)
+    for (i in 0..steps) {
+      val t = i * invSteps
+      val px = p1xFt + dx * t
+      val py = p1yFt + dy * t
+      val pz = p1zFt + dz * t
+      var gh = sampleSubdividedHeightFt(terrain, px / terrain.tileSizeFt, pz / terrain.tileSizeFt, requestedMode, sitVersion, scratch)
+      if (frozenWaterHeightFt != null && gh < frozenWaterHeightFt) gh = frozenWaterHeightFt
+      if (py <= gh) {
+        return Triple(px, gh, pz)
+      }
+    }
+    return null
   }
 
   private fun computeSingleTile5x5(
