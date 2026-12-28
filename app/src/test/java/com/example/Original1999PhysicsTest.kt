@@ -12,6 +12,7 @@ import com.example.data.SimMath
 import com.example.data.SimTireModel
 import com.example.data.SimTruckSpecs
 import com.example.data.SimVehicleDefaults
+import com.example.data.SimVehicleRigidBody
 import com.example.data.SimWeather
 import com.example.data.SkidList
 import com.example.data.SkidMarkTracker
@@ -687,4 +688,132 @@ class Original1999PhysicsTest {
     assertEquals(9.9f, SimTruckSpecs.totalHeightFt(4.0f, -4.0f, 1.9f), 1e-4f)
     assertEquals(9.67f, SimTruckSpecs.wheelbaseFt(5.67f, -4.0f), 1e-4f)
   }
+
+  @Test
+  fun simC_6dof_fixed30HzDeterminism() {
+    val track = makeSyntheticTrack(gridSize = 32)
+    val profile = TruckPhysicsProfile.fromSpec(null)
+    val input = TruckDriveInput(throttle = 0.85f, steer = 0.35f)
+
+    // 30 steps at exact 30 Hz (1/30 s) == 1.0 s simulated time
+    var state30 = TruckDrivePhysics.initialStateForTrack(track)
+    repeat(30) {
+      state30 = TruckDrivePhysics.step(state30, input, profile, track, 1f / 30f)
+    }
+
+    // 60 frames at 60 Hz (1/60 s) == 1.0 s simulated time (must match exact 30 Hz integration!)
+    var state60 = TruckDrivePhysics.initialStateForTrack(track)
+    repeat(60) {
+      state60 = TruckDrivePhysics.step(state60, input, profile, track, 1f / 60f)
+    }
+
+    assertEquals(state30.tileX, state60.tileX, 1e-3f)
+    assertEquals(state30.tileZ, state60.tileZ, 1e-3f)
+    assertEquals(state30.speedFtPerSec, state60.speedFtPerSec, 0.1f)
+    assertEquals(state30.headingDeg, state60.headingDeg, 0.25f)
+    assertEquals(state30.pitchDeg, state60.pitchDeg, 0.1f)
+    assertEquals(state30.rollDeg, state60.rollDeg, 0.1f)
+    assertEquals(state30.rpm, state60.rpm, 10f)
+  }
+
+  @Test
+  fun simC_6dof_pitchSquatDiveRollAndLateralSlip() {
+    val base = makeSyntheticTrack(gridSize = 32)
+    val flatHeights = FloatArray(32 * 32) { 10f }
+    val track =
+      base.copy(
+        heights = flatHeights,
+        terrainData =
+          base.terrainData!!.copy(
+            heightMapFt = flatHeights,
+            minHeightFt = 10f,
+            maxHeightFt = 10f,
+          ),
+      )
+    val profile = TruckPhysicsProfile.fromSpec(null)
+
+    // 1. Resting flat ground stays settled with zero explosion or sinking
+    var parked = TruckDrivePhysics.initialStateForTrack(track)
+    repeat(60) {
+      parked = TruckDrivePhysics.step(parked, TruckDriveInput(), profile, track, 1f / 30f)
+    }
+    assertEquals(0f, parked.speedFtPerSec, 0.5f)
+    assertEquals(0f, parked.pitchDeg, 0.5f)
+    assertEquals(0f, parked.rollDeg, 0.5f)
+    assertTrue("Resting truck should not sink through terrain", abs(parked.verticalPosFt) < 0.25f)
+
+    // 2. Hard throttle from stop causes genuine 6-DOF nose-up squat (pitchDeg > 0)
+    var accel = TruckDrivePhysics.initialStateForTrack(track)
+    var maxSquatPitch = Float.NEGATIVE_INFINITY
+    repeat(20) {
+      accel = TruckDrivePhysics.step(accel, TruckDriveInput(throttle = 1f), profile, track, 1f / 30f)
+      if (accel.pitchDeg > maxSquatPitch) maxSquatPitch = accel.pitchDeg
+    }
+    assertTrue("Hard throttle should accelerate forward (speed=${accel.speedFtPerSec})", accel.speedFtPerSec > 10f)
+    assertTrue("Hard throttle should squat rear / lift nose (maxPitch=$maxSquatPitch)", maxSquatPitch > 0.2f)
+
+    // 3. Hard braking causes genuine 6-DOF nose dive (pitchDeg < 0) and deceleration
+    val preBrakeSpeed = accel.speedFtPerSec
+    var braked = accel
+    var minDivePitch = Float.POSITIVE_INFINITY
+    repeat(15) {
+      braked = TruckDrivePhysics.step(braked, TruckDriveInput(brakeReverse = 1f), profile, track, 1f / 30f)
+      if (braked.pitchDeg < minDivePitch) minDivePitch = braked.pitchDeg
+    }
+    assertTrue("Braking must reduce speed (pre=$preBrakeSpeed post=${braked.speedFtPerSec})", braked.speedFtPerSec < preBrakeSpeed)
+    assertTrue("Hard braking should dive nose downward (minPitch=$minDivePitch)", minDivePitch < -0.2f)
+
+    // 4. Hard right steering at speed turns clockwise (+headingDeg), induces real lateral slip & body roll
+    var turn = TruckDrivePhysics.initialStateForTrack(track)
+    repeat(25) {
+      turn = TruckDrivePhysics.step(turn, TruckDriveInput(throttle = 1f), profile, track, 1f / 30f)
+    }
+    var maxRoll = Float.NEGATIVE_INFINITY
+    var maxLatSlip = 0f
+    repeat(20) {
+      turn = TruckDrivePhysics.step(turn, TruckDriveInput(throttle = 0.6f, steer = 1f), profile, track, 1f / 30f)
+      if (turn.rollDeg > maxRoll) maxRoll = turn.rollDeg
+      if (abs(turn.bodyVelX) > maxLatSlip) maxLatSlip = abs(turn.bodyVelX)
+    }
+    assertTrue("Right steer must turn clockwise (+headingDeg=${turn.headingDeg})", turn.headingDeg > 3f)
+    assertTrue("Right steer must lean roof left / lift right side (+rollDeg=$maxRoll)", maxRoll > 0.2f)
+    assertTrue("High-speed turning must produce real 6-DOF lateral slip (maxBodyVelX=$maxLatSlip)", maxLatSlip > 0.05f)
+  }
+
+  @Test
+  fun simC_6dof_airborneDropAndLandingRebound() {
+    val track = makeSyntheticTrack(gridSize = 16)
+    val profile = TruckPhysicsProfile.fromSpec(null)
+    val groundY = TerrainSplineProcessor.sampleSubdividedHeightFt(track.terrainData!!, 8f, 8f)
+    val resting =
+      SimVehicleRigidBody.createRestingState(
+        profile = profile,
+        groundCenterFt = groundY,
+        headingDeg = 0f,
+        terrainPitchDeg = 0f,
+        terrainRollDeg = 0f,
+      )
+    // Start 6 feet in the air
+    var st =
+      TruckDrivePhysics.initialStateForTrack(track).copy(
+        rigidBody = resting.copy(wPosY = resting.wPosY + 6.0f),
+        verticalPosFt = 6.0f,
+        isAirborne = true,
+      )
+    // Early steps must be airborne and falling under gravity
+    repeat(6) {
+      st = TruckDrivePhysics.step(st, TruckDriveInput(), profile, track, 1f / 30f)
+    }
+    assertTrue("Truck dropped from 6 ft should still be airborne after 0.2s", st.isAirborne)
+    assertTrue("Gravity should accelerate truck downward (vy=${st.verticalVelFtPerSec})", st.verticalVelFtPerSec < -2f)
+
+    // After 1.5s total it should land and settle smoothly onto its suspension
+    repeat(39) {
+      st = TruckDrivePhysics.step(st, TruckDriveInput(), profile, track, 1f / 30f)
+    }
+    assertFalse("Truck should have landed after 1.5s", st.isAirborne)
+    assertTrue("Truck should settle near ground (y=${st.verticalPosFt})", abs(st.verticalPosFt) < 1.0f)
+    assertTrue("All values must remain finite", st.verticalPosFt.isFinite() && st.pitchDeg.isFinite() && st.rollDeg.isFinite())
+  }
 }
+

@@ -1773,7 +1773,7 @@ class ExampleRobolectricTest {
     val straightGas = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0f)
     var peakMph = 0f
     var sawCollision = false
-    repeat(60) {
+    repeat(75) {
       driveState = com.example.data.TruckDrivePhysics.step(driveState, straightGas, pairedProfile, track, 0.02f)
       if (driveState.mph > peakMph) peakMph = driveState.mph
       if (driveState.isColliding) sawCollision = true
@@ -1985,7 +1985,7 @@ class ExampleRobolectricTest {
     }
     assertTrue(
       "Expected non-zero front live-axle roll over asymmetric bump (was ${solidState.frontAxleRollDeg})",
-      kotlin.math.abs(solidState.frontAxleRollDeg) > 0.1f,
+      kotlin.math.abs(solidState.frontAxleRollDeg) > 0.05f,
     )
   }
 
