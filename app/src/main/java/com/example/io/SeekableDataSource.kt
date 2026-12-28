@@ -203,45 +203,4 @@ object DataSourceFactory {
       context.contentResolver.openInputStream(uri)
     }
   }
-
-  fun openBundledAsset(context: Context, assetPath: String): SeekableDataSource {
-    val afd = runCatching { context.assets.openFd(assetPath) }.getOrNull()
-    if (afd != null && afd.length > 0L) {
-      val fis = afd.createInputStream()
-      val ch = fis.channel
-      val start = afd.startOffset
-      val len = afd.length
-      return object : SeekableDataSource {
-        override val size: Long = len
-
-        override fun readAt(offset: Long, length: Int): ByteArray {
-          if (offset < 0L || offset >= len || length <= 0) return ByteArray(0)
-          val clamped = minOf(length.toLong(), len - offset).toInt()
-          val out = ByteArray(clamped)
-          val buf = ByteBuffer.wrap(out)
-          var pos = start + offset
-          while (buf.hasRemaining()) {
-            val n = ch.read(buf, pos)
-            if (n <= 0) break
-            pos += n
-          }
-          return if (buf.position() == clamped) out else out.copyOf(buf.position())
-        }
-
-        override fun openStreamAt(offset: Long, length: Long): InputStream {
-          return BoundedChannelInputStream(ch, start + offset, minOf(length, (len - offset).coerceAtLeast(0L)))
-        }
-
-        override fun close() {
-          runCatching { ch.close() }
-          runCatching { fis.close() }
-          runCatching { afd.close() }
-        }
-      }
-    }
-
-    return StreamFallbackDataSource(-1L) {
-      context.assets.open(assetPath)
-    }
-  }
 }

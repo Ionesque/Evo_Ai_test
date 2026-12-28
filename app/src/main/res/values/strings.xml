@@ -9,7 +9,6 @@
     <string name="nav_textures">Textures</string>
     <string name="nav_audio">Audio</string>
     <string name="nav_inspector">Source</string>
-    <string name="action_open_folder">Open Game Folder</string>
+    <string name="action_open_folder">Select Home Folder</string>
     <string name="action_open_files">Import Files / POD</string>
-    <string name="action_load_demo">Load Heritage Demo</string>
 </resources>

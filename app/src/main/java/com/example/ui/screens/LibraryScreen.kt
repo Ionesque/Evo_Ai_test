@@ -94,7 +94,6 @@ fun LibraryScreen(
   uiState: EvoStudioUiState,
   onOpenFolder: () -> Unit,
   onImportFiles: () -> Unit,
-  onLoadDemo: () -> Unit,
   onSelectCategory: (AssetFilterCategory) -> Unit,
   onSearchChange: (String) -> Unit,
   onOpenAsset: (EvoAssetItem) -> Unit,
@@ -126,9 +125,7 @@ fun LibraryScreen(
           podFilter == null ||
             (item.type != EvoAssetType.ARCHIVE_POD &&
               (item.id.startsWith("${podFilter.id}:") ||
-                item.relativePath.startsWith("${podFilter.sourceLabel}/", ignoreCase = true) ||
-                (podFilter.id.startsWith("demo_pod:") &&
-                  item.relativePath.startsWith("${podFilter.archive.name}/", ignoreCase = true))))
+                item.relativePath.startsWith("${podFilter.sourceLabel}/", ignoreCase = true)))
 
         val matchesCategory =
           when (uiState.selectedCategory) {
@@ -157,16 +154,16 @@ fun LibraryScreen(
     }
 
   LazyColumn(
-    modifier = modifier.fillMaxSize(),
+    modifier = modifier.fillMaxSize().testTag("library_lazy_column"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     item {
       HeroBannerCard(
         workspaceLabel = uiState.workspaceLabel,
+        hasHomeFolder = uiState.hasHomeFolder,
         onOpenFolder = onOpenFolder,
         onImportFiles = onImportFiles,
-        onLoadDemo = onLoadDemo,
         onShowAccessHelp = { showAccessHelp = true },
       )
     }
@@ -189,11 +186,12 @@ fun LibraryScreen(
         OutlinedTextField(
           value = uiState.searchQuery,
           onValueChange = onSearchChange,
-          placeholder = { Text("Filter SMF, LVL, RAW, WAV, POD...") },
+          enabled = uiState.hasHomeFolder,
+          placeholder = { Text("Filter SMF, BIN, SIT, LVL, RAW, WAV, POD...") },
           leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search assets") },
           trailingIcon = {
             if (uiState.searchQuery.isNotEmpty()) {
-              IconButton(onClick = { onSearchChange("") }) {
+              IconButton(onClick = { onSearchChange("") }, enabled = uiState.hasHomeFolder) {
                 Icon(Icons.Default.Clear, contentDescription = "Clear search")
               }
             }
@@ -204,6 +202,7 @@ fun LibraryScreen(
         )
         FilterChip(
           selected = uiState.isSelectionMode,
+          enabled = uiState.hasHomeFolder,
           onClick = onToggleSelectionMode,
           leadingIcon = {
             Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -249,6 +248,7 @@ fun LibraryScreen(
           val selected = category == uiState.selectedCategory
           FilterChip(
             selected = selected,
+            enabled = uiState.hasHomeFolder,
             onClick = { onSelectCategory(category) },
             label = { Text(category.label) },
             colors =
@@ -310,7 +310,10 @@ fun LibraryScreen(
 
     if (filteredItems.isEmpty() && !uiState.isLoading) {
       item {
-        EmptyLibraryCard(onOpenFolder = onOpenFolder, onLoadDemo = onLoadDemo)
+        EmptyLibraryCard(
+          hasHomeFolder = uiState.hasHomeFolder,
+          onOpenFolder = onOpenFolder,
+        )
       }
     } else {
       items(filteredItems, key = { it.id }) { item ->
@@ -514,7 +517,7 @@ private fun AccessGuideDialog(
           color = TrailAmber,
         )
         Text(
-          text = "Copy your 4x4 Evolution Demo folder to Android Downloads or internal storage, tap 'Game Folder', and press 'Use this folder' -> 'Allow'. Android grants direct access to all .POD files inside.",
+          text = "Copy your 4x4 Evolution Build 5 Beta Demo folder to Android Downloads or internal storage, tap 'Select Home Folder', and press 'Use this folder' -> 'Allow'. Android grants direct access to all .POD files inside.",
           style = MaterialTheme.typography.bodyMedium,
         )
         Text(
@@ -552,9 +555,9 @@ private fun AccessGuideDialog(
 @Composable
 private fun HeroBannerCard(
   workspaceLabel: String,
+  hasHomeFolder: Boolean,
   onOpenFolder: () -> Unit,
   onImportFiles: () -> Unit,
-  onLoadDemo: () -> Unit,
   onShowAccessHelp: () -> Unit,
 ) {
   val previewPainter =
@@ -610,7 +613,7 @@ private fun HeroBannerCard(
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Plain-text SMF models, LVL tracks, uncompressed RAW/ACT/TGA textures, WAV/PCM audio & POD1-POD5 extraction.",
+            text = "Only compatible with the 4x4 Evolution Build 5 Beta Demo. Supports .SMF/.BIN models, .SIT/.LVL tracks, .TRK trucks, RAW/ACT/OPA/BMP/TGA textures, WAV/PCM audio & .POD archives.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -628,10 +631,11 @@ private fun HeroBannerCard(
         ) {
           Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Game Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("Home Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         OutlinedButton(
           onClick = onImportFiles,
+          enabled = hasHomeFolder,
           modifier = Modifier.weight(1f).testTag("import_files_button"),
         ) {
           Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -647,6 +651,7 @@ private fun HeroBannerCard(
       ) {
         OutlinedButton(
           onClick = onShowAccessHelp,
+          enabled = hasHomeFolder,
           contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
           modifier = Modifier.testTag("access_help_button"),
         ) {
@@ -655,14 +660,17 @@ private fun HeroBannerCard(
           Text("Access Help", style = MaterialTheme.typography.labelMedium)
         }
         Spacer(Modifier.weight(1f))
-        OutlinedButton(
-          onClick = onLoadDemo,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          modifier = Modifier.testTag("reload_demo_button"),
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          shape = RoundedCornerShape(6.dp),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-          Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("Demo Pack", style = MaterialTheme.typography.labelMedium)
+          Text(
+            text = "Build 5 Beta Demo Only",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("build5_compat_badge"),
+          )
         }
       }
     }
@@ -726,19 +734,6 @@ private fun AssetRowCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
           )
-          if (item.isDemo) {
-            Surface(
-              color = MaterialTheme.colorScheme.surfaceContainerHigh,
-              shape = RoundedCornerShape(4.dp),
-            ) {
-              Text(
-                text = "DEMO",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-              )
-            }
-          }
         }
         Text(
           text = item.relativePath,
@@ -772,12 +767,15 @@ private fun AssetRowCard(
 }
 
 @Composable
-private fun EmptyLibraryCard(onOpenFolder: () -> Unit, onLoadDemo: () -> Unit) {
+private fun EmptyLibraryCard(
+  hasHomeFolder: Boolean,
+  onOpenFolder: () -> Unit,
+) {
   Card(
     shape = MaterialTheme.shapes.large,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxWidth().testTag("empty_library_card"),
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -790,15 +788,28 @@ private fun EmptyLibraryCard(onOpenFolder: () -> Unit, onLoadDemo: () -> Unit) {
         tint = TrailAmber,
         modifier = Modifier.size(40.dp),
       )
-      Text("No matching 4x4 Evolution files", style = MaterialTheme.typography.titleLarge)
       Text(
-        text = "Select your extracted 4x4 Evolution folder or .POD archive, or load the bundled format demo.",
+        text = if (hasHomeFolder) "No matching 4x4 Evolution files" else "Select Your Build 5 Beta Demo Folder",
+        style = MaterialTheme.typography.titleLarge,
+      )
+      Text(
+        text =
+          if (hasHomeFolder) {
+            "No files matched your active filter. Try another category or search term."
+          } else {
+            "Only compatible with the 4x4 Evolution Build 5 Beta Demo. Copy your extracted game folder to device storage and select it below to unlock all tools and tabs."
+          },
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button(onClick = onOpenFolder) { Text("Open Folder") }
-        OutlinedButton(onClick = onLoadDemo) { Text("Load Demo") }
+      Button(
+        onClick = onOpenFolder,
+        colors = ButtonDefaults.buttonColors(containerColor = TrailAmber),
+        modifier = Modifier.testTag("empty_select_home_folder_button"),
+      ) {
+        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Select Home Folder")
       }
     }
   }

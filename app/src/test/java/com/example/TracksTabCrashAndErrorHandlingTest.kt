@@ -3,10 +3,13 @@ package com.example
 import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.EvoContentRepository
 import com.example.model.AssetSource
@@ -47,12 +50,13 @@ class TracksTabCrashAndErrorHandlingTest {
   @get:Rule val composeTestRule = createComposeRule()
 
   @Test
-  fun `navigate to Tracks tab with no files loaded renders empty state without crashing`() {
+  fun `launch without home folder shows Build 5 Beta Demo notice and disables all other options`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
-    val vm = EvoStudioViewModel(app, autoLoadDemo = false)
+    val vm = EvoStudioViewModel(app)
     ShadowLooper.idleMainLooper()
 
-    assertTrue("Expected empty catalog when autoLoadDemo = false", vm.uiState.value.catalog.isEmpty())
+    assertFalse("Expected hasHomeFolder = false on fresh launch", vm.uiState.value.hasHomeFolder)
+    assertTrue("Expected empty catalog without Heritage Demo", vm.uiState.value.catalog.isEmpty())
     assertNull("Expected null activeTrack when no files are loaded", vm.uiState.value.activeTrack)
 
     composeTestRule.setContent {
@@ -62,12 +66,28 @@ class TracksTabCrashAndErrorHandlingTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithTag("nav_tracks").performClick()
-    composeTestRule.waitForIdle()
+    // Home Folder selection and Archive tab remain enabled; compatibility notice is shown
+    composeTestRule.onNodeWithTag("open_folder_button").assertIsEnabled()
+    composeTestRule.onNodeWithTag("nav_library").assertIsEnabled()
+    composeTestRule.onNodeWithTag("build5_compat_badge").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("tracks_empty_card").assertIsDisplayed()
-    composeTestRule.onNodeWithText("No Tracks Loaded").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("tracks_import_button").assertIsDisplayed()
+    // All other controls and tabs are disabled until a home folder is selected
+    composeTestRule.onNodeWithTag("import_files_button").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("access_help_button").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("asset_search_input").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("toggle_select_mode_chip").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_tracks").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_trucks").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_drive").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_viewport").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_parts").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_textures").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_audio").assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("nav_inspector").assertIsNotEnabled()
+
+    // Scroll to verify empty library card copy is shown below controls
+    composeTestRule.onNodeWithTag("library_lazy_column").performScrollToNode(hasTestTag("empty_library_card"))
+    composeTestRule.onNodeWithTag("empty_library_card").assertIsDisplayed()
   }
 
   @Test

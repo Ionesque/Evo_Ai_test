@@ -13,9 +13,9 @@ import kotlin.math.sqrt
 
 /**
  * Parses 4x4 Evolution plain-text 3D models (.SMF - Simple Model Format),
- * including Build 5 Demo / Nocturne / MTM2 plain-text SMF dialects
+ * including Build 5 Demo C3DModel and plain-text SMF dialects
  * (per-face UVs, unlabeled vertex/face counts, indexed lines "0: ...", quads,
- * 1-based face indices, separate UV/normal lists), and Wavefront .OBJ fallbacks.
+ * 1-based face indices, and separate UV/normal lists).
  */
 object SmfModelParser {
 
@@ -33,40 +33,13 @@ object SmfModelParser {
     }
 
     val parsed =
-      when {
-        cleanedLines[0].equals("C3DModel", ignoreCase = true) ->
-          parseC3DModel(fileName, cleanedLines)
-        fileName.endsWith(".obj", ignoreCase = true) ||
-          (cleanedLines.any { it.startsWith("v ") || it.startsWith("vn ") || it.startsWith("f ") } &&
-            !containsSmfKeywords(cleanedLines)) ->
-          parseObj(fileName, cleanedLines)
-        else ->
-          parseSmf(fileName, cleanedLines)
+      if (cleanedLines[0].equals("C3DModel", ignoreCase = true)) {
+        parseC3DModel(fileName, cleanedLines)
+      } else {
+        parseSmf(fileName, cleanedLines)
       }
 
     return finalizeBoundsAndNormals(parsed)
-  }
-
-  private fun containsSmfKeywords(lines: List<String>): Boolean {
-    return lines.any { line ->
-      val lower = line.lowercase()
-      lower.startsWith("numverts") ||
-        lower.startsWith("numvertices") ||
-        lower.startsWith("verts") ||
-        lower.startsWith("vertexcount") ||
-        lower.startsWith("vertexlist") ||
-        lower.startsWith("numfaces") ||
-        lower.startsWith("numtris") ||
-        lower.startsWith("numpolys") ||
-        lower.startsWith("tris") ||
-        lower.startsWith("faces") ||
-        lower.startsWith("polys") ||
-        lower.startsWith("trilist") ||
-        lower.startsWith("smf") ||
-        lower.startsWith("c3dmodel") ||
-        lower.startsWith("part ") ||
-        lower.startsWith("submodel")
-    }
   }
 
   /**
@@ -724,94 +697,6 @@ object SmfModelParser {
     return false
   }
 
-  private fun parseObj(fileName: String, lines: List<String>): EvoModel3D {
-    val positions = mutableListOf<Vec3>()
-    val normals = mutableListOf<Vec3>()
-    val uvs = mutableListOf<Pair<Float, Float>>()
-    val outVerts = mutableListOf<EvoVertex>()
-    val outFaces = mutableListOf<EvoFace>()
-    val textureRefs = mutableListOf<String>()
-    val vertLookup = HashMap<String, Int>()
-
-    for (line in lines) {
-      val tokens = line.split(Regex("\\s+"))
-      when (tokens[0]) {
-        "v" -> {
-          if (tokens.size >= 4) {
-            positions +=
-              Vec3(
-                tokens[1].toFloatOrNull() ?: 0f,
-                tokens[2].toFloatOrNull() ?: 0f,
-                tokens[3].toFloatOrNull() ?: 0f,
-              )
-          }
-        }
-        "vn" -> {
-          if (tokens.size >= 4) {
-            normals +=
-              Vec3(
-                tokens[1].toFloatOrNull() ?: 0f,
-                tokens[2].toFloatOrNull() ?: 1f,
-                tokens[3].toFloatOrNull() ?: 0f,
-              )
-          }
-        }
-        "vt" -> {
-          if (tokens.size >= 3) {
-            uvs += (tokens[1].toFloatOrNull() ?: 0f) to (tokens[2].toFloatOrNull() ?: 0f)
-          }
-        }
-        "usemtl" -> {
-          val mat = tokens.drop(1).joinToString(" ")
-          if (mat.isNotEmpty() && mat !in textureRefs) textureRefs += mat
-        }
-        "f" -> {
-          val indices =
-            tokens.drop(1).mapNotNull { tok ->
-              vertLookup.getOrPut(tok) {
-                val parts = tok.split('/')
-                val vi = (parts.getOrNull(0)?.toIntOrNull() ?: 1).let { if (it < 0) positions.size + it else it - 1 }
-                val ti = parts.getOrNull(1)?.toIntOrNull()?.let { if (it < 0) uvs.size + it else it - 1 }
-                val ni = parts.getOrNull(2)?.toIntOrNull()?.let { if (it < 0) normals.size + it else it - 1 }
-                val p = positions.getOrElse(vi) { Vec3(0f, 0f, 0f) }
-                val uv = if (ti != null) uvs.getOrElse(ti) { 0f to 0f } else (0f to 0f)
-                val n = if (ni != null) normals.getOrElse(ni) { Vec3(0f, 0f, 0f) } else Vec3(0f, 0f, 0f)
-                outVerts += EvoVertex(p.x, p.y, p.z, n.x, n.y, n.z, uv.first, uv.second)
-                outVerts.size - 1
-              }
-            }
-          for (k in 1 until indices.size - 1) {
-            outFaces += EvoFace(indices[0], indices[k], indices[k + 1])
-          }
-        }
-      }
-    }
-
-    val subMesh =
-      if (outVerts.isNotEmpty() && outFaces.isNotEmpty()) {
-        listOf(
-          EvoSubMesh(
-            name = fileName.substringBeforeLast('.'),
-            textureName = textureRefs.firstOrNull(),
-            vertices = outVerts,
-            faces = outFaces,
-          )
-        )
-      } else {
-        emptyList()
-      }
-
-    return EvoModel3D(
-      name = fileName,
-      formatLabel = "Wavefront OBJ",
-      subMeshes = subMesh,
-      textureRefs = textureRefs,
-      minBounds = Vec3(0f, 0f, 0f),
-      maxBounds = Vec3(0f, 0f, 0f),
-      rawSummary = "OBJ plain-text mesh",
-    )
-  }
-
   private fun parseVertexTokens(tokens: List<String>): EvoVertex? {
     val nums = tokens.mapNotNull { it.toFloatOrNull()?.takeIf(Float::isFinite) }
     return when {
@@ -911,10 +796,7 @@ object SmfModelParser {
       if (
         clean.endsWith(".raw", true) ||
           clean.endsWith(".tga", true) ||
-          clean.endsWith(".bmp", true) ||
-          clean.endsWith(".tif", true) ||
-          clean.endsWith(".png", true) ||
-          clean.endsWith(".jpg", true)
+          clean.endsWith(".bmp", true)
       ) {
         return clean
       }

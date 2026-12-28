@@ -1,168 +1,20 @@
 package com.example.parser
 
 import com.example.model.EngineAspiration
-import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.SlipDiffType
 import com.example.model.SpringType
 import com.example.model.SuspensionType
-import com.example.model.TrackPlacedObject
-import com.example.model.TrackWaypoint
 import com.example.model.TransferCaseType
 import com.example.model.TruckLightDef
 import com.example.model.TruckPaintColor
 import com.example.model.TruckWheelMount
 import com.example.model.Vec3
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
- * Parses 4x4 Evolution plain-text track/level files (.LVL, .SIT, .SCN)
- * and truck definition files (.TRK, .TXT).
+ * Parses 4x4 Evolution Build 5 paired-line truck definition files (.TRK).
  */
 object TrackAndTruckParser {
-
-  fun parseTrack(
-    fileName: String,
-    text: String,
-    heightmapBytes: ByteArray? = null,
-  ): EvoTrackData {
-    var trackName = fileName.substringBeforeLast('.')
-    var heightmapName: String? = null
-    var groundTextureName: String? = null
-    var skyboxName: String? = null
-    var sunColor: String? = null
-    var fogColor: String? = null
-    var fogDistance: Float? = null
-    var terrainScaleXZ = 4.0f
-    var terrainScaleY = 1.0f
-
-    val placedObjects = mutableListOf<TrackPlacedObject>()
-    val waypoints = mutableListOf<TrackWaypoint>()
-    val metadataPairs = mutableListOf<Pair<String, String>>()
-
-    val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-    var currentSection = ""
-
-    for (rawLine in lines) {
-      val line = rawLine.substringBefore("//").substringBefore(";").trim()
-      if (line.isEmpty()) continue
-
-      if (line.startsWith("[") && line.endsWith("]")) {
-        currentSection = line.removePrefix("[").removeSuffix("]").trim().lowercase()
-        continue
-      }
-
-      // Check key=value or key: value
-      val eqIdx = line.indexOf('=')
-      if (eqIdx > 0) {
-        val key = line.substring(0, eqIdx).trim()
-        val value = line.substring(eqIdx + 1).trim().trim('"', '\'')
-        val lowerKey = key.lowercase()
-
-        when (lowerKey) {
-          "trackname",
-          "name",
-          "title" -> if (currentSection.isEmpty() || currentSection == "track" || currentSection == "level") trackName = value
-          "heightmap",
-          "heightfile",
-          "terrainraw" -> heightmapName = value
-          "groundtexture",
-          "terraintexture",
-          "basetexture" -> groundTextureName = value
-          "skybox",
-          "skydome",
-          "skytexture" -> skyboxName = value
-          "suncolor",
-          "ambientcolor" -> sunColor = value
-          "fogcolor" -> fogColor = value
-          "fogdistance",
-          "fogfar" -> fogDistance = value.toFloatOrNull()
-          "terrainscalexz",
-          "cellsize",
-          "gridscale" -> terrainScaleXZ = value.toFloatOrNull() ?: terrainScaleXZ
-          "terrainscaley",
-          "heightscale",
-          "maxelevation" -> terrainScaleY = value.toFloatOrNull() ?: terrainScaleY
-          "addmodel",
-          "object",
-          "prop" -> parsePlacedObject(value)?.let { placedObjects += it }
-          "waypoint",
-          "checkpoint",
-          "racepoint" -> {
-            val nums = value.split(Regex("[,\\s]+")).mapNotNull { it.toFloatOrNull() }
-            if (nums.size >= 3) {
-              waypoints += TrackWaypoint(waypoints.size + 1, nums[0], nums[1], nums[2])
-            }
-          }
-        }
-        metadataPairs += key to value
-        continue
-      }
-
-      // Space-separated TRI SIT/LVL directives
-      val tokens = line.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
-      if (tokens.isEmpty()) continue
-      val directive = tokens[0].lowercase()
-
-      when (directive) {
-        "trackname",
-        "levelname" -> trackName = tokens.drop(1).joinToString(" ").trim('"', '\'')
-        "heightmap",
-        "heightfile" -> heightmapName = tokens.getOrNull(1)?.trim('"', '\'')
-        "groundtexture",
-        "terraintexture" -> groundTextureName = tokens.getOrNull(1)?.trim('"', '\'')
-        "skybox",
-        "skydome" -> skyboxName = tokens.getOrNull(1)?.trim('"', '\'')
-        "addmodel",
-        "model" -> {
-          parsePlacedObject(tokens.drop(1).joinToString(" "))?.let { placedObjects += it }
-        }
-        "waypoint",
-        "checkpoint",
-        "wp" -> {
-          val nums = tokens.drop(1).mapNotNull { it.toFloatOrNull() }
-          if (nums.size >= 3) {
-            waypoints += TrackWaypoint(waypoints.size + 1, nums[0], nums[1], nums[2])
-          }
-        }
-        else -> {
-          // If inside [WayPoints] or [ModelList]
-          if (currentSection.contains("waypoint") || currentSection.contains("path")) {
-            val nums = tokens.mapNotNull { it.toFloatOrNull() }
-            if (nums.size >= 3) {
-              waypoints += TrackWaypoint(waypoints.size + 1, nums[0], nums[1], nums[2])
-            }
-          } else if (currentSection.contains("model") || currentSection.contains("object")) {
-            parsePlacedObject(line)?.let { placedObjects += it }
-          }
-        }
-      }
-    }
-
-    val (gridSize, heights, hasRealHeightmap) = buildTerrainGrid(heightmapBytes, waypoints)
-
-    return EvoTrackData(
-      name = trackName,
-      formatLabel = "4x4 Evo Track Definition (.${fileName.substringAfterLast('.', "LVL").uppercase()})",
-      heightmapName = heightmapName,
-      groundTextureName = groundTextureName,
-      skyboxName = skyboxName,
-      sunColor = sunColor,
-      fogColor = fogColor,
-      fogDistance = fogDistance,
-      terrainGridSize = gridSize,
-      terrainScaleXZ = terrainScaleXZ,
-      terrainScaleY = terrainScaleY,
-      heights = heights,
-      hasRealHeightmap = hasRealHeightmap,
-      placedObjects = placedObjects,
-      waypoints = waypoints,
-      metadataPairs = metadataPairs,
-    )
-  }
 
   fun parseTruckSpec(fileName: String, text: String): EvoTruckSpec {
     val lines =
@@ -170,33 +22,10 @@ object TrackAndTruckParser {
         .removePrefix("\uFEFF")
         .lineSequence()
         .map { it.substringBefore("//").substringBefore(";").trim() }
-        .filter { it.isNotEmpty() && !(it.startsWith("[") && it.endsWith("]")) }
+        .filter { it.isNotEmpty() }
         .toList()
 
-    // Detect whether this is a TRI paired-line .TRK file (key on line N, value on line N+1)
-    // vs a legacy single-line key=value / key value file.
-    val isPairedLineTrk =
-      lines.any {
-        val lower = it.lowercase()
-        lower == "truckmodelbasename" ||
-          lower == "tiremodelbasename" ||
-          lower == "truckname" ||
-          lower == "version" ||
-          lower == "faxle.rtire.static_bpos" ||
-          lower == "whipantenna.bpos" ||
-          lower == "faxle.slipdifftype" ||
-          lower == "xm.lowxferratio" ||
-          lower == "xm.xfrlowratio" ||
-          lower == "xm.type" ||
-          lower == "eng.aspiration" ||
-          lower == "colorlist[]"
-      }
-
-    return if (isPairedLineTrk) {
-      parsePairedTrk(fileName, lines)
-    } else {
-      parseLegacySingleLineTrk(fileName, lines)
-    }
+    return parsePairedTrk(fileName, lines)
   }
 
   private fun parsePairedTrk(fileName: String, lines: List<String>): EvoTruckSpec {
@@ -523,122 +352,6 @@ object TrackAndTruckParser {
     )
   }
 
-  private fun parseLegacySingleLineTrk(fileName: String, lines: List<String>): EvoTruckSpec {
-    var truckName = fileName.substringBeforeLast('.')
-    var hp: Float? = null
-    var torque: Float? = null
-    var dryWeight: Float? = null
-    var redlineRpm = 5800f
-    var finalDrive = 4.10f
-    var springRate = 420f
-    var suspTravelFt = 1.2f
-    var driveTypeCode = 1
-    var xmTypeOverride: TransferCaseType? = null
-    var frontSlipDiffType = SlipDiffType.OPEN
-    var rearSlipDiffType = SlipDiffType.OPEN
-    var aspiration = EngineAspiration.NATURALLY_ASPIRATED
-    var lowRangeRatio = 2.12f
-    var gearRatios: List<Float> = emptyList()
-    var modelRef: String? = null
-    var tireRef: String? = null
-    var frontSuspType = SuspensionType.INDEPENDENT
-    var rearSuspType = SuspensionType.INDEPENDENT
-    var frontSpringType = SpringType.COIL_OVER_SHOCK
-    var rearSpringType = SpringType.COIL_OVER_SHOCK
-    var driverHeadPos: Vec3? = null
-    var whipAntennaPos: Vec3? = null
-    val specs = mutableListOf<Pair<String, String>>()
-
-    lines.forEach { line ->
-      val eqIdx = line.indexOf('=')
-      val key: String
-      val value: String
-      if (eqIdx > 0) {
-        key = line.substring(0, eqIdx).trim()
-        value = line.substring(eqIdx + 1).trim().trim('"', '\'')
-      } else {
-        val parts = line.split(Regex("\\s+"), limit = 2)
-        if (parts.size < 2) return@forEach
-        key = parts[0].trim()
-        value = parts[1].trim().trim('"', '\'')
-      }
-
-      val lower = key.lowercase()
-      when (lower) {
-        "truckname", "name", "vehicle_name" -> truckName = value
-        "bodymodel", "model", "chassismodel", "truckmodelbasename" -> modelRef = value
-        "tiremodel", "wheelmodel", "tiremodelbasename" -> tireRef = value
-        "horsepower", "maxhp", "eng.maxhp" -> hp = value.toFloatOrNull() ?: hp
-        "torqueftlbs", "torque", "maxtorque", "eng.maxtorque" -> torque = value.toFloatOrNull() ?: torque
-        "dryweight", "dry_weight", "weight" -> dryWeight = value.toFloatOrNull() ?: dryWeight
-        "redlinerpm", "redline", "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
-        "finaldrive", "xm.final_drive" -> finalDrive = value.toFloatOrNull() ?: finalDrive
-        "xm.lowxferratio", "xm.xfrlowratio", "lowxferratio", "lowrangeratio" ->
-          lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
-        "springrate", "spring_rate" -> springRate = value.toFloatOrNull() ?: springRate
-        "suspensiontravel" -> {
-          val raw = value.toFloatOrNull()
-          if (raw != null) suspTravelFt = if (raw > 4f) raw / 12f else raw
-        }
-        "drivetype", "drive_type" -> {
-          driveTypeCode = value.toIntOrNull()
-            ?: if (value.contains("2WD", ignoreCase = true) || value.contains("RWD", ignoreCase = true)) 0 else 1
-        }
-        "xm.type" -> xmTypeOverride = TransferCaseType.fromCode(value.toIntOrNull())
-        "faxle.slipdifftype" -> frontSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
-        "raxle.slipdifftype" -> rearSlipDiffType = SlipDiffType.fromCode(value.toIntOrNull())
-        "eng.aspiration" -> aspiration = EngineAspiration.fromCode(value.toIntOrNull())
-        "gearratios", "gear_ratios" -> {
-          val forward = parseFloatList(value)
-          if (forward.isNotEmpty()) {
-            // Normalize into TRI layout [P, R, N, 1, 2, ...]
-            gearRatios = listOf(0f, -(forward.first() * 1.02f), 0f) + forward
-          }
-        }
-        "frontsusptype" -> frontSuspType = SuspensionType.fromCode(value.toIntOrNull())
-        "rearsusptype" -> rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
-        "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
-        "rearsuspspringtype" -> rearSpringType = SpringType.fromCode(value.toIntOrNull())
-        "driverhead.initbpos" -> parseFloatTupleVec(value)?.let { driverHeadPos = it }
-        "whipantenna.bpos" -> parseFloatTupleVec(value)?.let { whipAntennaPos = it }
-      }
-      specs += key to value
-    }
-
-    val resolvedTransferCase =
-      xmTypeOverride ?: if (driveTypeCode == 0) TransferCaseType.TWO_WD else TransferCaseType.PART_TIME_4WD
-
-    return EvoTruckSpec(
-      name = truckName,
-      horsepower = hp,
-      torque = torque,
-      dryWeight = dryWeight,
-      driveTypeCode = driveTypeCode,
-      transferCaseType = resolvedTransferCase,
-      frontSlipDiffType = frontSlipDiffType,
-      rearSlipDiffType = rearSlipDiffType,
-      aspiration = aspiration,
-      gearRatios = gearRatios,
-      finalDriveRatio = finalDrive,
-      lowRangeRatio = lowRangeRatio,
-      frontSpringRate = springRate,
-      rearSpringRate = springRate,
-      maxCompressionFt = suspTravelFt,
-      redlineRpm = redlineRpm,
-      upshiftRpm = (redlineRpm * 0.84f).coerceAtLeast(3200f),
-      downshiftRpm = (redlineRpm * 0.36f).coerceAtLeast(1600f),
-      modelRef = modelRef,
-      tireModelRef = tireRef,
-      frontSuspType = frontSuspType,
-      rearSuspType = rearSuspType,
-      frontSuspSpringType = frontSpringType,
-      rearSuspSpringType = rearSpringType,
-      driverHeadPos = driverHeadPos,
-      whipAntennaPos = whipAntennaPos,
-      specs = specs,
-    )
-  }
-
   private val LIGHT_FIELD_REGEX = Regex("^light\\s+(\\d+)\\s+(.+)$")
 
   private class MutableLightBuilder(val index: Int) {
@@ -750,88 +463,5 @@ object TrackAndTruckParser {
   private fun parseFloatTupleVec(line: String): Vec3? {
     val nums = parseFloatList(line)
     return if (nums.size >= 3) Vec3(nums[0], nums[1], nums[2]) else null
-  }
-
-  private fun parsePlacedObject(spec: String): TrackPlacedObject? {
-    val tokens = spec.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
-    if (tokens.size < 4) return null
-    val modelName = tokens[0].trim('"', '\'')
-    val nums = tokens.drop(1).mapNotNull { it.toFloatOrNull() }
-    if (nums.size < 3) return null
-    return TrackPlacedObject(
-      modelName = modelName,
-      x = nums[0],
-      y = nums[1],
-      z = nums[2],
-      yawDeg = nums.getOrElse(3) { 0f },
-      pitchDeg = nums.getOrElse(4) { 0f },
-      rollDeg = nums.getOrElse(5) { 0f },
-      scale = nums.getOrElse(6) { 1f },
-    )
-  }
-
-  private fun buildTerrainGrid(
-    heightmapBytes: ByteArray?,
-    waypoints: List<TrackWaypoint>,
-  ): Triple<Int, FloatArray, Boolean> {
-    if (heightmapBytes != null && heightmapBytes.isNotEmpty()) {
-      // Check 8-bit square or 16-bit square heightmap
-      val len8 = heightmapBytes.size
-      val side8 = sqrt(len8.toDouble()).toInt()
-      if (side8 * side8 == len8 && side8 >= 8) {
-        val targetSide = minOf(side8, 64)
-        val step = side8 / targetSide
-        val out = FloatArray(targetSide * targetSide)
-        for (z in 0 until targetSide) {
-          for (x in 0 until targetSide) {
-            val rawByte = heightmapBytes[(z * step) * side8 + (x * step)].toInt() and 0xFF
-            out[z * targetSide + x] = rawByte / 255f
-          }
-        }
-        return Triple(targetSide, out, true)
-      }
-      val len16 = len8 / 2
-      val side16 = sqrt(len16.toDouble()).toInt()
-      if (side16 * side16 == len16 && side16 >= 8) {
-        val targetSide = minOf(side16, 64)
-        val step = side16 / targetSide
-        val out = FloatArray(targetSide * targetSide)
-        for (z in 0 until targetSide) {
-          for (x in 0 until targetSide) {
-            val idx = ((z * step) * side16 + (x * step)) * 2
-            val lo = heightmapBytes[idx].toInt() and 0xFF
-            val hi = heightmapBytes[idx + 1].toInt() and 0xFF
-            val sample = (hi shl 8) or lo
-            out[z * targetSide + x] = sample / 65535f
-          }
-        }
-        return Triple(targetSide, out, true)
-      }
-    }
-
-    // Fallback preview contour derived purely from track waypoints when .RAW heightmap isn't co-loaded
-    val grid = 36
-    val out = FloatArray(grid * grid)
-    val maxX = waypoints.maxOfOrNull { kotlin.math.abs(it.x) }?.coerceAtLeast(10f) ?: 50f
-    val maxZ = waypoints.maxOfOrNull { kotlin.math.abs(it.z) }?.coerceAtLeast(10f) ?: 50f
-    val maxY = waypoints.maxOfOrNull { it.y }?.coerceAtLeast(1f) ?: 10f
-
-    for (gz in 0 until grid) {
-      for (gx in 0 until grid) {
-        val nx = (gx / (grid - 1f)) * 2f - 1f
-        val nz = (gz / (grid - 1f)) * 2f - 1f
-        val wx = nx * maxX
-        val wz = nz * maxZ
-        var h = 0.18f + 0.12f * sin(nx * 3.1f) * cos(nz * 2.7f)
-        for (wp in waypoints) {
-          val dx = (wx - wp.x) / (maxX * 0.35f)
-          val dz = (wz - wp.z) / (maxZ * 0.35f)
-          val influence = exp(-(dx * dx + dz * dz))
-          h += influence * (wp.y / maxY) * 0.55f
-        }
-        out[gz * grid + gx] = h.coerceIn(0f, 1f)
-      }
-    }
-    return Triple(grid, out, false)
   }
 }

@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -215,6 +216,7 @@ fun Evo4x4StudioApp(
 
   fun navigateToTab(route: String) {
     if (uiState.isTrackLoading) return
+    if (route != EvoRoute.LIBRARY && !uiState.hasHomeFolder) return
     navController.navigate(route) {
       popUpTo(navController.graph.findStartDestination().id) {
         saveState = true
@@ -236,6 +238,7 @@ fun Evo4x4StudioApp(
           ScrollableEvoBottomBar(
             destinations = Destinations,
             currentRoute = currentRoute,
+            hasHomeFolder = uiState.hasHomeFolder,
             enabled = !uiState.isTrackLoading,
             onSelectRoute = { navigateToTab(it) },
           )
@@ -250,13 +253,17 @@ fun Evo4x4StudioApp(
           ) {
             Destinations.forEach { dest ->
               val label = stringResource(dest.labelRes)
+              val itemEnabled = !uiState.isTrackLoading && (dest.route == EvoRoute.LIBRARY || uiState.hasHomeFolder)
               NavigationRailItem(
                 selected = currentRoute == dest.route,
-                enabled = !uiState.isTrackLoading,
+                enabled = itemEnabled,
                 onClick = { navigateToTab(dest.route) },
                 icon = { Icon(dest.icon, contentDescription = label) },
                 label = { Text(label, maxLines = 1) },
-                modifier = Modifier.testTag("nav_${dest.route}"),
+                modifier =
+                  Modifier
+                    .alpha(if (itemEnabled) 1f else 0.38f)
+                    .testTag("nav_${dest.route}"),
               )
             }
           }
@@ -272,7 +279,6 @@ fun Evo4x4StudioApp(
                 uiState = uiState,
                 onOpenFolder = { folderLauncher.launch(null) },
                 onImportFiles = { filesLauncher.launch(arrayOf("*/*")) },
-                onLoadDemo = { viewModel.loadHeritageDemo() },
                 onSelectCategory = { viewModel.setCategory(it) },
                 onSearchChange = { viewModel.setSearchQuery(it) },
                 onOpenAsset = { item ->
@@ -467,6 +473,7 @@ fun Evo4x4StudioApp(
 private fun ScrollableEvoBottomBar(
   destinations: List<NavDestinationItem>,
   currentRoute: String,
+  hasHomeFolder: Boolean,
   enabled: Boolean,
   onSelectRoute: (String) -> Unit,
 ) {
@@ -492,6 +499,7 @@ private fun ScrollableEvoBottomBar(
       ) {
         destinations.forEach { dest ->
           val selected = currentRoute == dest.route
+          val itemEnabled = enabled && (dest.route == EvoRoute.LIBRARY || hasHomeFolder)
           val label = stringResource(dest.labelRes)
           Column(
             modifier =
@@ -501,7 +509,8 @@ private fun ScrollableEvoBottomBar(
                 )
                 .heightIn(min = 56.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = enabled) { onSelectRoute(dest.route) }
+                .alpha(if (itemEnabled) 1f else 0.38f)
+                .clickable(enabled = itemEnabled) { onSelectRoute(dest.route) }
                 .padding(vertical = 4.dp, horizontal = 4.dp)
                 .testTag("nav_${dest.route}"),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -523,8 +532,11 @@ private fun ScrollableEvoBottomBar(
                 imageVector = dest.icon,
                 contentDescription = label,
                 tint =
-                  if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-                  else MaterialTheme.colorScheme.onSurfaceVariant,
+                  when {
+                    !itemEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                  },
                 modifier = Modifier.size(22.dp),
               )
             }
@@ -534,8 +546,11 @@ private fun ScrollableEvoBottomBar(
               style = MaterialTheme.typography.labelSmall,
               fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
               color =
-                if (selected) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                when {
+                  !itemEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                  selected -> MaterialTheme.colorScheme.onSurface
+                  else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )

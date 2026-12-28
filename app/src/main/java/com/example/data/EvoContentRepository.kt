@@ -99,71 +99,6 @@ data class TruckAssemblyResult(
 
 class EvoContentRepository(private val context: Context) {
 
-  suspend fun loadBundledDemoAssets(): LoadedWorkspace =
-    withContext(Dispatchers.IO) {
-      val root = "sample_evo"
-      val fileNames = context.assets.list(root)?.sorted().orEmpty()
-      val items = mutableListOf<EvoAssetItem>()
-      val mountedPods = mutableListOf<MountedPodInfo>()
-
-      for (name in fileNames) {
-        val assetPath = "$root/$name"
-        val ext = name.substringAfterLast('.', "").lowercase()
-        val type = classifyExtension(ext, name)
-        val size =
-          DataSourceFactory.openBundledAsset(context, assetPath).use { src ->
-            if (type == EvoAssetType.ARCHIVE_POD) {
-              val archive = PodArchiveReader.parseArchive(name, src)
-              if (archive != null) {
-                mountedPods +=
-                  MountedPodInfo(
-                    id = "demo_pod:$assetPath",
-                    archive = archive,
-                    sourceLabel = "Heritage Demo/$name",
-                    totalFileBytes = src.size,
-                  )
-                for (entry in archive.entries) {
-                  val entryName = entry.name.substringAfterLast('/')
-                  val entryExt = entryName.substringAfterLast('.', "").lowercase()
-                  items +=
-                    EvoAssetItem(
-                      id = "demo_pod:$assetPath:${entry.name}",
-                      name = entryName,
-                      relativePath = "$name/${entry.name}",
-                      extension = entryExt,
-                      type = classifyExtension(entryExt, entryName),
-                      sizeBytes = entry.size,
-                      source =
-                        AssetSource.PodEntrySource(
-                          podUriString = null,
-                          podAssetPath = assetPath,
-                          entryName = entry.name,
-                          offset = entry.offset,
-                          size = entry.size,
-                        ),
-                      isDemo = true,
-                    )
-                }
-              }
-            }
-            src.size
-          }
-
-        items +=
-          EvoAssetItem(
-            id = "demo:$assetPath",
-            name = name,
-            relativePath = "Heritage Demo/$name",
-            extension = ext,
-            type = type,
-            sizeBytes = size,
-            source = AssetSource.BundledAsset(assetPath),
-            isDemo = true,
-          )
-      }
-      LoadedWorkspace(items = items, mountedPods = mountedPods)
-    }
-
   suspend fun scanTreeUri(treeUri: Uri): LoadedWorkspace =
     withContext(Dispatchers.IO) {
       val items = mutableListOf<EvoAssetItem>()
@@ -191,7 +126,6 @@ class EvoContentRepository(private val context: Context) {
             type = type,
             sizeBytes = size,
             source = docSource,
-            isDemo = false,
           )
         if (type == EvoAssetType.ARCHIVE_POD) {
           mountPodUri(
@@ -199,7 +133,6 @@ class EvoContentRepository(private val context: Context) {
             name = name,
             relPath = name,
             knownSize = size,
-            isDemo = false,
             outItems = items,
             outPods = mountedPods,
           )
@@ -262,7 +195,6 @@ class EvoContentRepository(private val context: Context) {
               type = type,
               sizeBytes = size,
               source = docSource,
-              isDemo = false,
             )
 
           if (type == EvoAssetType.ARCHIVE_POD && size >= 84L) {
@@ -271,7 +203,6 @@ class EvoContentRepository(private val context: Context) {
               name = name,
               relPath = relPath,
               knownSize = size,
-              isDemo = false,
               outItems = out,
               outPods = outPods,
             )
@@ -293,7 +224,6 @@ class EvoContentRepository(private val context: Context) {
     name: String,
     relPath: String,
     knownSize: Long,
-    isDemo: Boolean,
     outItems: MutableList<EvoAssetItem>,
     outPods: MutableList<MountedPodInfo>,
   ) {
@@ -320,12 +250,10 @@ class EvoContentRepository(private val context: Context) {
             source =
               AssetSource.PodEntrySource(
                 podUriString = uri.toString(),
-                podAssetPath = null,
                 entryName = entry.name,
                 offset = entry.offset,
                 size = entry.size,
               ),
-            isDemo = isDemo,
           )
       }
     }
@@ -385,7 +313,6 @@ class EvoContentRepository(private val context: Context) {
                 type = type,
                 sizeBytes = fileSize,
                 source = AssetSource.LocalFile(destFile.absolutePath),
-                isDemo = false,
               )
 
             if (type == EvoAssetType.ARCHIVE_POD && fileSize >= 84L) {
@@ -413,13 +340,11 @@ class EvoContentRepository(private val context: Context) {
                         source =
                           AssetSource.PodEntrySource(
                             podUriString = null,
-                            podAssetPath = null,
                             cachedPodPath = destFile.absolutePath,
                             entryName = podEntry.name,
                             offset = podEntry.offset,
                             size = podEntry.size,
                           ),
-                        isDemo = false,
                       )
                   }
                 }
@@ -436,9 +361,6 @@ class EvoContentRepository(private val context: Context) {
   suspend fun readAssetBytes(source: AssetSource): ByteArray =
     withContext(Dispatchers.IO) {
       when (source) {
-        is AssetSource.BundledAsset -> {
-          context.assets.open(source.assetPath).use { it.readBytes() }
-        }
         is AssetSource.DocumentUri -> {
           context.contentResolver.openInputStream(Uri.parse(source.uriString))?.use { it.readBytes() }
             ?: ByteArray(0)
@@ -453,8 +375,6 @@ class EvoContentRepository(private val context: Context) {
                 val f = File(source.cachedPodPath)
                 if (f.exists()) DataSourceFactory.openFile(f) else null
               }
-              source.podAssetPath != null ->
-                DataSourceFactory.openBundledAsset(context, source.podAssetPath)
               source.podUriString != null ->
                 DataSourceFactory.openUri(
                   context,
@@ -626,28 +546,9 @@ class EvoContentRepository(private val context: Context) {
         return@withContext finalTrack to atlasRes?.atlasTexture
       }
 
-      // Fallback for standalone legacy key=value .LVL files (e.g. bundled canyon_run.lvl demo)
-      onProgress(0.35f, "Parsing legacy level terrain")
-      val initialTrack = TrackAndTruckParser.parseTrack(item.name, text, null)
-      val hmBytes =
-        initialTrack.heightmapName?.let { hmRef ->
-          findMatchingAsset(hmRef, item, catalog)?.let { runCatching { readAssetBytes(it.source) }.getOrNull() }
-        }
-      onProgress(0.70f, "Decoding ground texture")
-      val finalTrack =
-        if (hmBytes != null) {
-          TrackAndTruckParser.parseTrack(item.name, text, hmBytes)
-        } else {
-          initialTrack
-        }
-      val groundTex =
-        finalTrack.groundTextureName?.let { texRef ->
-          findMatchingAsset(texRef, item, catalog)?.let {
-            runCatching { decodeTextureAuto(it, catalog) }.getOrNull()
-          }
-        }
-      onProgress(1f, "Terrain data ready")
-      finalTrack to groundTex
+      throw IllegalArgumentException(
+        "Unsupported track file (${item.name}). Only 4x4 Evolution Build 5 Beta Demo .SIT tracks are supported."
+      )
     }
 
   suspend fun loadTrackPropAssets(
@@ -1804,7 +1705,7 @@ class EvoContentRepository(private val context: Context) {
 
   private fun podContainerPrefix(item: EvoAssetItem): String? {
     return when (val src = item.source) {
-      is AssetSource.PodEntrySource -> src.cachedPodPath ?: src.podUriString ?: src.podAssetPath
+      is AssetSource.PodEntrySource -> src.cachedPodPath ?: src.podUriString
       else -> null
     }
   }
@@ -1949,11 +1850,9 @@ class EvoContentRepository(private val context: Context) {
   private fun classifyExtension(ext: String, fileName: String): EvoAssetType {
     return when (ext) {
       "smf",
-      "obj",
       "bin" -> EvoAssetType.MODEL_3D
       "lvl",
-      "sit",
-      "scn" -> EvoAssetType.TRACK_DEF
+      "sit" -> EvoAssetType.TRACK_DEF
       "trk" -> EvoAssetType.TRUCK_DEF
       "raw" -> {
         if (fileName.contains("sound", ignoreCase = true) || fileName.contains("sfx", ignoreCase = true)) {
@@ -1963,9 +1862,7 @@ class EvoContentRepository(private val context: Context) {
         }
       }
       "tga",
-      "bmp",
-      "png",
-      "jpg" -> EvoAssetType.TEXTURE_IMAGE
+      "bmp" -> EvoAssetType.TEXTURE_IMAGE
       "opa" -> EvoAssetType.TEXTURE_OPA
       "act" -> EvoAssetType.PALETTE_ACT
       "wav" -> EvoAssetType.AUDIO_WAV
@@ -1974,15 +1871,7 @@ class EvoContentRepository(private val context: Context) {
       "pod",
       "epd" -> EvoAssetType.ARCHIVE_POD
       "txt",
-      "lst",
-      "ini",
-      "cfg" -> {
-        if (fileName.contains("truck", ignoreCase = true) || fileName.contains("evo", ignoreCase = true)) {
-          EvoAssetType.TRUCK_DEF
-        } else {
-          EvoAssetType.PLAIN_TEXT
-        }
-      }
+      "lst" -> EvoAssetType.PLAIN_TEXT
       else -> EvoAssetType.PLAIN_TEXT
     }
   }
@@ -2097,7 +1986,6 @@ class EvoContentRepository(private val context: Context) {
             is AssetSource.DocumentUri -> 0
             is AssetSource.LocalFile -> 1
             is AssetSource.PodEntrySource -> 2
-            is AssetSource.BundledAsset -> 3
           }
         }
 

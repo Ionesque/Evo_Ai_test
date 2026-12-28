@@ -69,7 +69,8 @@ data class EvoStudioUiState(
   val searchQuery: String = "",
   val isSelectionMode: Boolean = false,
   val selectedAssetIds: Set<String> = emptySet(),
-  val workspaceLabel: String = "Heritage Demo Pack",
+  val hasHomeFolder: Boolean = false,
+  val workspaceLabel: String = "No Home Folder Selected",
   val isLoading: Boolean = false,
   val isExtracting: Boolean = false,
   val statusBanner: String? = null,
@@ -181,9 +182,8 @@ data class EvoStudioUiState(
     get() = partsCatalogs.getOrNull(activePartsCatalogIndex) ?: partsCatalogs.firstOrNull()
 }
 
-class EvoStudioViewModel @JvmOverloads constructor(
+class EvoStudioViewModel(
   application: Application,
-  autoLoadDemo: Boolean = true,
 ) : AndroidViewModel(application) {
 
   private val repository = EvoContentRepository(application)
@@ -199,37 +199,6 @@ class EvoStudioViewModel @JvmOverloads constructor(
   private var trackLoadJob: Job? = null
   private var atmosphereJob: Job? = null
   private var distantVersionCounter = 0L
-
-  init {
-    if (autoLoadDemo) {
-      loadHeritageDemo()
-    }
-  }
-
-  fun loadHeritageDemo() {
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-      runCatching { repository.loadBundledDemoAssets() }
-        .onSuccess { workspace ->
-          _uiState.update {
-            it.copy(
-              catalog = workspace.items,
-              mountedPods = workspace.mountedPods,
-              workspaceLabel = "Heritage Demo (${workspace.mountedPods.size} POD, ${workspace.items.size} assets)",
-              isLoading = false,
-              statusBanner = "Loaded bundled 4x4 Evolution format demo assets",
-            )
-          }
-          refreshPartsCatalogs(workspace.items, announceIfFound = false)
-          preloadInitialItems(workspace.items)
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Failed to load demo pack")
-          }
-        }
-    }
-  }
 
   fun importFolderTree(treeUri: Uri) {
     runCatching {
@@ -254,9 +223,10 @@ class EvoStudioViewModel @JvmOverloads constructor(
               if (workspace.mountedPods.isNotEmpty()) "${workspace.mountedPods.size} PODs, " else ""
             _uiState.update {
               it.copy(
+                hasHomeFolder = true,
                 catalog = workspace.items,
                 mountedPods = workspace.mountedPods,
-                workspaceLabel = "Game Folder ($podNote${workspace.items.size} assets)",
+                workspaceLabel = "Build 5 Demo ($podNote${workspace.items.size} assets)",
                 isLoading = false,
                 statusBanner =
                   "Indexed ${workspace.items.size} assets across ${workspace.mountedPods.size} .POD archive(s)",
@@ -1781,7 +1751,7 @@ object EvoRoute {
 }
 
 /**
- * Identifies track heightmap `.RAW` files (e.g. `DATA/ZONA.RAW` or `canyon_height.raw`)
+ * Identifies track heightmap `.RAW` files (e.g. `DATA/ZONA.RAW`)
  * so terrain altitude data is excluded from the Texture Viewer.
  */
 fun isTrackTerrainRawAsset(item: EvoAssetItem, catalog: List<EvoAssetItem>): Boolean {

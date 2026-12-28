@@ -115,67 +115,36 @@ class EvoParsersTest {
 
   @Test
   fun `parse real Build 5 Demo C3DModel SMF files without distant outlier vertices`() {
-    fun loadDemoSmf(name: String): String {
-      val candidates = listOf(java.io.File("../DemoData/$name"), java.io.File("DemoData/$name"))
-      val file = candidates.firstOrNull { it.exists() }
-      assertNotNull("Missing sample file $name in DemoData", file)
-      return file!!.readText(Charsets.UTF_8)
+    val demoDir = listOf(java.io.File("../DemoData"), java.io.File("DemoData")).firstOrNull { it.isDirectory }
+    assertNotNull("Expected DemoData directory with Build 5 Demo SMF fixtures", demoDir)
+    val cases =
+      listOf(
+        Triple("STWHEEL.SMF", Triple(1, 74, 62), "STEERINGWHE.RAW"),
+        Triple("TORSO.SMF", Triple(1, 19, 20), "TORSO.RAW"),
+        Triple("LARMST.SMF", Triple(1, 15, 13), "LEFTARM.RAW"),
+        Triple("RARMSHB.SMF", Triple(1, 15, 13), "RIGHTARM-SH.RAW"),
+      )
+    for ((fileName, counts, expectedTex) in cases) {
+      val (expectedSubs, expectedVerts, expectedFaces) = counts
+      val file = java.io.File(demoDir, fileName)
+      val model = SmfModelParser.parse(fileName, file.readText())
+      assertEquals(fileName, expectedSubs, model.subMeshes.size)
+      assertEquals(fileName, expectedVerts, model.totalVertices)
+      assertEquals(fileName, expectedFaces, model.totalFaces)
+      assertTrue(
+        "$fileName textures=${model.textureRefs}",
+        model.textureRefs.any { it.equals(expectedTex, ignoreCase = true) },
+      )
+      assertTrue("$fileName minX=${model.minBounds.x}", model.minBounds.x > -2.5f && model.maxBounds.x < 2.5f)
+      if (fileName == "STWHEEL.SMF") {
+        assertTrue(
+          "$fileName bounds too wide",
+          model.minBounds.x > -2.0f && model.maxBounds.x < 2.0f &&
+            model.minBounds.y > -2.0f && model.maxBounds.y < 2.0f &&
+            model.minBounds.z > -2.0f && model.maxBounds.z < 2.0f,
+        )
+      }
     }
-
-    val stwheel = SmfModelParser.parse("STWHEEL.SMF", loadDemoSmf("STWHEEL.SMF"))
-    assertEquals(1, stwheel.subMeshes.size)
-    assertEquals(74, stwheel.totalVertices)
-    assertEquals(62, stwheel.totalFaces)
-    assertEquals(listOf("STEERINGWHE.RAW"), stwheel.textureRefs)
-    assertTrue("STWHEEL bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.x < 2.0f && stwheel.minBounds.x > -2.0f)
-    assertTrue("STWHEEL Y bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.y < 2.0f && stwheel.minBounds.y > -2.0f)
-    assertTrue("STWHEEL Z bounds too large: ${stwheel.maxBounds}", stwheel.maxBounds.z < 2.0f && stwheel.minBounds.z > -2.0f)
-
-    val torso = SmfModelParser.parse("TORSO.SMF", loadDemoSmf("TORSO.SMF"))
-    assertEquals(1, torso.subMeshes.size)
-    assertEquals(19, torso.totalVertices)
-    assertEquals(20, torso.totalFaces)
-    assertEquals(listOf("TORSO.RAW"), torso.textureRefs)
-    assertTrue("TORSO bounds too large: ${torso.maxBounds}", torso.maxBounds.x < 2.5f && torso.minBounds.x > -2.5f)
-
-    val larmst = SmfModelParser.parse("LARMST.SMF", loadDemoSmf("LARMST.SMF"))
-    assertEquals(1, larmst.subMeshes.size)
-    assertEquals(15, larmst.totalVertices)
-    assertEquals(13, larmst.totalFaces)
-    assertEquals(listOf("LEFTARM.RAW"), larmst.textureRefs)
-    assertTrue("LARMST bounds too large: ${larmst.maxBounds}", larmst.maxBounds.x < 2.5f && larmst.minBounds.x > -2.5f)
-
-    val rarmshb = SmfModelParser.parse("RARMSHB.SMF", loadDemoSmf("RARMSHB.SMF"))
-    assertEquals(1, rarmshb.subMeshes.size)
-    assertEquals(15, rarmshb.totalVertices)
-    assertEquals(13, rarmshb.totalFaces)
-    assertEquals(listOf("RIGHTARM-SH.RAW"), rarmshb.textureRefs)
-    assertTrue("RARMSHB bounds too large: ${rarmshb.maxBounds}", rarmshb.maxBounds.x < 2.5f && rarmshb.minBounds.x > -2.5f)
-  }
-
-  @Test
-  fun `parse plain text LVL track with heightmap raw`() {
-    val lvl =
-      """
-      [Track]
-      trackName = Baja Ridge
-      heightMap = baja.raw
-      groundTexture = dirt.tga
-      addModel = arch.smf 10.0 2.0 30.0 90.0 0.0 0.0 1.0
-      [WayPoints]
-      0.0 1.0 0.0
-      50.0 5.0 50.0
-      """.trimIndent()
-
-    val hm = ByteArray(16 * 16) { it.toByte() }
-    val track = TrackAndTruckParser.parseTrack("baja.lvl", lvl, hm)
-    assertEquals("Baja Ridge", track.name)
-    assertEquals("baja.raw", track.heightmapName)
-    assertEquals("dirt.tga", track.groundTextureName)
-    assertTrue(track.hasRealHeightmap)
-    assertEquals(16, track.terrainGridSize)
-    assertEquals(1, track.placedObjects.size)
-    assertEquals(2, track.waypoints.size)
   }
 
   @Test

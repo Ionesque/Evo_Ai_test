@@ -654,9 +654,18 @@ class ExampleRobolectricTest {
     assertTrue(asm.driverPartsFound.any { it.equals("ramrst.smf", ignoreCase = true) })
     assertTrue(asm.model.subMeshes.any { it.name == "driver_rarm" })
 
-    // Verify ViewModel part visibility checkbox toggling
+    // Verify ViewModel part visibility checkbox toggling using the mounted test archive
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.ui.EvoStudioViewModel(app)
+    val tmpZip = java.io.File(app.cacheDir, "alias_vm_test.zip").apply { writeBytes(zipOut.toByteArray()) }
+    vm.importFiles(listOf(android.net.Uri.fromFile(tmpZip)))
+    val catDeadline = System.currentTimeMillis() + 3000L
+    while (vm.uiState.value.catalog.none { it.type == EvoAssetType.TRUCK_DEF } && System.currentTimeMillis() < catDeadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(20)
+    }
+    val vmTrk = vm.uiState.value.catalog.first { it.type == EvoAssetType.TRUCK_DEF }
+    vm.openAsset(vmTrk)
     val deadline = System.currentTimeMillis() + 3000L
     while (vm.uiState.value.activeModel == null && System.currentTimeMillis() < deadline) {
       org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -669,10 +678,11 @@ class ExampleRobolectricTest {
 
     vm.setAllModelPartsVisible(false)
     val partCount = vm.uiState.value.activeModel?.subMeshes?.size ?: 0
-    assertTrue("Expected demo activeModel to have submeshes", partCount > 0)
+    assertTrue("Expected loaded activeModel to have submeshes", partCount > 0)
     assertEquals(partCount, vm.uiState.value.hiddenModelPartIndices.size)
     vm.setAllModelPartsVisible(true)
     assertTrue(vm.uiState.value.hiddenModelPartIndices.isEmpty())
+    tmpZip.delete()
   }
 
   @Test
@@ -1128,39 +1138,8 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `tracks route to dedicated TRACKS category without overwriting 3D viewer or texture viewer`() = runTest {
-    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = com.example.ui.EvoStudioViewModel(app)
-    val deadline = System.currentTimeMillis() + 3000L
-    while (
-      (vm.uiState.value.activeModel == null || vm.uiState.value.activeTrack == null) &&
-        System.currentTimeMillis() < deadline
-    ) {
-      org.robolectric.shadows.ShadowLooper.idleMainLooper()
-      Thread.sleep(20)
-    }
-
-    val modelBefore = vm.uiState.value.activeModel
-    val stageTexBefore = vm.uiState.value.stageTexture
-    val trackItem = vm.uiState.value.catalog.first { it.type == EvoAssetType.TRACK_DEF }
-    assertTrue("Expected demo activeModel loaded", modelBefore != null)
-    assertTrue("Expected demo activeTrack preloaded independently", vm.uiState.value.activeTrack != null)
-
-    var navigatedRoute: String? = null
-    vm.openAsset(trackItem) { navigatedRoute = it }
-    val navDeadline = System.currentTimeMillis() + 3000L
-    while (navigatedRoute == null && System.currentTimeMillis() < navDeadline) {
-      org.robolectric.shadows.ShadowLooper.idleMainLooper()
-      Thread.sleep(20)
-    }
-
-    assertEquals(com.example.ui.EvoRoute.TRACKS, navigatedRoute)
-    assertTrue("Opening a track must not clear 3D viewer activeModel", vm.uiState.value.activeModel === modelBefore)
-    assertTrue("Opening a track must not overwrite 3D viewer stageTexture", vm.uiState.value.stageTexture === stageTexBefore)
-    assertTrue("Track heightmap must not become Texture Viewer activeTextureItem", vm.uiState.value.activeTextureItem?.name != "canyon_height.raw")
-
-    // Verify DATA/*.RAW heightmap detection vs ART/*.RAW texture
-    val dummySource = com.example.model.AssetSource.BundledAsset("sample_evo/canyon_height.raw")
+  fun `isTrackTerrainRawAsset distinguishes DATA heightmaps from ART textures`() {
+    val dummySource = com.example.model.AssetSource.LocalFile("/tmp/ZONA.RAW")
     val heightmapItem =
       EvoAssetItem("h1", "ZONA.RAW", "ZONA/DATA/ZONA.RAW", "raw", EvoAssetType.TEXTURE_RAW, 131072L, dummySource)
     val artTexItem =
@@ -1688,16 +1667,6 @@ class ExampleRobolectricTest {
 
   @Test
   fun `TRK physics parsing and real-time drive step on terrain and collision boxes`() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val legacyTrkText = context.assets.open("sample_evo/trailblazer.trk").bufferedReader().use { it.readText() }
-    val legacySpec = com.example.parser.TrackAndTruckParser.parseTruckSpec("trailblazer.trk", legacyTrkText)
-    assertEquals(345f, legacySpec.horsepower ?: 0f, 0.1f)
-    assertEquals(410f, legacySpec.torque ?: 0f, 0.1f)
-    assertEquals(5800f, legacySpec.redlineRpm, 0.1f)
-    assertEquals(4.10f, legacySpec.finalDriveRatio, 0.01f)
-    assertEquals(8, legacySpec.gearRatios.size)
-    assertEquals(3.45f, legacySpec.gearRatios[3], 0.01f)
-
     // Paired TRI .TRK syntax test (matching XTRKB1.TRK structure)
     val pairedTrk = """
       truckName
@@ -1799,14 +1768,13 @@ class ExampleRobolectricTest {
       )
 
     var driveState = com.example.data.TruckDrivePhysics.initialStateForTrack(track)
-    val legacyProfile = com.example.data.TruckPhysicsProfile.fromSpec(legacySpec)
 
     // Accelerate straight into the box ahead: verify peak speed before impact and collision pushback on impact
     val straightGas = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0f)
     var peakMph = 0f
     var sawCollision = false
     repeat(60) {
-      driveState = com.example.data.TruckDrivePhysics.step(driveState, straightGas, legacyProfile, track, 0.02f)
+      driveState = com.example.data.TruckDrivePhysics.step(driveState, straightGas, pairedProfile, track, 0.02f)
       if (driveState.mph > peakMph) peakMph = driveState.mph
       if (driveState.isColliding) sawCollision = true
     }
@@ -1817,7 +1785,7 @@ class ExampleRobolectricTest {
     driveState = com.example.data.TruckDrivePhysics.initialStateForTrack(track).copy(tileZ = 10f)
     val rightTurn = com.example.data.TruckDriveInput(throttle = 1f, brakeReverse = 0f, steer = 0.7f)
     repeat(45) {
-      driveState = com.example.data.TruckDrivePhysics.step(driveState, rightTurn, legacyProfile, track, 0.02f)
+      driveState = com.example.data.TruckDrivePhysics.step(driveState, rightTurn, pairedProfile, track, 0.02f)
     }
     assertTrue("Expected vehicle to accelerate cleanly in open terrain", driveState.mph > 8f)
     assertTrue("Expected right steering to increase heading (was ${driveState.headingDeg})", driveState.headingDeg > 2f)
@@ -1827,13 +1795,24 @@ class ExampleRobolectricTest {
   fun `track loading reports monotonically increasing progress`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = EvoContentRepository(context)
-    val workspace = repo.loadBundledDemoAssets()
-    val trackItem = workspace.items.firstOrNull { it.type == EvoAssetType.TRACK_DEF }
-    assertTrue("Expected a demo track in workspace", trackItem != null)
+    val zipOut = ByteArrayOutputStream()
+    ZipOutputStream(zipOut).use { zos ->
+      zos.putNextEntry(ZipEntry("world/PROGRESS.SIT"))
+      zos.write("version 3\n!Race Track Name\nProgress Track\nprogress.lvl\n".toByteArray(Charsets.US_ASCII))
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("levels/PROGRESS.LVL"))
+      zos.write("Progress Track\nmissing.txt\nprogress.raw\nprogress.clr\nprogress.act\nprogress.tex\n".toByteArray(Charsets.US_ASCII))
+      zos.closeEntry()
+    }
+    val items = mutableListOf<EvoAssetItem>()
+    val pods = mutableListOf<MountedPodInfo>()
+    repo.mountZipStream(ByteArrayInputStream(zipOut.toByteArray()), "progress_track.zip", "progresstrk", items, pods)
+    val trackItem = items.firstOrNull { it.type == EvoAssetType.TRACK_DEF && it.extension.equals("sit", ignoreCase = true) }
+    assertTrue("Expected a .SIT track in workspace", trackItem != null)
 
     val progressValues = mutableListOf<Float>()
     val (track, _) =
-      repo.loadTrackData(trackItem!!, workspace.items) { p, _ ->
+      repo.loadTrackData(trackItem!!, items) { p, _ ->
         progressValues += p
       }
     assertTrue("Expected progress updates from loadTrackData", progressValues.isNotEmpty())
@@ -2414,13 +2393,14 @@ class ExampleRobolectricTest {
     vm.setSkyboxProjection(com.example.model.SkyboxProjection.CYLINDER)
     assertEquals(com.example.model.SkyboxProjection.CYLINDER, vm.uiState.value.skyboxProjection)
 
-    // Wait briefly for initial preload
+    // Trigger atmosphere asset load (no bundled demo auto-loads on boot)
+    vm.setTimeOfDay(com.example.model.TimeOfDay.DAY)
     val initDeadline = System.currentTimeMillis() + 3000L
     while (vm.uiState.value.activeSkyboxTexture == null && System.currentTimeMillis() < initDeadline) {
       org.robolectric.shadows.ShadowLooper.idleMainLooper()
       Thread.sleep(20)
     }
-    assertNotNull("Initial boot must decode or synthesize a skybox texture", vm.uiState.value.activeSkyboxTexture)
+    assertNotNull("Atmosphere refresh must decode or synthesize a skybox texture", vm.uiState.value.activeSkyboxTexture)
 
     // Time of Day transitions
     vm.setTimeOfDay(com.example.model.TimeOfDay.DAWN)

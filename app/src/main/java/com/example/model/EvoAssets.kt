@@ -15,15 +15,12 @@ enum class EvoAssetType(val label: String) {
 }
 
 sealed interface AssetSource {
-  data class BundledAsset(val assetPath: String) : AssetSource
-
   data class DocumentUri(val uriString: String) : AssetSource
 
   data class LocalFile(val filePath: String) : AssetSource
 
   data class PodEntrySource(
     val podUriString: String?,
-    val podAssetPath: String?,
     val cachedPodPath: String? = null,
     val entryName: String,
     val offset: Long,
@@ -39,7 +36,6 @@ data class EvoAssetItem(
   val type: EvoAssetType,
   val sizeBytes: Long,
   val source: AssetSource,
-  val isDemo: Boolean = false,
 )
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
