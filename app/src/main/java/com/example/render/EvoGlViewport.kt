@@ -47,7 +47,9 @@ import com.example.parser.UncompressedImageDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -305,6 +307,7 @@ fun Evo3DViewport(
     factory = { ctx: Context ->
       GLSurfaceView(ctx).apply {
         setEGLContextClientVersion(2)
+        setEGLConfigChooser(StencilPreferredEglConfigChooser())
         setRenderer(renderer)
         renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         surfaceViewRef = this
@@ -469,6 +472,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
   private val playerScratch25 = IntArray(25)
   private val partLocalMatrix = FloatArray(16)
   private val partWorldMatrix = FloatArray(16)
+  private val playerShadowMatrix = FloatArray(16)
+  private val playerShadowWorldMatrix = FloatArray(16)
+  private val shadowQuadData = FloatArray(6 * FLOATS_PER_VERTEX)
+  private var shadowQuadBuffer: FloatBuffer? = null
+  private var hasStencilBuffer = false
 
   // Async terrain build worker so GL frames never stall when crossing tile boundaries
   private val bgBuildExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -946,6 +954,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     GLES20.glEnable(GLES20.GL_BLEND)
     GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
+    val stencilBits = IntArray(1)
+    GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stencilBits, 0)
+    hasStencilBuffer = stencilBits[0] > 0
+    shadowQuadBuffer = allocateFloatBuffer(shadowQuadData)
+
     programId = buildShaderProgram()
     posHandle = GLES20.glGetAttribLocation(programId, "aPosition")
     normHandle = GLES20.glGetAttribLocation(programId, "aNormal")
@@ -1316,7 +1329,11 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glClearColor(0.055f, 0.063f, 0.075f, 1.0f)
     }
 
-    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+    val clearMask =
+      GLES20.GL_COLOR_BUFFER_BIT or
+        GLES20.GL_DEPTH_BUFFER_BIT or
+        if (hasStencilBuffer) GLES20.GL_STENCIL_BUFFER_BIT else 0
+    GLES20.glClear(clearMask)
     if (programId == 0) return
     GLES20.glUseProgram(programId)
     GLES20.glUniform1i(texSamplerHandle, 0)
@@ -1424,7 +1441,12 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
     GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
     GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, modelMatrix, 0)
-    GLES20.glUniform3f(lightDirHandle, 0.55f, 0.85f, 0.45f)
+    GLES20.glUniform3f(
+      lightDirHandle,
+      PlayerShadowMath.SUN_DIR_X,
+      PlayerShadowMath.SUN_DIR_Y,
+      PlayerShadowMath.SUN_DIR_Z,
+    )
     GLES20.glUniform1i(isEmissiveHandle, 0)
     GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
 
@@ -1796,6 +1818,24 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       drawLineBuffer(collisionBoxWireBuffer!!, collisionBoxWireVertexCount, 1.0f, 1.0f, 1.0f, 0.72f)
     }
 
+    // 6.5. Player Vehicle Cast Shadow (planar projected articulated mesh with stencil anti-overlap)
+    if (hasPlayerTruck && pvBuf != null && playerDrawBatches.isNotEmpty() && terrainData != null && trackToUpload != null) {
+      drawPlayerVehicleShadow(
+        pvBuf = pvBuf,
+        batches = playerDrawBatches,
+        art = art,
+        pivots = playerRigPivots,
+        baseMatrix = playerModelMatrix,
+        terrainData = terrainData,
+        track = trackToUpload,
+        curCenterX = curCenterX,
+        curCenterZ = curCenterZ,
+        surfaceMode = surfaceMode,
+        tod = tod,
+        weatherNow = weatherNow,
+      )
+    }
+
     // 7. Player Truck Vehicle Overlay (Test Drive mode on Endless Terrain with articulated wheels & suspension)
     if (hasPlayerTruck && pvBuf != null) {
       bindInterleavedBuffer(pvBuf)
@@ -2106,6 +2146,199 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
       GLES20.glUniform1i(isEmissiveHandle, 0)
       GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
     }
+  }
+
+  private fun drawPlayerVehicleShadow(
+    pvBuf: FloatBuffer,
+    batches: List<PlayerDrawBatch>,
+    art: TruckArticulationState,
+    pivots: PlayerRigPivots,
+    baseMatrix: FloatArray,
+    terrainData: com.example.model.TrackTerrainData,
+    track: EvoTrackData,
+    curCenterX: Float,
+    curCenterZ: Float,
+    surfaceMode: TerrainSurfaceMode,
+    tod: TimeOfDay,
+    weatherNow: WeatherType,
+  ) {
+    val heightAboveFt = playerWorldYOffset / EndlessTerrainBuilder.HEIGHT_WORLD_SCALE
+    val shadowAlpha = PlayerShadowMath.computeShadowAlpha(tod, weatherNow, heightAboveFt)
+    if (shadowAlpha <= 0.01f) return
+
+    val sitVer = track.sitVersion
+    val dTile = 0.25f
+    val hPx =
+      TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrainData,
+        tileX = curCenterX + dTile,
+        tileZ = curCenterZ,
+        requestedMode = surfaceMode,
+        sitVersion = sitVer,
+        scratch25 = playerScratch25,
+      )
+    val hNx =
+      TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrainData,
+        tileX = curCenterX - dTile,
+        tileZ = curCenterZ,
+        requestedMode = surfaceMode,
+        sitVersion = sitVer,
+        scratch25 = playerScratch25,
+      )
+    val hPz =
+      TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrainData,
+        tileX = curCenterX,
+        tileZ = curCenterZ + dTile,
+        requestedMode = surfaceMode,
+        sitVersion = sitVer,
+        scratch25 = playerScratch25,
+      )
+    val hNz =
+      TerrainSplineProcessor.sampleSubdividedHeightFt(
+        terrain = terrainData,
+        tileX = curCenterX,
+        tileZ = curCenterZ - dTile,
+        requestedMode = surfaceMode,
+        sitVersion = sitVer,
+        scratch25 = playerScratch25,
+      )
+
+    val refHeightFt = (terrainData.minHeightFt + terrainData.maxHeightFt) * 0.5f
+    val isFrozenSnow =
+      weatherNow == WeatherType.SNOW && track.hasActiveWaterPlane && track.waterHeightFt != null
+    val waterWorldY =
+      track.waterHeightFt?.let { (it - refHeightFt) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE }
+    val onFrozenSheet = isFrozenSnow && waterWorldY != null && waterWorldY >= centerGroundWorldY
+
+    val planeY: Float
+    val nx: Float
+    val ny: Float
+    val nz: Float
+    if (onFrozenSheet && waterWorldY != null) {
+      planeY = waterWorldY + PlayerShadowMath.SHADOW_PLANE_BIAS_WORLD
+      nx = 0f
+      ny = 1f
+      nz = 0f
+    } else {
+      val spanWorld = 2f * dTile * EndlessTerrainBuilder.TILE_WORLD_SIZE
+      val dyDx = ((hPx - hNx) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE) / spanWorld
+      val dyDz = ((hPz - hNz) * EndlessTerrainBuilder.HEIGHT_WORLD_SCALE) / spanWorld
+      val n = PlayerShadowMath.computeTerrainNormal(dyDx, dyDz)
+      planeY = centerGroundWorldY + PlayerShadowMath.SHADOW_PLANE_BIAS_WORLD
+      nx = n.first
+      ny = n.second
+      nz = n.third
+    }
+    val planeD = -(ny * planeY)
+
+    if (!PlayerShadowMath.buildPlanarShadowMatrix(playerShadowMatrix, nx, ny, nz, planeD)) {
+      return
+    }
+
+    GLES20.glEnable(GLES20.GL_BLEND)
+    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+    GLES20.glDepthMask(false)
+    GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
+    GLES20.glPolygonOffset(-3.0f, -3.0f)
+
+    GLES20.glUniform1i(useTextureHandle, 0)
+    GLES20.glUniform1i(useVertexColorHandle, 0)
+    GLES20.glUniform1i(useDetailTextureHandle, 0)
+    GLES20.glUniform1f(skyboxFogMixHandle, 0f)
+    GLES20.glUniform1i(isEmissiveHandle, 1)
+    GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
+    GLES20.glUniform4f(flatColorHandle, 0.01f, 0.02f, 0.05f, shadowAlpha)
+
+    if (hasStencilBuffer) {
+      GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+      GLES20.glStencilFunc(GLES20.GL_EQUAL, 0, 0xFF)
+      GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_INCR)
+
+      bindInterleavedBuffer(pvBuf)
+      for (batch in batches) {
+        if (batch.blendMode == EvoBlendMode.ADDITIVE || isAdditiveLightRole(batch.role)) {
+          continue
+        }
+        val activeMatrix = computePlayerPartMatrix(batch, art, pivots, baseMatrix)
+        Matrix.multiplyMM(playerShadowWorldMatrix, 0, playerShadowMatrix, 0, activeMatrix, 0)
+        Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, playerShadowWorldMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, tempMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, playerShadowWorldMatrix, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, batch.startVertex, batch.vertexCount)
+      }
+
+      GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+    } else {
+      // Single non-overlapping ground-contact shadow quad fallback for stencil-less GPUs
+      val qBuf = shadowQuadBuffer
+      if (qBuf != null) {
+        val minX = minOf(pivots.flHub.first, pivots.rlHub.first) - 0.9f
+        val maxX = maxOf(pivots.frHub.first, pivots.rrHub.first) + 0.9f
+        val minZ = minOf(pivots.rlHub.third, pivots.rrHub.third) - 2.4f
+        val maxZ = maxOf(pivots.flHub.third, pivots.frHub.third) + 2.4f
+        val midY = maxOf(pivots.flHub.second, pivots.frHub.second, 0f) + 1.2f
+        val localCorners =
+          arrayOf(
+            floatArrayOf(minX, midY, minZ, 1f),
+            floatArrayOf(maxX, midY, minZ, 1f),
+            floatArrayOf(maxX, midY, maxZ, 1f),
+            floatArrayOf(minX, midY, maxZ, 1f),
+          )
+        val outWorld = FloatArray(4)
+        val projected = Array(4) { i ->
+          Matrix.multiplyMV(outWorld, 0, baseMatrix, 0, localCorners[i], 0)
+          PlayerShadowMath.projectPointOntoPlane(
+            px = outWorld[0],
+            py = outWorld[1],
+            pz = outWorld[2],
+            nx = nx,
+            ny = ny,
+            nz = nz,
+            planeD = planeD,
+          )
+        }
+        if (projected.all { it != null }) {
+          val p0 = projected[0]!!
+          val p1 = projected[1]!!
+          val p2 = projected[2]!!
+          val p3 = projected[3]!!
+          val tris = arrayOf(p0, p1, p2, p0, p2, p3)
+          var idx = 0
+          for (pt in tris) {
+            shadowQuadData[idx++] = pt.first
+            shadowQuadData[idx++] = pt.second
+            shadowQuadData[idx++] = pt.third
+            shadowQuadData[idx++] = nx
+            shadowQuadData[idx++] = ny
+            shadowQuadData[idx++] = nz
+            shadowQuadData[idx++] = 0f
+            shadowQuadData[idx++] = 0f
+            shadowQuadData[idx++] = 1f
+            shadowQuadData[idx++] = 1f
+            shadowQuadData[idx++] = 1f
+          }
+          qBuf.clear()
+          qBuf.put(shadowQuadData, 0, idx)
+          qBuf.position(0)
+
+          val idMat = FloatArray(16)
+          Matrix.setIdentityM(idMat, 0)
+          Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+          GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+          GLES20.glUniformMatrix4fv(modelMatrixHandle, 1, false, idMat, 0)
+          bindInterleavedBuffer(qBuf)
+          GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+        }
+      }
+    }
+
+    GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+    GLES20.glDepthMask(true)
+    GLES20.glUniform1i(isEmissiveHandle, 0)
+    GLES20.glUniform4f(colorTintHandle, 1f, 1f, 1f, 1f)
   }
 
   private fun computePlayerPartMatrix(
@@ -3693,5 +3926,62 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
 
   private companion object {
     const val FLOATS_PER_VERTEX = 11
+  }
+}
+
+/**
+ * Picks an EGL config with RGBA8888, >=16-bit depth, and >=8-bit stencil when available
+ * so planar vehicle shadows prevent overlap double-darkening; falls back gracefully if no
+ * stencil config exists on the device.
+ */
+private class StencilPreferredEglConfigChooser : GLSurfaceView.EGLConfigChooser {
+  override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+    val preferred =
+      intArrayOf(
+        EGL10.EGL_RENDERABLE_TYPE, 4, // EGL_OPENGL_ES2_BIT
+        EGL10.EGL_RED_SIZE, 8,
+        EGL10.EGL_GREEN_SIZE, 8,
+        EGL10.EGL_BLUE_SIZE, 8,
+        EGL10.EGL_ALPHA_SIZE, 8,
+        EGL10.EGL_DEPTH_SIZE, 16,
+        EGL10.EGL_STENCIL_SIZE, 8,
+        EGL10.EGL_NONE,
+      )
+    chooseFirstMatching(egl, display, preferred)?.let { return it }
+
+    val fallbackNoStencil =
+      intArrayOf(
+        EGL10.EGL_RENDERABLE_TYPE, 4,
+        EGL10.EGL_RED_SIZE, 5,
+        EGL10.EGL_GREEN_SIZE, 6,
+        EGL10.EGL_BLUE_SIZE, 5,
+        EGL10.EGL_DEPTH_SIZE, 16,
+        EGL10.EGL_NONE,
+      )
+    chooseFirstMatching(egl, display, fallbackNoStencil)?.let { return it }
+
+    val anyEs2 =
+      intArrayOf(
+        EGL10.EGL_RENDERABLE_TYPE, 4,
+        EGL10.EGL_NONE,
+      )
+    return chooseFirstMatching(egl, display, anyEs2)
+      ?: throw IllegalStateException("No compatible OpenGL ES 2.0 EGLConfig found")
+  }
+
+  private fun chooseFirstMatching(
+    egl: EGL10,
+    display: EGLDisplay,
+    attribs: IntArray,
+  ): EGLConfig? {
+    val numConfigs = IntArray(1)
+    if (!egl.eglChooseConfig(display, attribs, null, 0, numConfigs) || numConfigs[0] <= 0) {
+      return null
+    }
+    val configs = arrayOfNulls<EGLConfig>(numConfigs[0])
+    if (!egl.eglChooseConfig(display, attribs, configs, numConfigs[0], numConfigs)) {
+      return null
+    }
+    return configs.firstOrNull { it != null }
   }
 }
