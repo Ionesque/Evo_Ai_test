@@ -1481,12 +1481,17 @@ private class EvoGlRenderer : GLSurfaceView.Renderer {
     val activeTailIntensity = activeLighting.tailLightIntensity
     if (hasPlayerTruck && terrainData != null) {
       val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrainData.tileSizeFt
+      val avgWheelOffsetModel =
+        0.25f * (art.wheelOffsetFlModel + art.wheelOffsetFrModel + art.wheelOffsetRlModel + art.wheelOffsetRrModel)
       Matrix.setIdentityM(playerModelMatrix, 0)
       Matrix.translateM(playerModelMatrix, 0, 0f, centerGroundWorldY + playerWorldYOffset, 0f)
       Matrix.rotateM(playerModelMatrix, 0, 180f - playerWorldYawDeg, 0f, 1f, 0f)
       Matrix.rotateM(playerModelMatrix, 0, -playerWorldPitchDeg, 1f, 0f, 0f)
       Matrix.rotateM(playerModelMatrix, 0, -playerWorldRollDeg, 0f, 0f, 1f)
       Matrix.scaleM(playerModelMatrix, 0, footScale, footScale, footScale)
+      // Model Y=0 is the tire bottom at static_bpos (full extension, compression=0).
+      // Shifting the chassis down by avgWheelOffsetModel keeps compressed tire bottoms flush on ground.
+      Matrix.translateM(playerModelMatrix, 0, 0f, -avgWheelOffsetModel, 0f)
     }
 
     if (activeTailIntensity > 0.001f) {

@@ -786,10 +786,13 @@ object TruckDrivePhysics {
 
     val allAirborne =
       !body.fRtire.onGnd && !body.fLtire.onGnd && !body.rRtire.onGnd && !body.rLtire.onGnd
-    // Anchor visual offset to postAttitude.hCenterFt (matching EvoGlViewport.centerGroundWorldY)
-    val maxPhysicalCompr = max(profile.frontMaxCompressionFt, profile.rearMaxCompressionFt)
-    var relVertPosFt = (body.wPosY - (postAttitude.hCenterFt + body.eqHeightAboveGroundFt))
-      .coerceIn(-(maxPhysicalCompr + 0.5f), 120f)
+    // Anchor visual clearance to the full-extension datum (static_bpos.y - tireRadius, compression = 0).
+    // On the ground, EvoGlViewport drops the chassis model by avgWheelOffsetModel so compressed tire bottoms
+    // sit flush on the terrain without double-counting sag or sinking into the ground.
+    val avgStaticAxleY = 0.5f * (profile.frontAxleStaticYFt + profile.rearAxleStaticYFt)
+    val fullExtHeightAboveGroundFt = abs(avgStaticAxleY) + profile.tireRadiusFt
+    val rawAirClearanceFt = body.wPosY - (postAttitude.hCenterFt + fullExtHeightAboveGroundFt)
+    val relVertPosFt = rawAirClearanceFt.coerceIn(0f, 120f)
     val airborne = allAirborne && (body.wPosY - (postAttitude.centerHeightFt + body.eqHeightAboveGroundFt)) > 0.12f
 
     // Heading directly from SIM.C Euler psi (clockwise right)
@@ -808,59 +811,31 @@ object TruckDrivePhysics {
     val nextRoll =
       (if (airborne) physRollDeg else postAttitude.rollDeg + dynamicRollDeg).coerceIn(-50f, 50f)
 
-    // Compute per-wheel bump/droop offsets relative to the chassis plane (truck model units).
-    // Under EvoGlViewport's Ry(180 - yaw) * Rx(-pitch) * Rz(-roll), model X=-halfTw (FL/RL) sits on world +right,
-    // and model X=+halfTw (FR/RR) sits on world -right.
-    val footScale = EndlessTerrainBuilder.TILE_WORLD_SIZE / terrain.tileSizeFt
-    val verticalScaleRatio = EndlessTerrainBuilder.HEIGHT_WORLD_SCALE / footScale
-    val halfWb = profile.wheelbaseFt * 0.5f
+    // Per-wheel visual travel in truck model units (1 model unit = 1 ft — NEVER scaled by terrain verticalScaleRatio).
+    // Per SIM.C::axle_repo() and VEHICLE.CPP::setSuspension()/setSprings():
+    //   - static_bpos (wheelOffset = 0) IS full extension (airborne).
+    //   - Resting equilibrium sits near 0.5 * maxcompr (±40% tuning range; XTRKB1 stock ≈ 0.7 * maxcompr).
+    //   - Full bump is strictly clamped to per-axle maxcompr from the .TRK file.
     val halfTw = profile.trackWidthFt * 0.5f
-    val pitchRad = Math.toRadians(nextPitch.toDouble())
-    val rollRad = Math.toRadians(nextRoll.toDouble())
-    val sinPitch = sin(pitchRad).toFloat()
-    val cosPitch = cos(pitchRad).toFloat()
-    val sinRoll = sin(rollRad).toFloat()
-    val cosRoll = cos(rollRad).toFloat()
-    val vertCos = (cosPitch * cosRoll).coerceAtLeast(0.35f)
+    val frontMaxBumpModel = profile.frontMaxCompressionFt.coerceIn(0.15f, 3.0f)
+    val rearMaxBumpModel = profile.rearMaxCompressionFt.coerceIn(0.15f, 3.0f)
+    val frontMaxDroopModel = 0f
+    val rearMaxDroopModel = 0f
 
-    val planeFl = halfWb * sinPitch + halfTw * sinRoll * cosPitch
-    val planeFr = halfWb * sinPitch - halfTw * sinRoll * cosPitch
-    val planeRl = -halfWb * sinPitch + halfTw * sinRoll * cosPitch
-    val planeRr = -halfWb * sinPitch - halfTw * sinRoll * cosPitch
-
-    val frontMaxBumpModel = (profile.frontMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
-    val rearMaxBumpModel = (profile.rearMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
-    val frontMaxDroopModel = (profile.frontMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
-    val rearMaxDroopModel = (profile.rearMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
-
-    var rawFl: Float
-    var rawFr: Float
-    var rawRl: Float
-    var rawRr: Float
+    val rawFl: Float
+    val rawFr: Float
+    val rawRl: Float
+    val rawRr: Float
     if (airborne) {
-      rawFl = -frontMaxDroopModel
-      rawFr = -frontMaxDroopModel
-      rawRl = -rearMaxDroopModel
-      rawRr = -rearMaxDroopModel
+      rawFl = 0f
+      rawFr = 0f
+      rawRl = 0f
+      rawRr = 0f
     } else {
-      val chassisBaseFt = postAttitude.hCenterFt + relVertPosFt
-      rawFl = ((postAttitude.hFlFt - chassisBaseFt) * verticalScaleRatio - planeFl) / vertCos
-      rawFr = ((postAttitude.hFrFt - chassisBaseFt) * verticalScaleRatio - planeFr) / vertCos
-      rawRl = ((postAttitude.hRlFt - chassisBaseFt) * verticalScaleRatio - planeRl) / vertCos
-      rawRr = ((postAttitude.hRrFt - chassisBaseFt) * verticalScaleRatio - planeRr) / vertCos
-      // If any corner still wants more upward travel than wheel-well maxBumpModel, raise chassis base so tires never clip terrain
-      val maxFrontRaw = max(rawFl, rawFr)
-      val maxRearRaw = max(rawRl, rawRr)
-      val excessFront = max(0f, maxFrontRaw - frontMaxBumpModel)
-      val excessRear = max(0f, maxRearRaw - rearMaxBumpModel)
-      val maxExcess = max(excessFront, excessRear)
-      if (maxExcess > 0f) {
-        relVertPosFt += (maxExcess * vertCos) / verticalScaleRatio
-        rawFl -= maxExcess
-        rawFr -= maxExcess
-        rawRl -= maxExcess
-        rawRr -= maxExcess
-      }
+      rawFl = body.fLtire.compression.coerceIn(0f, frontMaxBumpModel)
+      rawFr = body.fRtire.compression.coerceIn(0f, frontMaxBumpModel)
+      rawRl = body.rLtire.compression.coerceIn(0f, rearMaxBumpModel)
+      rawRr = body.rRtire.compression.coerceIn(0f, rearMaxBumpModel)
     }
 
     val frontArticulation =

@@ -746,6 +746,10 @@ class Original1999PhysicsTest {
     assertEquals(0f, parked.pitchDeg, 0.5f)
     assertEquals(0f, parked.rollDeg, 0.5f)
     assertTrue("Resting truck should not sink through terrain", abs(parked.verticalPosFt) < 0.25f)
+    assertTrue("Resting FL wheel offset should be positively compressed within [0, maxcompr] (was ${parked.wheelOffsetFlModel})", parked.wheelOffsetFlModel > 0.1f && parked.wheelOffsetFlModel <= profile.frontMaxCompressionFt + 1e-4f)
+    assertTrue("Resting FR wheel offset should be positively compressed within [0, maxcompr] (was ${parked.wheelOffsetFrModel})", parked.wheelOffsetFrModel > 0.1f && parked.wheelOffsetFrModel <= profile.frontMaxCompressionFt + 1e-4f)
+    assertTrue("Resting RL wheel offset should be positively compressed within [0, maxcompr] (was ${parked.wheelOffsetRlModel})", parked.wheelOffsetRlModel > 0.1f && parked.wheelOffsetRlModel <= profile.rearMaxCompressionFt + 1e-4f)
+    assertTrue("Resting RR wheel offset should be positively compressed within [0, maxcompr] (was ${parked.wheelOffsetRrModel})", parked.wheelOffsetRrModel > 0.1f && parked.wheelOffsetRrModel <= profile.rearMaxCompressionFt + 1e-4f)
 
     // 2. Hard throttle from stop causes genuine 6-DOF nose-up squat (pitchDeg > 0)
     var accel = TruckDrivePhysics.initialStateForTrack(track)
@@ -811,6 +815,10 @@ class Original1999PhysicsTest {
     }
     assertTrue("Truck dropped from 6 ft should still be airborne after 0.2s", st.isAirborne)
     assertTrue("Gravity should accelerate truck downward (vy=${st.verticalVelFtPerSec})", st.verticalVelFtPerSec < -2f)
+    assertEquals("Airborne FL wheel must stay at static_bpos (0) with no negative droop", 0f, st.wheelOffsetFlModel, 1e-4f)
+    assertEquals("Airborne FR wheel must stay at static_bpos (0) with no negative droop", 0f, st.wheelOffsetFrModel, 1e-4f)
+    assertEquals("Airborne RL wheel must stay at static_bpos (0) with no negative droop", 0f, st.wheelOffsetRlModel, 1e-4f)
+    assertEquals("Airborne RR wheel must stay at static_bpos (0) with no negative droop", 0f, st.wheelOffsetRrModel, 1e-4f)
 
     // After 1.5s total it should land and settle smoothly onto its suspension
     repeat(39) {
@@ -873,6 +881,10 @@ class Original1999PhysicsTest {
       assertTrue("Step $stepIdx: rear left compression exceeded maxcompr (${rb.rLtire.compression} > ${profile.rearMaxCompressionFt})", rb.rLtire.compression <= profile.rearMaxCompressionFt + 1e-4f)
       assertTrue("Step $stepIdx: front axle angle exceeded maxangle rad (${rb.frontAxleAngleRad})", abs(rb.frontAxleAngleRad) <= profile.frontMaxAngleRad + 1e-4f)
       assertTrue("Step $stepIdx: rear axle angle exceeded maxangle rad (${rb.rearAxleAngleRad})", abs(rb.rearAxleAngleRad) <= profile.rearMaxAngleRad + 1e-4f)
+      assertTrue("Step $stepIdx: visual FL offset out of [0, maxcompr] (${driveSt.wheelOffsetFlModel})", driveSt.wheelOffsetFlModel in -1e-4f..(profile.frontMaxCompressionFt + 1e-4f))
+      assertTrue("Step $stepIdx: visual FR offset out of [0, maxcompr] (${driveSt.wheelOffsetFrModel})", driveSt.wheelOffsetFrModel in -1e-4f..(profile.frontMaxCompressionFt + 1e-4f))
+      assertTrue("Step $stepIdx: visual RL offset out of [0, maxcompr] (${driveSt.wheelOffsetRlModel})", driveSt.wheelOffsetRlModel in -1e-4f..(profile.rearMaxCompressionFt + 1e-4f))
+      assertTrue("Step $stepIdx: visual RR offset out of [0, maxcompr] (${driveSt.wheelOffsetRrModel})", driveSt.wheelOffsetRrModel in -1e-4f..(profile.rearMaxCompressionFt + 1e-4f))
       assertTrue("Step $stepIdx: non-finite physics state", rb.wPosY.isFinite() && driveSt.speedFtPerSec.isFinite())
     }
     assertTrue("Truck must continue driving after crossing steep ridge (speed=${driveSt.speedFtPerSec})", driveSt.speedFtPerSec > 8f)
@@ -901,6 +913,10 @@ class Original1999PhysicsTest {
       assertTrue("Hard drop step $stepIdx rear compression exceeded maxcompr (${rb.rRtire.compression})", rb.rRtire.compression <= profile.rearMaxCompressionFt + 1e-4f)
       assertTrue("Hard drop step $stepIdx front axle angle exceeded maxangle (${rb.frontAxleAngleRad})", abs(rb.frontAxleAngleRad) <= profile.frontMaxAngleRad + 1e-4f)
       assertTrue("Hard drop step $stepIdx rear axle angle exceeded maxangle (${rb.rearAxleAngleRad})", abs(rb.rearAxleAngleRad) <= profile.rearMaxAngleRad + 1e-4f)
+      assertTrue("Hard drop step $stepIdx visual FL offset out of [0, maxcompr] (${dropSt.wheelOffsetFlModel})", dropSt.wheelOffsetFlModel in -1e-4f..(profile.frontMaxCompressionFt + 1e-4f))
+      assertTrue("Hard drop step $stepIdx visual FR offset out of [0, maxcompr] (${dropSt.wheelOffsetFrModel})", dropSt.wheelOffsetFrModel in -1e-4f..(profile.frontMaxCompressionFt + 1e-4f))
+      assertTrue("Hard drop step $stepIdx visual RL offset out of [0, maxcompr] (${dropSt.wheelOffsetRlModel})", dropSt.wheelOffsetRlModel in -1e-4f..(profile.rearMaxCompressionFt + 1e-4f))
+      assertTrue("Hard drop step $stepIdx visual RR offset out of [0, maxcompr] (${dropSt.wheelOffsetRrModel})", dropSt.wheelOffsetRrModel in -1e-4f..(profile.rearMaxCompressionFt + 1e-4f))
     }
     assertTrue("Truck must recover and keep driving after hard landing (speed=${dropSt.speedFtPerSec})", dropSt.speedFtPerSec > 10f)
 

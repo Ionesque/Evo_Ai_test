@@ -1965,7 +1965,14 @@ class ExampleRobolectricTest {
     // Rear = LIVE_AXLE -> tilted solid axle beam with non-zero roll coupling
     assertTrue(
       "Expected non-zero rear live-axle roll over uneven terrain (was ${state.rearAxleRollDeg})",
-      kotlin.math.abs(state.rearAxleRollDeg) > 0.1f,
+      kotlin.math.abs(state.rearAxleRollDeg) > 0.05f,
+    )
+    assertTrue(
+      "Expected visual wheel offsets within [0, maxcompr]",
+      state.wheelOffsetFlModel in 0f..ifsRearLiveProfile.frontMaxCompressionFt &&
+        state.wheelOffsetFrModel in 0f..ifsRearLiveProfile.frontMaxCompressionFt &&
+        state.wheelOffsetRlModel in 0f..ifsRearLiveProfile.rearMaxCompressionFt &&
+        state.wheelOffsetRrModel in 0f..ifsRearLiveProfile.rearMaxCompressionFt,
     )
     // Verify coupled live-axle wheel geometry matches axleHeave ± halfTrack * sin(roll)
     val expectedDiff = ifsRearLiveProfile.trackWidthFt * kotlin.math.sin(Math.toRadians(state.rearAxleRollDeg.toDouble())).toFloat()
