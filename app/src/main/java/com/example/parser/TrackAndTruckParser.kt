@@ -61,7 +61,25 @@ object TrackAndTruckParser {
     var frontSpringRate = 1050f
     var rearSpringRate = 1120f
     var maxCompressionFt = 1.25f
+    var frontMaxCompressionFt = 1.25f
+    var rearMaxCompressionFt = 1.25f
+    var frontMaxAngleRad = 0.50f
+    var rearMaxAngleRad = 0.50f
+    var frontRightSpringArm = 5.0f
+    var frontLeftSpringArm = -5.0f
+    var rearRightSpringArm = 5.0f
+    var rearLeftSpringArm = -5.0f
     var tireCorneringGrip = 1.75f
+    var frontRightTireCF = 1.75f
+    var frontLeftTireCF = 1.75f
+    var rearRightTireCF = 1.75f
+    var rearLeftTireCF = 1.75f
+    var frontAxleBias = 1.0f
+    var rearAxleBias = 1.0f
+    var drivetrainPctLoss = 0.0f
+    var engineFrictionCf = 0.0f
+    var redlineTimer = 30.0f
+    var fuelWeightLbs = 0.0f
     var finalDriveRatio = 4.10f
     var axleRatio = 1.0f
     var lowRangeRatio = 2.12f
@@ -83,6 +101,19 @@ object TrackAndTruckParser {
     var rearSuspType = SuspensionType.INDEPENDENT
     var frontSpringType = SpringType.COIL_OVER_SHOCK
     var rearSpringType = SpringType.COIL_OVER_SHOCK
+    var ixx = 2500f
+    var iyy = 2500f
+    var izz = 3750f
+    var refAreaSide = 125f
+    var refAreaPlanform = 150f
+    var refAreaFrontal = 75f
+    var liftCoeffCL = 1.5f
+    var sideForceCoeffCY = 5.0f
+    var clp = -0.2f
+    var cmq = -0.2f
+    var cnr = -0.4f
+    var cgModifier = Vec3(0f, 0f, 0f)
+    var brakeBalance = 0.5f
     var axlebarOffset = Vec3(0f, 0f, 0f)
     var driveshaftPos = Vec3(0f, 0f, 0f)
     var driverHeadPos: Vec3? = null
@@ -224,15 +255,40 @@ object TrackAndTruckParser {
             "raxle.torque_pct" -> rearTorquePct = value.toFloatOrNull() ?: rearTorquePct
             "faxle.spring_rate" -> frontSpringRate = value.toFloatOrNull() ?: frontSpringRate
             "raxle.spring_rate" -> rearSpringRate = value.toFloatOrNull() ?: rearSpringRate
-            "faxle.maxcompr" -> maxCompressionFt = value.toFloatOrNull() ?: maxCompressionFt
-            "raxle.maxcompr" -> maxCompressionFt = ((maxCompressionFt + (value.toFloatOrNull() ?: maxCompressionFt)) * 0.5f)
-            "faxle.rtire.cf" -> tireCorneringGrip = value.toFloatOrNull() ?: tireCorneringGrip
+            "faxle.maxcompr" -> {
+              frontMaxCompressionFt = value.toFloatOrNull() ?: frontMaxCompressionFt
+              maxCompressionFt = frontMaxCompressionFt
+            }
+            "raxle.maxcompr" -> {
+              rearMaxCompressionFt = value.toFloatOrNull() ?: rearMaxCompressionFt
+              maxCompressionFt = (frontMaxCompressionFt + rearMaxCompressionFt) * 0.5f
+            }
+            "faxle.maxangle" -> frontMaxAngleRad = value.toFloatOrNull() ?: frontMaxAngleRad
+            "raxle.maxangle" -> rearMaxAngleRad = value.toFloatOrNull() ?: rearMaxAngleRad
+            "faxle.rtire.spring_arm" -> frontRightSpringArm = value.toFloatOrNull() ?: frontRightSpringArm
+            "faxle.ltire.spring_arm" -> frontLeftSpringArm = value.toFloatOrNull() ?: frontLeftSpringArm
+            "raxle.rtire.spring_arm" -> rearRightSpringArm = value.toFloatOrNull() ?: rearRightSpringArm
+            "raxle.ltire.spring_arm" -> rearLeftSpringArm = value.toFloatOrNull() ?: rearLeftSpringArm
+            "faxle.rtire.cf" -> {
+              val v = value.toFloatOrNull() ?: frontRightTireCF
+              frontRightTireCF = v
+              tireCorneringGrip = v
+            }
+            "faxle.ltire.cf" -> frontLeftTireCF = value.toFloatOrNull() ?: frontLeftTireCF
+            "raxle.rtire.cf" -> rearRightTireCF = value.toFloatOrNull() ?: rearRightTireCF
+            "raxle.ltire.cf" -> rearLeftTireCF = value.toFloatOrNull() ?: rearLeftTireCF
+            "faxle.axlebias" -> frontAxleBias = value.toFloatOrNull() ?: frontAxleBias
+            "raxle.axlebias" -> rearAxleBias = value.toFloatOrNull() ?: rearAxleBias
+            "xm.pct_loss" -> drivetrainPctLoss = value.toFloatOrNull() ?: drivetrainPctLoss
             "xm.final_drive" -> finalDriveRatio = value.toFloatOrNull() ?: finalDriveRatio
             "xm.axle_ratio" -> axleRatio = value.toFloatOrNull() ?: axleRatio
             "xm.xfrlowratio", "xm.lowxferratio" -> lowRangeRatio = value.toFloatOrNull() ?: lowRangeRatio
             "eng.maxhprpm" -> maxHpRpm = value.toFloatOrNull() ?: maxHpRpm
             "eng.maxtorquerpm" -> maxTorqueRpm = value.toFloatOrNull() ?: maxTorqueRpm
             "eng.redline" -> redlineRpm = value.toFloatOrNull() ?: redlineRpm
+            "eng.redlinetimer" -> redlineTimer = value.toFloatOrNull() ?: redlineTimer
+            "eng.friction_cf" -> engineFrictionCf = value.toFloatOrNull() ?: engineFrictionCf
+            "fuel.weight" -> fuelWeightLbs = value.toFloatOrNull() ?: fuelWeightLbs
             "eng.upshift_rpm" -> upshiftRpm = value.toFloatOrNull() ?: upshiftRpm
             "eng.dnshift_rpm" -> downshiftRpm = value.toFloatOrNull() ?: downshiftRpm
             "truckmodelbasename" -> modelRef = value.takeIf { it.isNotEmpty() && !it.equals("NULL", ignoreCase = true) }
@@ -248,6 +304,41 @@ object TrackAndTruckParser {
             "rearsusptype" -> rearSuspType = SuspensionType.fromCode(value.toIntOrNull())
             "frontsuspspringtype" -> frontSpringType = SpringType.fromCode(value.toIntOrNull())
             "rearsuspspringtype" -> rearSpringType = SpringType.fromCode(value.toIntOrNull())
+            "ixx,iyy,izz" -> {
+              val nums = parseFloatList(value)
+              if (nums.size >= 3) {
+                ixx = nums[0]
+                iyy = nums[1]
+                izz = nums[2]
+              }
+            }
+            "refarea" -> {
+              val nums = parseFloatList(value)
+              if (nums.size >= 3) {
+                refAreaSide = nums[0]
+                refAreaPlanform = nums[1]
+                refAreaFrontal = nums[2]
+              }
+            }
+            "cl" -> liftCoeffCL = value.toFloatOrNull() ?: liftCoeffCL
+            "cy" -> sideForceCoeffCY = value.toFloatOrNull() ?: sideForceCoeffCY
+            "clp,cmq,cnr" -> {
+              val nums = parseFloatList(value)
+              if (nums.size >= 3) {
+                clp = nums[0]
+                cmq = nums[1]
+                cnr = nums[2]
+              }
+            }
+            "cgmodifier" -> {
+              val nums = parseFloatList(value)
+              if (nums.size >= 3) {
+                cgModifier = Vec3(nums[0], nums[1], nums[2])
+              } else if (nums.size == 1) {
+                cgModifier = Vec3(0f, nums[0], 0f)
+              }
+            }
+            "brakebalance" -> brakeBalance = value.toFloatOrNull() ?: brakeBalance
             "xm.maxgear" -> maxGear = value.toIntOrNull() ?: maxGear
             "eng.torquetablecount" -> torqueTableCount = value.toIntOrNull() ?: torqueTableCount
             "eng.maxhp" -> hp = value.toFloatOrNull()
@@ -322,7 +413,25 @@ object TrackAndTruckParser {
       frontSpringRate = frontSpringRate,
       rearSpringRate = rearSpringRate,
       maxCompressionFt = maxCompressionFt,
+      frontMaxCompressionFt = frontMaxCompressionFt,
+      rearMaxCompressionFt = rearMaxCompressionFt,
+      frontMaxAngleRad = frontMaxAngleRad,
+      rearMaxAngleRad = rearMaxAngleRad,
+      frontRightSpringArm = frontRightSpringArm,
+      frontLeftSpringArm = frontLeftSpringArm,
+      rearRightSpringArm = rearRightSpringArm,
+      rearLeftSpringArm = rearLeftSpringArm,
       tireCorneringGrip = tireCorneringGrip,
+      frontRightTireCF = frontRightTireCF,
+      frontLeftTireCF = frontLeftTireCF,
+      rearRightTireCF = rearRightTireCF,
+      rearLeftTireCF = rearLeftTireCF,
+      frontAxleBias = frontAxleBias,
+      rearAxleBias = rearAxleBias,
+      drivetrainPctLoss = drivetrainPctLoss,
+      engineFrictionCf = engineFrictionCf,
+      redlineTimer = redlineTimer,
+      fuelWeightLbs = fuelWeightLbs,
       gearRatios = gearRatios,
       gearInertias = gearInertias,
       finalDriveRatio = finalDriveRatio,
@@ -347,6 +456,19 @@ object TrackAndTruckParser {
       rearSuspType = rearSuspType,
       frontSuspSpringType = frontSpringType,
       rearSuspSpringType = rearSpringType,
+      ixx = ixx,
+      iyy = iyy,
+      izz = izz,
+      refAreaSideSqFt = refAreaSide,
+      refAreaPlanformSqFt = refAreaPlanform,
+      refAreaFrontalSqFt = refAreaFrontal,
+      liftCoeffCL = liftCoeffCL,
+      sideForceCoeffCY = sideForceCoeffCY,
+      clp = clp,
+      cmq = cmq,
+      cnr = cnr,
+      cgModifier = cgModifier,
+      brakeBalance = brakeBalance,
       axlebarOffset = axlebarOffset,
       driveshaftPos = driveshaftPos,
       driverHeadPos = driverHeadPos,

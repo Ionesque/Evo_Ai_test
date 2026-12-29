@@ -118,13 +118,17 @@ object SimVehicleDefaults {
         gearIndex == 0 -> 3 // Neutral
         else -> (3 + gearIndex).coerceIn(4, 9) // 1st..6th
       }
-    if (parsedInertias.size >= 9) {
-      val v = parsedInertias[slot - 1]
-      if (v >= 0f) return v
-    } else if (gearIndex > 0 && parsedInertias.size >= gearIndex) {
-      // Compact list containing forward gears only
-      val v = parsedInertias[gearIndex - 1]
-      if (v > 0f) return v
+    if (parsedInertias.isNotEmpty()) {
+      val idx =
+        when {
+          gearIndex < 0 -> 1 // Reverse
+          gearIndex == 0 -> 2 // Neutral
+          else -> (2 + gearIndex).coerceIn(3, parsedInertias.size - 1)
+        }
+      if (idx in parsedInertias.indices) {
+        val v = parsedInertias[idx]
+        if (v >= 0f) return v
+      }
     }
     return DEFAULT_GEAR_INERTIAS_1_TO_9[slot - 1]
   }

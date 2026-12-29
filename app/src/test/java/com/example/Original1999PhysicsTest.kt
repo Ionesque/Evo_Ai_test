@@ -16,19 +16,24 @@ import com.example.data.SimVehicleRigidBody
 import com.example.data.SimWeather
 import com.example.data.SkidList
 import com.example.data.SkidMarkTracker
+import com.example.data.TruckAssemblyResult
 import com.example.data.TruckDriveInput
 import com.example.data.TruckDrivePhysics
 import com.example.data.TruckLightingState
 import com.example.data.TruckPhysicsProfile
 import com.example.model.EngineAspiration
+import com.example.model.EvoModel3D
 import com.example.model.EvoTrackData
 import com.example.model.EvoTruckSpec
 import com.example.model.SlipDiffType
+import com.example.model.SpringType
+import com.example.model.SuspensionType
 import com.example.model.TerrainSurfaceMode
 import com.example.model.TimeOfDay
 import com.example.model.TrackCollisionBox
 import com.example.model.TrackTerrainData
 import com.example.model.TransferCaseType
+import com.example.model.TruckDetailLevel
 import com.example.model.Vec3
 import com.example.model.WeatherType
 import com.example.parser.EvoSitTrackParser
@@ -862,6 +867,12 @@ class Original1999PhysicsTest {
       val groundAtCenter = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, driveSt.tileX, driveSt.tileZ)
       assertTrue("Step $stepIdx: body origin fell under terrain (wPosY=${rb.wPosY}, ground=$groundAtCenter)", rb.wPosY > groundAtCenter - 0.5f)
       assertTrue("Step $stepIdx: visual verticalPosFt sunk deeply (${driveSt.verticalPosFt})", driveSt.verticalPosFt > -maxAllowedPen)
+      assertTrue("Step $stepIdx: front right compression exceeded maxcompr (${rb.fRtire.compression} > ${profile.frontMaxCompressionFt})", rb.fRtire.compression <= profile.frontMaxCompressionFt + 1e-4f)
+      assertTrue("Step $stepIdx: front left compression exceeded maxcompr (${rb.fLtire.compression} > ${profile.frontMaxCompressionFt})", rb.fLtire.compression <= profile.frontMaxCompressionFt + 1e-4f)
+      assertTrue("Step $stepIdx: rear right compression exceeded maxcompr (${rb.rRtire.compression} > ${profile.rearMaxCompressionFt})", rb.rRtire.compression <= profile.rearMaxCompressionFt + 1e-4f)
+      assertTrue("Step $stepIdx: rear left compression exceeded maxcompr (${rb.rLtire.compression} > ${profile.rearMaxCompressionFt})", rb.rLtire.compression <= profile.rearMaxCompressionFt + 1e-4f)
+      assertTrue("Step $stepIdx: front axle angle exceeded maxangle rad (${rb.frontAxleAngleRad})", abs(rb.frontAxleAngleRad) <= profile.frontMaxAngleRad + 1e-4f)
+      assertTrue("Step $stepIdx: rear axle angle exceeded maxangle rad (${rb.rearAxleAngleRad})", abs(rb.rearAxleAngleRad) <= profile.rearMaxAngleRad + 1e-4f)
       assertTrue("Step $stepIdx: non-finite physics state", rb.wPosY.isFinite() && driveSt.speedFtPerSec.isFinite())
     }
     assertTrue("Truck must continue driving after crossing steep ridge (speed=${driveSt.speedFtPerSec})", driveSt.speedFtPerSec > 8f)
@@ -886,6 +897,10 @@ class Original1999PhysicsTest {
       val groundH = TerrainSplineProcessor.sampleSubdividedHeightFt(terrain, dropSt.tileX, dropSt.tileZ)
       assertTrue("Hard drop step $stepIdx clipped underground (wPosY=${rb.wPosY}, ground=$groundH)", rb.wPosY > groundH - 0.5f)
       assertTrue("Hard drop step $stepIdx visual offset sunk (${dropSt.verticalPosFt})", dropSt.verticalPosFt > -maxAllowedPen)
+      assertTrue("Hard drop step $stepIdx front compression exceeded maxcompr (${rb.fRtire.compression})", rb.fRtire.compression <= profile.frontMaxCompressionFt + 1e-4f)
+      assertTrue("Hard drop step $stepIdx rear compression exceeded maxcompr (${rb.rRtire.compression})", rb.rRtire.compression <= profile.rearMaxCompressionFt + 1e-4f)
+      assertTrue("Hard drop step $stepIdx front axle angle exceeded maxangle (${rb.frontAxleAngleRad})", abs(rb.frontAxleAngleRad) <= profile.frontMaxAngleRad + 1e-4f)
+      assertTrue("Hard drop step $stepIdx rear axle angle exceeded maxangle (${rb.rearAxleAngleRad})", abs(rb.rearAxleAngleRad) <= profile.rearMaxAngleRad + 1e-4f)
     }
     assertTrue("Truck must recover and keep driving after hard landing (speed=${dropSt.speedFtPerSec})", dropSt.speedFtPerSec > 10f)
 
@@ -906,6 +921,189 @@ class Original1999PhysicsTest {
     }
     val recoveredSm = SimVehicleRigidBody.genMatrix(invertedSt.rigidBody!!.theta, invertedSt.rigidBody!!.phi, invertedSt.rigidBody!!.psi)
     assertTrue("Upside-down truck must self-right via heliTimer (m5=${recoveredSm.m5})", recoveredSm.m5 > 0.7f)
+  }
+
+  @Test
+  fun simC_turnStability_noOneSidedSuspensionLockoutOrPersistentSidewaysSlide() {
+    val base = makeSyntheticTrack(gridSize = 64)
+    val flatHeights = FloatArray(64 * 64) { 10f }
+    val flatTerrain =
+      base.terrainData!!.copy(
+        heightMapFt = flatHeights,
+        minHeightFt = 10f,
+        maxHeightFt = 10f,
+      )
+    val flatTrack =
+      base.copy(
+        heights = flatHeights,
+        terrainData = flatTerrain,
+        startWorldPos = Vec3(32f * 32f, 10f, 32f * 32f),
+      )
+
+    val xtrkFile =
+      listOf(java.io.File("../DemoData/XTRKB1.TRK"), java.io.File("DemoData/XTRKB1.TRK"))
+        .first { it.exists() }
+    val xtrkSpec = TrackAndTruckParser.parseTruckSpec("XTRKB1.TRK", xtrkFile.readText())
+    val profiles =
+      listOf(
+        "Default4x4" to TruckPhysicsProfile.fromSpec(null),
+        "XTRKB1" to TruckPhysicsProfile.fromSpec(xtrkSpec),
+      )
+
+    for ((label, profile) in profiles) {
+      var st = TruckDrivePhysics.initialStateForTrack(flatTrack)
+      repeat(45) {
+        st = TruckDrivePhysics.step(st, TruckDriveInput(throttle = 1f), profile, flatTrack, 1f / 30f)
+      }
+
+      var maxAbsPhiDeg = 0f
+      var minRightCompression = Float.POSITIVE_INFINITY
+      repeat(60) {
+        st = TruckDrivePhysics.step(st, TruckDriveInput(throttle = 1f, steer = 1f), profile, flatTrack, 1f / 30f)
+        val rb = st.rigidBody!!
+        val phiDeg = abs(rb.phi * (180f / PI.toFloat()))
+        if (phiDeg > maxAbsPhiDeg) maxAbsPhiDeg = phiDeg
+        if (rb.fRtire.compression < minRightCompression) minRightCompression = rb.fRtire.compression
+      }
+      assertTrue("$label should not roll over or lock suspension during turn (maxPhi=$maxAbsPhiDeg)", maxAbsPhiDeg < 25f)
+      assertTrue("$label inside front wheel should remain loaded without full blowout (minCompr=$minRightCompression)", minRightCompression > 0.15f)
+
+      // Release steer and continue driving straight for 2.5s; roll and lateral slip must damp back cleanly
+      repeat(75) {
+        st = TruckDrivePhysics.step(st, TruckDriveInput(throttle = 0.8f, steer = 0f), profile, flatTrack, 1f / 30f)
+      }
+      val endRb = st.rigidBody!!
+      val endPhiDeg = abs(endRb.phi * (180f / PI.toFloat()))
+      assertTrue("$label roll must recover near level after releasing steer (endPhi=$endPhiDeg)", endPhiDeg < 1.5f)
+      assertTrue("$label must not keep sliding sideways after releasing steer (bx=${endRb.bvel.x})", abs(endRb.bvel.x) < 0.8f)
+      assertTrue(
+        "$label left/right suspension must re-balance cleanly (R=${endRb.fRtire.compression}, L=${endRb.fLtire.compression})",
+        abs(endRb.fRtire.compression - endRb.fLtire.compression) < 0.15f,
+      )
+    }
+  }
+
+  @Test
+  fun simC_transmission_usesTrkShiftPointsAndShiftsThroughAllGears() {
+    val base = makeSyntheticTrack(gridSize = 64)
+    val flatHeights = FloatArray(64 * 64) { 10f }
+    val flatTrack =
+      base.copy(
+        heights = flatHeights,
+        terrainData =
+          base.terrainData!!.copy(
+            heightMapFt = flatHeights,
+            minHeightFt = 10f,
+            maxHeightFt = 10f,
+          ),
+        startWorldPos = Vec3(32f * 32f, 10f, 32f * 32f),
+      )
+
+    val xtrkFile =
+      listOf(java.io.File("../DemoData/XTRKB1.TRK"), java.io.File("DemoData/XTRKB1.TRK"))
+        .first { it.exists() }
+    val xtrkSpec = TrackAndTruckParser.parseTruckSpec("XTRKB1.TRK", xtrkFile.readText())
+    val xtrkProfile = TruckPhysicsProfile.fromSpec(xtrkSpec)
+
+    // Verify parsed .TRK shift points, inertial properties, and axle geometry
+    assertEquals(4500f, xtrkProfile.upshiftRpm, 1f)
+    assertEquals(2000f, xtrkProfile.downshiftRpm, 1f)
+    assertEquals(5501f, xtrkProfile.redlineRpm, 1f)
+    assertEquals(4.636f, xtrkProfile.effectiveFinalDrive, 0.01f)
+    assertEquals(2500f, xtrkProfile.ixx, 1f)
+    assertEquals(-0.70f, xtrkProfile.frontAxleStaticYFt, 0.01f)
+    assertEquals(-0.70f, xtrkProfile.rearAxleStaticYFt, 0.01f)
+    assertEquals(1.375f, xtrkProfile.tireRadiusFt, 0.05f)
+    assertEquals(1.25f, xtrkProfile.frontMaxCompressionFt, 0.001f)
+    assertEquals(1.25f, xtrkProfile.rearMaxCompressionFt, 0.001f)
+    assertEquals(0.50f, xtrkProfile.frontMaxAngleRad, 0.001f)
+    assertEquals(0.50f, xtrkProfile.rearMaxAngleRad, 0.001f)
+    assertEquals(5.0f, xtrkProfile.frontRightSpringArm, 0.001f)
+    assertEquals(-5.0f, xtrkProfile.frontLeftSpringArm, 0.001f)
+    assertEquals(5.0f, xtrkProfile.rearRightSpringArm, 0.001f)
+    assertEquals(-5.0f, xtrkProfile.rearLeftSpringArm, 0.001f)
+    assertEquals(1.75f, xtrkProfile.frontRightTireCF, 0.001f)
+    assertEquals(1.75f, xtrkProfile.frontLeftTireCF, 0.001f)
+    assertEquals(1.75f, xtrkProfile.rearRightTireCF, 0.001f)
+    assertEquals(1.75f, xtrkProfile.rearLeftTireCF, 0.001f)
+    assertEquals(0.0f, xtrkProfile.brakeBalance, 0.001f)
+    assertEquals(0.0f, xtrkProfile.fuelWeightLbs, 0.001f)
+    assertEquals(0.0f, xtrkProfile.drivetrainPctLoss, 0.001f)
+    assertEquals(0.0f, xtrkProfile.engineFrictionCf, 0.001f)
+    assertEquals(30.0f, xtrkProfile.redlineTimer, 0.001f)
+
+    // Verify assembly-measured tire radius overrides the fallback when supplied
+    val dummyModel =
+      EvoModel3D(
+        name = "xterray",
+        formatLabel = "SMF",
+        subMeshes = emptyList(),
+        textureRefs = emptyList(),
+        minBounds = Vec3(-3f, -1f, -7f),
+        maxBounds = Vec3(3f, 5f, 7f),
+        rawSummary = "",
+      )
+    val withBiggerTire =
+      TruckPhysicsProfile.fromSpec(
+        xtrkSpec,
+        TruckAssemblyResult(
+          spec = xtrkSpec,
+          model = dummyModel,
+          texturesByName = emptyMap(),
+          primaryTexture = null,
+          detailLevel = TruckDetailLevel.HIGH,
+          activeFrontSuspType = SuspensionType.INDEPENDENT,
+          activeRearSuspType = SuspensionType.LIVE_AXLE,
+          activeFrontSpringType = SpringType.COIL_OVER_SHOCK,
+          activeRearSpringType = SpringType.LEAF_SPRING,
+          frontAxleSourceLabel = "front",
+          rearAxleSourceLabel = "rear",
+          bodyAssetFound = true,
+          leftTireAssetFound = true,
+          rightTireAssetFound = true,
+          resolvedBodyName = "xterray.smf",
+          resolvedLeftTireName = "xtire.smf",
+          resolvedRightTireName = "xtire.smf",
+          resolvedTireRadiusFt = 1.65f,
+        ),
+      )
+    assertEquals(1.65f, withBiggerTire.tireRadiusFt, 0.01f)
+
+    // Verify progressive upshifting 1 -> 2 -> 3 -> 4 and braking downshifts on both XTRKB1 and Default4x4
+    for ((label, profile) in listOf("Default4x4" to TruckPhysicsProfile.fromSpec(null), "XTRKB1" to xtrkProfile)) {
+      var st = TruckDrivePhysics.initialStateForTrack(flatTrack)
+      val seenGears = linkedSetOf(st.gearIndex)
+      repeat(300) {
+        st = TruckDrivePhysics.step(st, TruckDriveInput(throttle = 1f), profile, flatTrack, 1f / 30f)
+        seenGears += st.gearIndex
+      }
+      assertTrue("$label should shift progressively up into at least 4th gear (seen=$seenGears)", seenGears.containsAll(listOf(1, 2, 3, 4)))
+      val topAccelGear = st.gearIndex
+      assertTrue("$label should finish strong at high speed (mph=${st.mph})", st.mph > 65f)
+
+      // Brake/decelerate until downshifting occurs
+      repeat(120) {
+        st = TruckDrivePhysics.step(st, TruckDriveInput(brakeReverse = 0.8f), profile, flatTrack, 1f / 30f)
+      }
+      assertTrue("$label should downshift from gear $topAccelGear during braking (now=${st.gearIndex})", st.gearIndex < topAccelGear)
+    }
+
+    // Custom .TRK shift point override (lower upshift_rpm -> shifts into 2nd earlier than XTRKB1's 4500 RPM)
+    val earlyShiftSpec = xtrkSpec.copy(upshiftRpm = 3500f, downshiftRpm = 1600f)
+    val earlyProfile = TruckPhysicsProfile.fromSpec(earlyShiftSpec)
+    assertEquals(3500f, earlyProfile.upshiftRpm, 1f)
+    assertEquals(1600f, earlyProfile.downshiftRpm, 1f)
+    var sEarly = TruckDrivePhysics.initialStateForTrack(flatTrack)
+    var sStd = TruckDrivePhysics.initialStateForTrack(flatTrack)
+    var earlyShiftStep = -1
+    var stdShiftStep = -1
+    for (step in 1..90) {
+      sEarly = TruckDrivePhysics.step(sEarly, TruckDriveInput(throttle = 1f), earlyProfile, flatTrack, 1f / 30f)
+      sStd = TruckDrivePhysics.step(sStd, TruckDriveInput(throttle = 1f), xtrkProfile, flatTrack, 1f / 30f)
+      if (earlyShiftStep < 0 && sEarly.gearIndex >= 2) earlyShiftStep = step
+      if (stdShiftStep < 0 && sStd.gearIndex >= 2) stdShiftStep = step
+    }
+    assertTrue("Both should shift to 2nd (early=$earlyShiftStep, std=$stdShiftStep)", earlyShiftStep in 1 until stdShiftStep)
   }
 }
 

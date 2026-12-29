@@ -75,6 +75,7 @@ data class TruckAssemblyResult(
   val resolvedRightTireName: String?,
   val driverPartsFound: List<String> = emptyList(),
   val partsResolution: TruckPartsResolution? = null,
+  val resolvedTireRadiusFt: Float? = null,
 ) {
   val tireAssetFound: Boolean
     get() = leftTireAssetFound || rightTireAssetFound
@@ -897,6 +898,26 @@ class EvoContentRepository(private val context: Context) {
         loadModelTextures(rightTireItem, rightTireModel, withPaint = false)
       }
 
+      val resolvedTireRadiusFt =
+        (rightTireModel ?: leftTireModel)?.let { tm ->
+          val verts = tm.subMeshes.flatMap { it.vertices }
+          if (verts.isEmpty()) null
+          else {
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var minZ = Float.POSITIVE_INFINITY
+            var maxZ = Float.NEGATIVE_INFINITY
+            for (v in verts) {
+              if (v.y < minY) minY = v.y
+              if (v.y > maxY) maxY = v.y
+              if (v.z < minZ) minZ = v.z
+              if (v.z > maxZ) maxZ = v.z
+            }
+            val dia = kotlin.math.max(maxY - minY, maxZ - minZ)
+            if (dia in 1.2f..7.5f) dia * 0.5f else null
+          }
+        }
+
       val mounts =
         spec.wheelMounts.ifEmpty {
           val halfTrack = (spec.widthFt * 0.42f)
@@ -1132,6 +1153,7 @@ class EvoContentRepository(private val context: Context) {
         resolvedRightTireName = rightTireItem?.name,
         driverPartsFound = driverOutput.resolvedPartNames,
         partsResolution = partsResolution,
+        resolvedTireRadiusFt = resolvedTireRadiusFt,
       )
     }
 

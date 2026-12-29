@@ -3,6 +3,7 @@ package com.example.data
 import com.example.model.EngineAspiration
 import com.example.model.SlipDiffType
 import com.example.model.TransferCaseType
+import com.example.model.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -123,6 +124,11 @@ object SimVehicleRigidBody {
     // Terrain physical pitch/roll underneath the vehicle (rad, SIM.C sign convention)
     val terrainTheta: Float = 0f,
     val terrainPhi: Float = 0f,
+    // Per-axle swing angles (rad, clamped to ±faxle.maxangle / ±raxle.maxangle) & body-Y heights
+    val frontAxleAngleRad: Float = 0f,
+    val rearAxleAngleRad: Float = 0f,
+    val frontAxleBposY: Float = -0.70f,
+    val rearAxleBposY: Float = -0.70f,
     // Cumulative seconds spent upside-down & immobilized on roof for SIM.C heliTimer auto-righting
     val upsideDownSec: Float = 0f,
   )
@@ -183,9 +189,9 @@ object SimVehicleRigidBody {
     return if (l > 1e-6f) Vec3f(a.x / l, a.y / l, a.z / l) else Vec3f(0f, 1f, 0f)
   }
 
-  /** Compute total vehicle weight (lb) and mass (slugs) per `SIM.C::massnweight()`. */
+  /** Compute total vehicle weight (lb) and mass (slugs) per `SIM.C::massnweight()` line 4966. */
   fun totalWeightLbs(profile: TruckPhysicsProfile): Float =
-    (profile.dryWeightLbs + profile.frontAxleWeightLbs + profile.rearAxleWeightLbs).coerceAtLeast(1000f)
+    (profile.dryWeightLbs + profile.fuelWeightLbs + profile.frontAxleWeightLbs + profile.rearAxleWeightLbs).coerceAtLeast(1000f)
 
   /** Compute equilibrium static spring compression per wheel on flat ground (ft). */
   fun staticSagFt(profile: TruckPhysicsProfile): Float {
@@ -206,11 +212,13 @@ object SimVehicleRigidBody {
     gearIndex: Int = 1,
   ): RigidBodyState {
     val totalW = totalWeightLbs(profile)
-    val fStatic = (totalW * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f)
-    val rStatic = (totalW * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f)
+    val fStatic = ((totalW * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f)).coerceIn(0f, profile.frontMaxCompressionFt)
+    val rStatic = ((totalW * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f)).coerceIn(0f, profile.rearMaxCompressionFt)
     val sagAvg = 0.5f * (fStatic + rStatic)
-    val axleY = -abs(SimVehicleDefaults.AXLE_Y_FT) // -4.0 ft below body origin
-    val eqHeight = abs(axleY) + profile.tireRadiusFt - sagAvg
+    val fAxleY = profile.frontAxleStaticYFt
+    val rAxleY = profile.rearAxleStaticYFt
+    val axleYAvg = 0.5f * (fAxleY + rAxleY)
+    val eqHeight = max(0.5f, abs(axleYAvg) + profile.tireRadiusFt - sagAvg)
 
     // In SIM.C, nose up (+terrainPitchDeg) corresponds to theta < 0; right side up (+terrainRollDeg) corresponds to phi > 0.
     val theta = -terrainPitchDeg * SimMath.DEG_TO_RAD
@@ -219,10 +227,10 @@ object SimVehicleRigidBody {
 
     val halfWb = profile.wheelbaseFt * 0.5f
     val halfTw = profile.trackWidthFt * 0.5f
-    val fTire = TireSimState(compression = fStatic, prevCompression = fStatic, bpos = Vec3f(halfTw, axleY, halfWb))
-    val flTire = TireSimState(compression = fStatic, prevCompression = fStatic, bpos = Vec3f(-halfTw, axleY, halfWb))
-    val rTire = TireSimState(compression = rStatic, prevCompression = rStatic, bpos = Vec3f(halfTw, axleY, -halfWb))
-    val rlTire = TireSimState(compression = rStatic, prevCompression = rStatic, bpos = Vec3f(-halfTw, axleY, -halfWb))
+    val fTire = TireSimState(compression = fStatic, prevCompression = fStatic, bpos = Vec3f(halfTw, fAxleY + fStatic, halfWb))
+    val flTire = TireSimState(compression = fStatic, prevCompression = fStatic, bpos = Vec3f(-halfTw, fAxleY + fStatic, halfWb))
+    val rTire = TireSimState(compression = rStatic, prevCompression = rStatic, bpos = Vec3f(halfTw, rAxleY + rStatic, -halfWb))
+    val rlTire = TireSimState(compression = rStatic, prevCompression = rStatic, bpos = Vec3f(-halfTw, rAxleY + rStatic, -halfWb))
 
     return RigidBodyState(
       wPosY = groundCenterFt + eqHeight,
@@ -237,6 +245,8 @@ object SimVehicleRigidBody {
       eqHeightAboveGroundFt = eqHeight,
       terrainTheta = theta,
       terrainPhi = phi,
+      frontAxleBposY = fAxleY + fStatic,
+      rearAxleBposY = rAxleY + rStatic,
     )
   }
 
@@ -360,13 +370,16 @@ object SimVehicleRigidBody {
     // Tire static geometry in body frame (+X right, +Y up, +Z forward)
     val halfWb = profile.wheelbaseFt * 0.5f
     val halfTw = profile.trackWidthFt * 0.5f
-    val staticAxleY = -abs(SimVehicleDefaults.AXLE_Y_FT) // -4.0 ft
+    val fStaticAxleY = profile.frontAxleStaticYFt
+    val rStaticAxleY = profile.rearAxleStaticYFt
+    val avgStaticAxleY = 0.5f * (fStaticAxleY + rStaticAxleY)
     val radius = profile.tireRadiusFt
-    val cgOffset = Vec3f(0f, profile.cgOffsetYFt, 0f)
+    val cgOffset = Vec3f(profile.cgOffsetXFt, profile.cgOffsetYFt, profile.cgOffsetZFt)
 
-    val fStaticSag = (weight * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f)
-    val rStaticSag = (weight * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f)
-    val maxCompr = max(profile.maxCompressionFt, max(fStaticSag, rStaticSag) * 1.65f)
+    val fMaxCompr = profile.frontMaxCompressionFt.coerceIn(0.35f, 3.0f)
+    val rMaxCompr = profile.rearMaxCompressionFt.coerceIn(0.35f, 3.0f)
+    val fStaticSag = ((weight * 0.25f) / profile.frontSpringRate.coerceAtLeast(100f)).coerceIn(0f, fMaxCompr)
+    val rStaticSag = ((weight * 0.25f) / profile.rearSpringRate.coerceAtLeast(100f)).coerceIn(0f, rMaxCompr)
 
     // ------------------------------------------------------------------
     // 1. Sample 4-corner terrain height & surface normal (SIM.C axle_compression + bodyaxiscompression)
@@ -381,35 +394,42 @@ object SimVehicleRigidBody {
     val rho = if (inOpenWater) SimTireModel.RHO_WATER else SimTireModel.RHO_AIR
 
     // Static contact positions for the 4 corners relative to body origin (bottom of tire = staticAxleY - radius)
-    val staticContactFR = Vec3f(halfTw, staticAxleY - radius, halfWb)
-    val staticContactFL = Vec3f(-halfTw, staticAxleY - radius, halfWb)
-    val staticContactRR = Vec3f(halfTw, staticAxleY - radius, -halfWb)
-    val staticContactRL = Vec3f(-halfTw, staticAxleY - radius, -halfWb)
+    val staticContactFR = Vec3f(halfTw, fStaticAxleY - radius, halfWb)
+    val staticContactFL = Vec3f(-halfTw, fStaticAxleY - radius, halfWb)
+    val staticContactRR = Vec3f(halfTw, rStaticAxleY - radius, -halfWb)
+    val staticContactRL = Vec3f(-halfTw, rStaticAxleY - radius, -halfWb)
 
-    // 16 chassis & undercarriage scrape points (scaled from VEHICLE.CPP sc[1..12] + belly frame rails)
-    val bodyX = (halfTw * 0.78f).coerceAtLeast(1.8f)
+    // Chassis & undercarriage scrape points (exact .TRK sc[1..12] or fallback belly frame rails)
+    val bodyX = (halfTw * 0.85f).coerceAtLeast(1.8f)
     val frontZ = halfWb + 1.6f
     val rearZ = -halfWb - 1.6f
-    val bellyY = staticAxleY + radius * 0.35f
+    val lowerBodyY = max(0.45f, avgStaticAxleY + radius * 0.85f)
+    val midBodyY = lowerBodyY + 1.9f
+    val roofY = lowerBodyY + 4.2f
+    val bellyY = max(0.05f, avgStaticAxleY + radius * 0.55f)
     val scrapePoints =
-      arrayOf(
-        Vec3f(-bodyX, -1.2f, frontZ), // 1: left front bumper
-        Vec3f(bodyX, -1.2f, frontZ), // 2: right front bumper
-        Vec3f(-bodyX, 2.2f, frontZ), // 3: left hood
-        Vec3f(bodyX, 2.2f, frontZ), // 4: right hood
-        Vec3f(-bodyX * 0.75f, 4.3f, halfWb * 0.35f), // 5: left front cab roof
-        Vec3f(bodyX * 0.75f, 4.3f, halfWb * 0.35f), // 6: right front cab roof
-        Vec3f(-bodyX, 4.6f, -halfWb * 0.25f), // 7: left rear cab roof
-        Vec3f(bodyX, 4.6f, -halfWb * 0.25f), // 8: right rear cab roof
-        Vec3f(-bodyX, 2.4f, rearZ), // 9: left tailgate
-        Vec3f(bodyX, 2.4f, rearZ), // 10: right tailgate
-        Vec3f(-bodyX, -1.2f, rearZ), // 11: left rear bumper
-        Vec3f(bodyX, -1.2f, rearZ), // 12: right rear bumper
-        Vec3f(-bodyX * 0.80f, bellyY, halfWb * 0.45f), // 13: FL belly skid
-        Vec3f(bodyX * 0.80f, bellyY, halfWb * 0.45f), // 14: FR belly skid
-        Vec3f(-bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 15: RL belly skid
-        Vec3f(bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 16: RR belly skid
-      )
+      if (profile.collisionPoints.isNotEmpty()) {
+        profile.collisionPoints.map { Vec3f(it.x, it.y, it.z) }.toTypedArray()
+      } else {
+        arrayOf(
+          Vec3f(-bodyX, lowerBodyY, frontZ), // 1: left front bumper
+          Vec3f(bodyX, lowerBodyY, frontZ), // 2: right front bumper
+          Vec3f(-bodyX, midBodyY, frontZ), // 3: left hood
+          Vec3f(bodyX, midBodyY, frontZ), // 4: right hood
+          Vec3f(-bodyX * 0.75f, roofY, halfWb * 0.35f), // 5: left front cab roof
+          Vec3f(bodyX * 0.75f, roofY, halfWb * 0.35f), // 6: right front cab roof
+          Vec3f(-bodyX, roofY, -halfWb * 0.25f), // 7: left rear cab roof
+          Vec3f(bodyX, roofY, -halfWb * 0.25f), // 8: right rear cab roof
+          Vec3f(-bodyX, midBodyY, rearZ), // 9: left tailgate
+          Vec3f(bodyX, midBodyY, rearZ), // 10: right tailgate
+          Vec3f(-bodyX, lowerBodyY, rearZ), // 11: left rear bumper
+          Vec3f(bodyX, lowerBodyY, rearZ), // 12: right rear bumper
+          Vec3f(-bodyX * 0.80f, bellyY, halfWb * 0.45f), // 13: FL belly skid
+          Vec3f(bodyX * 0.80f, bellyY, halfWb * 0.45f), // 14: FR belly skid
+          Vec3f(-bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 15: RL belly skid
+          Vec3f(bodyX * 0.80f, bellyY, -halfWb * 0.45f), // 16: RR belly skid
+        )
+      }
 
     data class CornerSampleResult(
       val sample: GroundSample,
@@ -419,6 +439,8 @@ object SimVehicleRigidBody {
       val prevCompr: Float,
       val dampVel: Float,
       val onGnd: Boolean,
+      val isFront: Boolean = true,
+      val maxCompr: Float = 1.25f,
     )
 
     fun evaluateCornerAt(
@@ -428,7 +450,9 @@ object SimVehicleRigidBody {
       evalTileZ: Float,
       evalWPosY: Float,
       evalSm: Mat3,
+      isFront: Boolean = true,
     ): CornerSampleResult {
+      val maxComp = if (isFront) fMaxCompr else rMaxCompr
       val ipos = xformB2I(staticContact, evalSm)
       val cTileX = evalTileX + ipos.x / tileSizeFt
       val cTileZ = evalTileZ - ipos.z / tileSizeFt // SIM.C +Z maps to -tileZ
@@ -444,8 +468,9 @@ object SimVehicleRigidBody {
         } else {
           0f
         }
-      val clampedCompr = rawCompr.coerceIn(0f, maxCompr)
-      val bY = staticAxleY + clampedCompr
+      // Strict .TRK per-axle maxcompr limit (SIM.C::axle_repo() lines 8174–8200)
+      val clampedCompr = rawCompr.coerceIn(0f, maxComp)
+      val bY = staticContact.y + radius + clampedCompr
       val bpos = Vec3f(staticContact.x, bY, staticContact.z)
       // SIM.C lines 8099 & 8300: damping_velocity = (prevCompression - newCompression) / dt
       val dampVel = ((prevCompr - clampedCompr) / dt).coerceIn(-25f, 25f)
@@ -457,7 +482,80 @@ object SimVehicleRigidBody {
         prevCompr = prevCompr,
         dampVel = dampVel,
         onGnd = rawCompr > 0.0f,
+        isFront = isFront,
+        maxCompr = maxComp,
       )
+    }
+
+    data class AxleGeometryResult(
+      val right: CornerSampleResult,
+      val left: CornerSampleResult,
+      val angleRad: Float,
+      val bposY: Float,
+      val excessPush: Float,
+    )
+
+    // Implements SIM.C::axle_repo() (lines 8092–8315) using exact .TRK maxangle (radians), swingradius, and spring_arm
+    fun applyAxleGeometry(
+      r: CornerSampleResult,
+      l: CornerSampleResult,
+      staticAxleY: Float,
+      maxComp: Float,
+      maxAngleRad: Float,
+      rSpringArm: Float,
+      lSpringArm: Float,
+      rPrevCompr: Float,
+      lPrevCompr: Float,
+      prevAngleRad: Float,
+    ): AxleGeometryResult {
+      val halfWidth = profile.tireWidthFt * 0.5f
+      val rSwing = sqrt((abs(r.bpos.x) + halfWidth) * (abs(r.bpos.x) + halfWidth) + radius * radius)
+      val lSwing = sqrt((abs(l.bpos.x) + halfWidth) * (abs(l.bpos.x) + halfWidth) + radius * radius)
+
+      val rawR = max(0f, r.rawCompr)
+      val rawL = max(0f, l.rawCompr)
+      val angleRad =
+        if (rawR > 0f || rawL > 0f) {
+          val ratio =
+            if (rawR + rawL > 0f) {
+              (rawR - rawL) / (lSwing + rSwing).coerceAtLeast(1.0f)
+            } else if (rawR > 0f) {
+              rawR / rSwing.coerceAtLeast(0.5f)
+            } else {
+              -(rawL / lSwing.coerceAtLeast(0.5f))
+            }
+          kotlin.math.atan(ratio.toDouble()).toFloat().coerceIn(-maxAngleRad, maxAngleRad)
+        } else {
+          prevAngleRad * 0.85f
+        }
+
+      val clampedR = rawR.coerceIn(0f, maxComp)
+      val clampedL = rawL.coerceIn(0f, maxComp)
+      val sinA = sin(angleRad.toDouble()).toFloat()
+      val avgC = 0.5f * (clampedR + clampedL)
+      val geomR = if (r.onGnd) (avgC + rSpringArm * sinA).coerceIn(0f, maxComp) else 0f
+      val geomL = if (l.onGnd) (avgC + lSpringArm * sinA).coerceIn(0f, maxComp) else 0f
+      val finalR = if (r.onGnd) max(clampedR, geomR).coerceIn(0f, maxComp) else 0f
+      val finalL = if (l.onGnd) max(clampedL, geomL).coerceIn(0f, maxComp) else 0f
+      val bposY = staticAxleY + 0.5f * (finalR + finalL)
+
+      val maxSwingDiff = (lSwing + rSwing) * kotlin.math.tan(maxAngleRad.toDouble()).toFloat()
+      val angleExcess = max(0f, abs(rawR - rawL) - maxSwingDiff)
+      val excessPush = max(max(max(0f, rawR - maxComp), max(0f, rawL - maxComp)), angleExcess * 0.5f)
+
+      val outR =
+        r.copy(
+          compr = finalR,
+          bpos = Vec3f(r.bpos.x, staticAxleY + finalR, r.bpos.z),
+          dampVel = ((rPrevCompr - finalR) / dt).coerceIn(-25f, 25f),
+        )
+      val outL =
+        l.copy(
+          compr = finalL,
+          bpos = Vec3f(l.bpos.x, staticAxleY + finalL, l.bpos.z),
+          dampVel = ((lPrevCompr - finalL) / dt).coerceIn(-25f, 25f),
+        )
+      return AxleGeometryResult(outR, outL, angleRad, bposY, excessPush)
     }
 
     var curTileX = tileX
@@ -465,17 +563,17 @@ object SimVehicleRigidBody {
     var curWPosY = prev.wPosY
     var curBvel = prev.bvel
 
-    // Pre-step safety pass (only triggers if external state/teleport placed wheels deeper than maxCompr)
-    repeat(2) {
-      val preFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm)
-      val preFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm)
-      val preRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm)
-      val preRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm)
+    // Pre-step safety pass (only triggers if external state/teleport placed wheels deeper than exact per-axle maxcompr)
+    repeat(3) {
+      val preFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm, true)
+      val preFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm, true)
+      val preRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm, false)
+      val preRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm, false)
       val corners = arrayOf(preFR, preFL, preRR, preRL)
       var worst: CornerSampleResult? = null
       var maxExcess = 0.002f
       for (c in corners) {
-        val ex = c.rawCompr - maxCompr
+        val ex = c.rawCompr - c.maxCompr
         if (ex > maxExcess) {
           maxExcess = ex
           worst = c
@@ -492,18 +590,48 @@ object SimVehicleRigidBody {
       val vn = dot(ivelPre, sn)
       if (vn < 0f) {
         val clampedIvel = Vec3f(
-          ivelPre.x - sn.x * vn * 1.05f,
-          ivelPre.y - sn.y * vn * 1.05f,
-          ivelPre.z - sn.z * vn * 1.05f,
+          ivelPre.x - sn.x * vn * 1.02f,
+          ivelPre.y - sn.y * vn * 1.02f,
+          ivelPre.z - sn.z * vn * 1.02f,
         )
         curBvel = xformI2B(clampedIvel, sm)
       }
     }
 
-    val cFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm)
-    val cFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm)
-    val cRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm)
-    val cRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm)
+    val rawFR = evaluateCornerAt(staticContactFR, prev.fRtire.compression, curTileX, curTileZ, curWPosY, sm, true)
+    val rawFL = evaluateCornerAt(staticContactFL, prev.fLtire.compression, curTileX, curTileZ, curWPosY, sm, true)
+    val rawRR = evaluateCornerAt(staticContactRR, prev.rRtire.compression, curTileX, curTileZ, curWPosY, sm, false)
+    val rawRL = evaluateCornerAt(staticContactRL, prev.rLtire.compression, curTileX, curTileZ, curWPosY, sm, false)
+    val frontAxle =
+      applyAxleGeometry(
+        r = rawFR,
+        l = rawFL,
+        staticAxleY = fStaticAxleY,
+        maxComp = fMaxCompr,
+        maxAngleRad = profile.frontMaxAngleRad,
+        rSpringArm = profile.frontRightSpringArm,
+        lSpringArm = profile.frontLeftSpringArm,
+        rPrevCompr = prev.fRtire.compression,
+        lPrevCompr = prev.fLtire.compression,
+        prevAngleRad = prev.frontAxleAngleRad,
+      )
+    val rearAxle =
+      applyAxleGeometry(
+        r = rawRR,
+        l = rawRL,
+        staticAxleY = rStaticAxleY,
+        maxComp = rMaxCompr,
+        maxAngleRad = profile.rearMaxAngleRad,
+        rSpringArm = profile.rearRightSpringArm,
+        lSpringArm = profile.rearLeftSpringArm,
+        rPrevCompr = prev.rRtire.compression,
+        lPrevCompr = prev.rLtire.compression,
+        prevAngleRad = prev.rearAxleAngleRad,
+      )
+    val cFR = frontAxle.right
+    val cFL = frontAxle.left
+    val cRR = rearAxle.right
+    val cRL = rearAxle.left
 
     // Terrain physical pitch & roll underneath the vehicle (in SIM.C radians)
     val hFrontAvg = 0.5f * (cFR.sample.heightFt + cFL.sample.heightFt)
@@ -543,9 +671,11 @@ object SimVehicleRigidBody {
     val dnShiftMph = SimTireModel.shiftSpeedMph(radius, profile.downshiftRpm, activeGearRatioPre, finalRatio)
     val allAir = !cFR.onGnd && !cFL.onGnd && !cRR.onGnd && !cRL.onGnd
     if (gear > 0 && !wantReverseDrive && !allAir) {
-      if (prev.rpm >= profile.upshiftRpm && curMph > upShiftMph && gear < gearCount) {
-        gear += 1
-      } else if (prev.rpm < profile.downshiftRpm && curMph < dnShiftMph && gear > 1) {
+      if ((prev.rpm >= profile.upshiftRpm && curMph >= upShiftMph * 0.85f) || (prev.rpm >= profile.redlineRpm * 0.94f && curMph > 2f)) {
+        if (gear < gearCount) {
+          gear += 1
+        }
+      } else if (prev.rpm < profile.downshiftRpm && curMph <= dnShiftMph * 1.05f && gear > 1) {
         gear -= 1
       }
     }
@@ -590,32 +720,60 @@ object SimVehicleRigidBody {
     bforceY -= dragY
     bforceZ -= dragZ
 
+    // Straight-line lateral anti-slide damping (prevents unintended residual crabbing after turns)
+    if (abs(steeringAngle) < 0.05f && abs(prev.r) < 0.25f) {
+      val latDampFactor = (1.5f * dt).coerceIn(0.02f, 0.35f)
+      curBvel = Vec3f(
+        x = curBvel.x * (1.0f - latDampFactor),
+        y = curBvel.y,
+        z = curBvel.z,
+      )
+    }
+    val bvelMag = mag(curBvel)
+
     // ------------------------------------------------------------------
     // 5. suspensionforce(): maxtireforce() (SIM.C lines 7223–7283)
+    //    + brakeBalance CF adjustment (SIM.C lines 3547–3559)
     // ------------------------------------------------------------------
-    fun calcMaxTireForce(c: CornerSampleResult, springRate: Float, dampingCf: Float): Pair<Float, Float> {
+    fun calcMaxTireForce(
+      c: CornerSampleResult,
+      springRate: Float,
+      dampingCf: Float,
+      baseTireCf: Float,
+      isFront: Boolean,
+    ): Pair<Float, Float> {
+      val maxComp = if (isFront) fMaxCompr else rMaxCompr
       var springF = c.compr * springRate
+      var effectiveTireCf = baseTireCf
+      if (brakePct > 0.3f) {
+        if (isFront && profile.brakeBalance < 0.5f) {
+          val reduction = (1.0f - (profile.brakeBalance / 0.5f)) * brakePct
+          effectiveTireCf = (baseTireCf * (1.0f - reduction)).coerceAtLeast(baseTireCf * 0.35f)
+        } else if (!isFront && profile.brakeBalance >= 0.5f) {
+          val reduction = (2.0f * (profile.brakeBalance - 0.5f)) * brakePct
+          effectiveTireCf = (baseTireCf * (1.0f - reduction)).coerceAtLeast(baseTireCf * 0.35f)
+        }
+      }
       val maxF =
         if (c.onGnd) {
           val springWorld = xformB2I(Vec3f(0f, springF, 0f), sm)
           val normalF = max(0f, dot(springWorld, c.sample.normalSim))
-          val maxCf = (c.sample.gripScale * profile.tireCorneringGrip).coerceAtLeast(0.15f)
+          val maxCf = (c.sample.gripScale * effectiveTireCf).coerceAtLeast(0.15f)
           normalF * maxCf
         } else {
           0f
         }
       springF -= c.dampVel * dampingCf
       if (springF < 0f) springF = 0f
-      // Gentle upper cap on single-frame damping spike so 30 Hz explicit Euler never blows up
-      val springCap = max(weight * 2.5f, springRate * maxCompr * 1.5f)
+      val springCap = max(weight * 3.5f, springRate * maxComp * 2.5f)
       if (springF > springCap) springF = springCap
       return springF to maxF
     }
 
-    val (fRSpring, fRMaxF) = calcMaxTireForce(cFR, profile.frontSpringRate, profile.frontDampingCf)
-    val (fLSpring, fLMaxF) = calcMaxTireForce(cFL, profile.frontSpringRate, profile.frontDampingCf)
-    val (rRSpring, rRMaxF) = calcMaxTireForce(cRR, profile.rearSpringRate, profile.rearDampingCf)
-    val (rLSpring, rLMaxF) = calcMaxTireForce(cRL, profile.rearSpringRate, profile.rearDampingCf)
+    val (fRSpring, fRMaxF) = calcMaxTireForce(cFR, profile.frontSpringRate, profile.frontDampingCf, profile.frontRightTireCF, true)
+    val (fLSpring, fLMaxF) = calcMaxTireForce(cFL, profile.frontSpringRate, profile.frontDampingCf, profile.frontLeftTireCF, true)
+    val (rRSpring, rRMaxF) = calcMaxTireForce(cRR, profile.rearSpringRate, profile.rearDampingCf, profile.rearRightTireCF, false)
+    val (rLSpring, rLMaxF) = calcMaxTireForce(cRL, profile.rearSpringRate, profile.rearDampingCf, profile.rearLeftTireCF, false)
     val totalMaxForce = fRMaxF + fLMaxF + rRMaxF + rLMaxF
 
     // ------------------------------------------------------------------
@@ -662,33 +820,39 @@ object SimVehicleRigidBody {
     val slipRatioAve =
       0.25f * (prev.fLtire.slipRatio + prev.fRtire.slipRatio + prev.rLtire.slipRatio + prev.rRtire.slipRatio)
 
-    // Compute engine RPM (SIM.C lines 7500–7577)
+    // Compute engine RPM (SIM.C lines 7500–7577) without false redline fuel-cut traps under wheelspin
     val iniRpm = prev.iniRpm * 0.97f
+    val driveRpm =
+      abs((curBvel.z * 60f * activeGearRatio * finalRatio) / (SimMath.TWO_PI_F * radius))
     val rpmDueSlipR =
       (slipRatioAve * 60f * activeGearRatio * finalRatio) / SimMath.TWO_PI_F
-    var targetRpm =
-      abs((curBvel.z * 60f * activeGearRatio * finalRatio) / (SimMath.TWO_PI_F * radius) + rpmDueSlipR) + iniRpm
+    var targetRpm = abs(driveRpm + rpmDueSlipR) + iniRpm
     if (allAir) {
       targetRpm = max(targetRpm, activeThrottle * profile.redlineRpm)
       val mechDrag = (MECH_WHEEL_DRAG + brakePct * BRAKE_ROTATION_STOP) * dt
       targetRpm = max(0f, targetRpm - mechDrag)
     }
-    targetRpm = targetRpm.coerceAtLeast(IDLE_RPM)
-    if (targetRpm > profile.redlineRpm) {
-      targetRpm = profile.redlineRpm + 10_000f
-    }
+    targetRpm = targetRpm.coerceIn(IDLE_RPM, profile.redlineRpm + 250f)
     var nextRpm = prev.rpm + (targetRpm - prev.rpm) * (GAGE_K * dt).coerceIn(0.15f, 1.0f)
+    val frictionDragTorque = if (activeThrottle < 0.05f) profile.engineFrictionCf * nextRpm else 0f
+    val rawEngineTorque =
+      max(0f, profile.sampleEngineTorque(nextRpm) * activeThrottle * aspirationMult - frictionDragTorque) *
+        (1f - profile.drivetrainPctLoss.coerceIn(0f, 0.85f))
     val engineTorque: Float
     if (nextRpm >= profile.redlineRpm) {
+      val acceleratingInGear = activeGearRatio != 0f && (curBvel.z / activeGearRatio) > 0f
+      val canUpshiftHigher = gear in 1 until gearCount
       engineTorque =
-        if (activeGearRatio != 0f && (curBvel.z / activeGearRatio) > 0f) {
-          0f // SIM.C fuel cut
-        } else {
-          profile.sampleEngineTorque(nextRpm) * activeThrottle * aspirationMult
+        when {
+          !acceleratingInGear -> rawEngineTorque
+          // True drivetrain over-rev (in top gear or past road speed) cuts fuel; wheelspin-only over-rev modulates traction cleanly
+          !canUpshiftHigher || driveRpm >= profile.redlineRpm -> 0f
+          else -> rawEngineTorque * 0.40f
         }
-      nextRpm = profile.redlineRpm - 250f
+      val cutFloor = max(profile.redlineRpm - 250f, min(profile.redlineRpm - 25f, profile.upshiftRpm + 25f))
+      nextRpm = cutFloor
     } else {
-      engineTorque = profile.sampleEngineTorque(nextRpm) * activeThrottle * aspirationMult
+      engineTorque = rawEngineTorque
     }
     nextRpm = nextRpm.coerceIn(IDLE_RPM, profile.redlineRpm)
 
@@ -709,7 +873,6 @@ object SimVehicleRigidBody {
       val wheelTheta: Float,
     )
 
-    val bvelMag = mag(curBvel)
     val waterDragMult = if (inOpenWater) 2.4f else 1.0f
 
     fun calcTireLong(
@@ -1062,18 +1225,30 @@ object SimVehicleRigidBody {
     rollMoment += gndRollMom + aeroForce.x * cgOffset.y - aeroForce.y * cgOffset.x
     yawMoment += gndYawMom - aeroForce.x * cgOffset.z + aeroForce.z * cgOffset.x
 
+    val frontAxleBposY = frontAxle.bposY
+    val rearAxleBposY = rearAxle.bposY
     val tiresBpos = arrayOf(cFR.bpos, cFL.bpos, cRR.bpos, cRL.bpos)
     val tiresBf = arrayOf(bfFR, bfFL, bfRR, bfRL)
+    val axleYByTire = floatArrayOf(frontAxleBposY, frontAxleBposY, rearAxleBposY, rearAxleBposY)
     for (i in 0 until 4) {
       val bp = tiresBpos[i]
       val bf = tiresBf[i]
-      val dy = bp.y - cgOffset.y
+      val dyPitch = bp.y - cgOffset.y
+      val dyRoll = axleYByTire[i] - cgOffset.y
       val dx = bp.x - cgOffset.x
       val dz = bp.z - cgOffset.z
-      val rollSign = if (dy > 0f) -1f else 1f
-      pitchMoment += bf.z * dy - bf.y * dz
-      rollMoment += -bf.x * rollSign * dy + bf.y * dx
+      val rollSign = if (dyRoll > 0f) -1f else 1f
+      pitchMoment += bf.z * dyPitch - bf.y * dz
+      rollMoment += -bf.x * rollSign * dyRoll + bf.y * dx
       yawMoment += bf.x * dz - bf.z * dx
+    }
+
+    // Gentle sway-bar roll damping (only when tires are loaded on ground, never in mid-air or inverted)
+    if (cFR.onGnd || cFL.onGnd || cRR.onGnd || cRL.onGnd) {
+      val rollDelta = SimMath.wrapPi(prev.phi - prev.terrainPhi)
+      val antiRollStiffness = profile.springRateAvg * halfTw * halfTw * 0.6f
+      val antiRollDamping = (profile.frontDampingCf + profile.rearDampingCf) * halfTw * halfTw * 0.8f
+      rollMoment -= (antiRollStiffness * rollDelta + antiRollDamping * prev.p)
     }
 
     // ------------------------------------------------------------------
@@ -1175,17 +1350,17 @@ object SimVehicleRigidBody {
     // ------------------------------------------------------------------
     var nextSm = genMatrix(nextTheta, nextPhi, nextPsi)
 
-    // 17a. reposition2() / axle_repo(): keep all 4 tires above terrain bump-stop
+    // 17a. reposition2() / axle_repo(): enforce exact .TRK per-axle maxcompr & maxangle (SIM.C lines 8174–8291)
     repeat(3) {
-      val pFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm)
-      val pFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm)
-      val pRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm)
-      val pRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+      val pFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+      val pFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+      val pRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
+      val pRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
       val corners = arrayOf(pFR, pFL, pRR, pRL)
       var worst: CornerSampleResult? = null
       var maxExcess = 0.002f
       for (c in corners) {
-        val ex = c.rawCompr - maxCompr
+        val ex = c.rawCompr - c.maxCompr
         if (ex > maxExcess) {
           maxExcess = ex
           worst = c
@@ -1194,20 +1369,21 @@ object SimVehicleRigidBody {
       if (worst == null) return@repeat
       val sn = worst.sample.normalSim
       val bodyUp = Vec3f(nextSm.m2, nextSm.m5, nextSm.m8)
+      // SIM.C lines 8270–8275: project remaining compression along surfNormal for full pushback
       val pushDist = maxExcess * dot(sn, bodyUp).coerceIn(0.5f, 1.0f)
       nextWPosY += sn.y * pushDist
       postTileX += (sn.x * pushDist) / tileSizeFt
       postTileZ -= (sn.z * pushDist) / tileSizeFt
 
-      // stackvelocitycancel() — cancel velocity directed into terrain normal on bottomed-out tire
+      // stackvelocitycancel() — immediately cancel inward velocity directed into terrain normal
       val curIvel = xformB2I(nextBvel, nextSm)
       val vn = dot(curIvel, sn)
       if (vn < 0f) {
         val cancelled =
           Vec3f(
-            curIvel.x - sn.x * vn * 1.04f,
-            curIvel.y - sn.y * vn * 1.04f,
-            curIvel.z - sn.z * vn * 1.04f,
+            curIvel.x - sn.x * vn,
+            curIvel.y - sn.y * vn,
+            curIvel.z - sn.z * vn,
           )
         nextBvel = xformI2B(cancelled, nextSm)
         ivel = cancelled
@@ -1253,19 +1429,19 @@ object SimVehicleRigidBody {
       nextR *= 0.92f
     }
 
-    // Final post-reposition corner states for next frame's damping & telemetry
-    var postFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm)
-    var postFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm)
-    var postRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm)
-    var postRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm)
+    // Final post-reposition corner states clamped via axle_repo() for next frame's damping & telemetry
+    var postRawFR = evaluateCornerAt(staticContactFR, cFR.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+    var postRawFL = evaluateCornerAt(staticContactFL, cFL.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+    var postRawRR = evaluateCornerAt(staticContactRR, cRR.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
+    var postRawRL = evaluateCornerAt(staticContactRL, cRL.compr, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
 
     var postTerrainTheta =
-      -atan2((0.5f * (postFR.sample.heightFt + postFL.sample.heightFt) - 0.5f * (postRR.sample.heightFt + postRL.sample.heightFt)).toDouble(), profile.wheelbaseFt.toDouble()).toFloat()
+      -atan2((0.5f * (postRawFR.sample.heightFt + postRawFL.sample.heightFt) - 0.5f * (postRawRR.sample.heightFt + postRawRL.sample.heightFt)).toDouble(), profile.wheelbaseFt.toDouble()).toFloat()
     var postTerrainPhi =
-      atan2((0.5f * (postFR.sample.heightFt + postRR.sample.heightFt) - 0.5f * (postFL.sample.heightFt + postRL.sample.heightFt)).toDouble(), profile.trackWidthFt.toDouble()).toFloat()
+      atan2((0.5f * (postRawFR.sample.heightFt + postRawRR.sample.heightFt) - 0.5f * (postRawFL.sample.heightFt + postRawRL.sample.heightFt)).toDouble(), profile.trackWidthFt.toDouble()).toFloat()
 
     // 17c. SIM.C::positionSet() heliTimer auto-recovery if truck ends up upside-down & stalled on its roof
-    val anyWheelOnGndPost = postFR.onGnd || postFL.onGnd || postRR.onGnd || postRL.onGnd
+    val anyWheelOnGndPost = postRawFR.onGnd || postRawFL.onGnd || postRawRR.onGnd || postRawRL.onGnd
     var nextUpsideDownSec =
       if (nextSm.m5 < 0.15f && !anyWheelOnGndPost && (postBodyScrapeHit || bodyScrapeCount > 0) && mag(nextBvel) < 12f) {
         prev.upsideDownSec + dt
@@ -1283,12 +1459,43 @@ object SimVehicleRigidBody {
       ivel = Vec3f(0f, 0f, 0f)
       nextWPosY = postCenter.heightFt + prev.eqHeightAboveGroundFt + 0.5f
       nextSm = genMatrix(nextTheta, nextPhi, nextPsi)
-      postFR = evaluateCornerAt(staticContactFR, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
-      postFL = evaluateCornerAt(staticContactFL, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
-      postRR = evaluateCornerAt(staticContactRR, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
-      postRL = evaluateCornerAt(staticContactRL, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm)
+      postRawFR = evaluateCornerAt(staticContactFR, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+      postRawFL = evaluateCornerAt(staticContactFL, fStaticSag, postTileX, postTileZ, nextWPosY, nextSm, isFront = true)
+      postRawRR = evaluateCornerAt(staticContactRR, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
+      postRawRL = evaluateCornerAt(staticContactRL, rStaticSag, postTileX, postTileZ, nextWPosY, nextSm, isFront = false)
       nextUpsideDownSec = 0f
     }
+
+    val postFrontAxle =
+      applyAxleGeometry(
+        r = postRawFR,
+        l = postRawFL,
+        staticAxleY = fStaticAxleY,
+        maxComp = fMaxCompr,
+        maxAngleRad = profile.frontMaxAngleRad,
+        rSpringArm = profile.frontRightSpringArm,
+        lSpringArm = profile.frontLeftSpringArm,
+        rPrevCompr = cFR.compr,
+        lPrevCompr = cFL.compr,
+        prevAngleRad = frontAxle.angleRad,
+      )
+    val postRearAxle =
+      applyAxleGeometry(
+        r = postRawRR,
+        l = postRawRL,
+        staticAxleY = rStaticAxleY,
+        maxComp = rMaxCompr,
+        maxAngleRad = profile.rearMaxAngleRad,
+        rSpringArm = profile.rearRightSpringArm,
+        lSpringArm = profile.rearLeftSpringArm,
+        rPrevCompr = cRR.compr,
+        lPrevCompr = cRL.compr,
+        prevAngleRad = rearAxle.angleRad,
+      )
+    val postFR = postFrontAxle.right
+    val postFL = postFrontAxle.left
+    val postRR = postRearAxle.right
+    val postRL = postRearAxle.left
 
     val finalIvel = xformB2I(nextBvel, nextSm)
     val dTileX = postTileX - tileX
@@ -1407,6 +1614,10 @@ object SimVehicleRigidBody {
         eqHeightAboveGroundFt = prev.eqHeightAboveGroundFt,
         terrainTheta = postTerrainTheta,
         terrainPhi = postTerrainPhi,
+        frontAxleAngleRad = postFrontAxle.angleRad,
+        rearAxleAngleRad = postRearAxle.angleRad,
+        frontAxleBposY = postFrontAxle.bposY,
+        rearAxleBposY = postRearAxle.bposY,
         upsideDownSec = nextUpsideDownSec,
       )
 

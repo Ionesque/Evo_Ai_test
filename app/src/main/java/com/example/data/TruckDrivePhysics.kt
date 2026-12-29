@@ -9,6 +9,7 @@ import com.example.model.TerrainSurfaceMode
 import com.example.model.TrackCollisionBox
 import com.example.model.TrackTerrainData
 import com.example.model.TransferCaseType
+import com.example.model.Vec3
 import com.example.model.WeatherType
 import com.example.render.EndlessTerrainBuilder
 import com.example.render.TerrainSplineProcessor
@@ -38,6 +39,27 @@ data class TruckPhysicsProfile(
   val tireCorneringGrip: Float,
   val springRateAvg: Float,
   val maxCompressionFt: Float,
+  val frontMaxCompressionFt: Float = 1.25f,
+  val rearMaxCompressionFt: Float = 1.25f,
+  val frontMaxAngleRad: Float = 0.50f,
+  val rearMaxAngleRad: Float = 0.50f,
+  val frontRightSpringArm: Float = 5.0f,
+  val frontLeftSpringArm: Float = -5.0f,
+  val rearRightSpringArm: Float = 5.0f,
+  val rearLeftSpringArm: Float = -5.0f,
+  val frontRightTireCF: Float = 1.75f,
+  val frontLeftTireCF: Float = 1.75f,
+  val rearRightTireCF: Float = 1.75f,
+  val rearLeftTireCF: Float = 1.75f,
+  val frontAxleBias: Float = 1.0f,
+  val rearAxleBias: Float = 1.0f,
+  val drivetrainPctLoss: Float = 0.0f,
+  val engineFrictionCf: Float = 0.0f,
+  val redlineTimer: Float = 30.0f,
+  val fuelWeightLbs: Float = 0.0f,
+  val tireWidthFt: Float = SimVehicleDefaults.TIRE_WIDTH_FT,
+  val brakeBalance: Float = SimVehicleDefaults.BRAKE_BALANCE,
+  val collisionPoints: List<Vec3> = emptyList(),
   val frontSuspType: SuspensionType = SuspensionType.INDEPENDENT,
   val rearSuspType: SuspensionType = SuspensionType.LIVE_AXLE,
   val reverseGearRatio: Float,
@@ -68,7 +90,11 @@ data class TruckPhysicsProfile(
   val ixx: Float = SimVehicleDefaults.IXX,
   val iyy: Float = SimVehicleDefaults.IYY,
   val izz: Float = SimVehicleDefaults.IZZ,
+  val frontAxleStaticYFt: Float = -0.70f,
+  val rearAxleStaticYFt: Float = -0.70f,
+  val cgOffsetXFt: Float = 0f,
   val cgOffsetYFt: Float = SimVehicleDefaults.CG_OFFSET_Y_FT,
+  val cgOffsetZFt: Float = 0f,
   val refAreaSideSqFt: Float = SimVehicleDefaults.REF_AREA_SIDE_SQFT,
   val refAreaPlanformSqFt: Float = SimVehicleDefaults.REF_AREA_PLANFORM_SQFT,
   val refAreaFrontalSqFt: Float = SimVehicleDefaults.REF_AREA_FRONTAL_SQFT,
@@ -80,6 +106,15 @@ data class TruckPhysicsProfile(
 ) {
   companion object {
     private val DEFAULT_FORWARD_GEARS = listOf(3.58f, 2.08f, 1.36f, 1.00f, 0.81f)
+    private const val EVO_DEFAULT_AXLE_Y_FT = -0.70f
+    private const val EVO_DEFAULT_TIRE_RADIUS_FT = 1.375f
+    private val TIRE_INCH_REGEX = Regex("(?:^|\\D)(2\\d|3\\d|4[0-6])(?:Tire|x\\d)", RegexOption.IGNORE_CASE)
+
+    private fun parseTireRadiusFromPartName(name: String): Float? {
+      val m = TIRE_INCH_REGEX.find(name) ?: return null
+      val diaIn = m.groupValues[1].toFloatOrNull() ?: return null
+      return (diaIn / 24.0f).takeIf { it in 0.9f..2.2f }
+    }
 
     fun fromSpec(
       spec: EvoTruckSpec?,
@@ -107,23 +142,33 @@ data class TruckPhysicsProfile(
       val trackW = ((spec.frontTrackFt + spec.rearTrackFt) * 0.5f).coerceIn(3.5f, 10.0f)
 
       val modelTireRadius =
-        assembly?.model?.subMeshes
-          ?.firstOrNull { it.name.contains("tire", ignoreCase = true) && it.vertices.isNotEmpty() }
-          ?.let { tireMesh ->
-            var minY = Float.POSITIVE_INFINITY
-            var maxY = Float.NEGATIVE_INFINITY
-            var minZ = Float.POSITIVE_INFINITY
-            var maxZ = Float.NEGATIVE_INFINITY
-            for (v in tireMesh.vertices) {
-              if (v.y < minY) minY = v.y
-              if (v.y > maxY) maxY = v.y
-              if (v.z < minZ) minZ = v.z
-              if (v.z > maxZ) maxZ = v.z
+        assembly?.resolvedTireRadiusFt
+          ?: assembly?.model?.subMeshes
+            ?.firstOrNull {
+              (it.name.contains("tire", ignoreCase = true) ||
+                it.name.contains("Front Right", ignoreCase = true) ||
+                it.name.contains("Rear Right", ignoreCase = true)) &&
+                it.vertices.isNotEmpty()
             }
-            val dia = max(maxY - minY, maxZ - minZ)
-            if (dia in 1.2f..7.5f) dia * 0.5f else null
-          }
-      val tireRadius = (modelTireRadius ?: SimVehicleDefaults.TIRE_RADIUS_FT).coerceIn(0.8f, 3.8f)
+            ?.let { tireMesh ->
+              var minY = Float.POSITIVE_INFINITY
+              var maxY = Float.NEGATIVE_INFINITY
+              var minZ = Float.POSITIVE_INFINITY
+              var maxZ = Float.NEGATIVE_INFINITY
+              for (v in tireMesh.vertices) {
+                if (v.y < minY) minY = v.y
+                if (v.y > maxY) maxY = v.y
+                if (v.z < minZ) minZ = v.z
+                if (v.z > maxZ) maxZ = v.z
+              }
+              val dia = max(maxY - minY, maxZ - minZ)
+              if (dia in 1.2f..7.5f) dia * 0.5f else null
+            }
+      val partTireRadius =
+        assembly?.partsResolution?.activeTireModelOverride?.let { parseTireRadiusFromPartName(it) }
+          ?: spec.stockParts.firstNotNullOfOrNull { parseTireRadiusFromPartName(it) }
+      val tireRadius =
+        (modelTireRadius ?: partTireRadius ?: EVO_DEFAULT_TIRE_RADIUS_FT).coerceIn(0.8f, 3.8f)
 
       val negGear = spec.gearRatios.firstOrNull { it < -0.1f }?.let { abs(it) }
       val revRatio = (negGear ?: 3.55f).coerceIn(1.5f, 8.0f)
@@ -135,8 +180,8 @@ data class TruckPhysicsProfile(
       val hasLowRange = spec.lowRangeRatio > 1.05f
       val lowRange = if (hasLowRange) spec.lowRangeRatio.coerceIn(1.25f, 4.0f) else 1.0f
       val redline = spec.redlineRpm.coerceIn(3500f, 9500f)
-      val upshift = spec.upshiftRpm.coerceIn(2800f, redline * 0.96f)
-      val downshift = spec.downshiftRpm.coerceIn(1100f, upshift * 0.72f)
+      val upshift = spec.upshiftRpm.coerceIn(1800f, redline * 0.98f)
+      val downshift = spec.downshiftRpm.coerceIn(900f, upshift * 0.85f)
       val is4wd = spec.transferCaseType.supportsFourWheelDrive && spec.driveTypeCode != 0
       val driveLabel =
         when (spec.transferCaseType) {
@@ -151,6 +196,10 @@ data class TruckPhysicsProfile(
       val grip = spec.tireCorneringGrip.coerceIn(0.6f, 3.8f)
       val springAvg = ((spec.frontSpringRate + spec.rearSpringRate) * 0.5f).coerceIn(250f, 3500f)
       val maxComp = spec.maxCompressionFt.coerceIn(0.35f, 3.0f)
+      val fMaxComp = spec.frontMaxCompressionFt.coerceIn(0.35f, 3.0f)
+      val rMaxComp = spec.rearMaxCompressionFt.coerceIn(0.35f, 3.0f)
+      val fMaxAngle = spec.frontMaxAngleRad.coerceIn(0.05f, 1.25f)
+      val rMaxAngle = spec.rearMaxAngleRad.coerceIn(0.05f, 1.25f)
       val fSusp = assembly?.activeFrontSuspType ?: spec.frontSuspType
       val rSusp = assembly?.activeRearSuspType ?: spec.rearSuspType
 
@@ -171,6 +220,23 @@ data class TruckPhysicsProfile(
       val fTorqPct = (spec.frontTorquePct / fTorqSum).coerceIn(0f, 1f)
       val rTorqPct = 1f - fTorqPct
 
+      val frontMounts = spec.wheelMounts.filter { it.label.contains("Front", ignoreCase = true) }
+      val rearMounts = spec.wheelMounts.filter { it.label.contains("Rear", ignoreCase = true) }
+      val frontAxleStaticY =
+        (frontMounts.takeIf { it.isNotEmpty() }?.map { it.y }?.average()?.toFloat() ?: EVO_DEFAULT_AXLE_Y_FT)
+          .coerceIn(-4.2f, 0.2f)
+      val rearAxleStaticY =
+        (rearMounts.takeIf { it.isNotEmpty() }?.map { it.y }?.average()?.toFloat() ?: EVO_DEFAULT_AXLE_Y_FT)
+          .coerceIn(-4.2f, 0.2f)
+      val avgAxleStaticY = 0.5f * (frontAxleStaticY + rearAxleStaticY)
+      val fuelWt = spec.fuelWeightLbs.coerceAtLeast(0f)
+      val totalEstWeight = weight + fuelWt + SimVehicleDefaults.FRONT_AXLE_WEIGHT_LBS + SimVehicleDefaults.REAR_AXLE_WEIGHT_LBS
+      val avgStaticSag =
+        ((totalEstWeight * 0.25f) / (0.5f * (fSpring + rSpring))).coerceIn(0.25f, min(fMaxComp, rMaxComp))
+      // VEHICLE.CPP::setSprings() line 1461: cgoffset.y = faxle.rtire.static_bpos.y + compression + cgModifier.y + 0.25f
+      val resolvedCgOffsetY =
+        (avgAxleStaticY + avgStaticSag + spec.cgModifier.y + 0.25f).coerceIn(avgAxleStaticY + 0.15f, 2.5f)
+
       return TruckPhysicsProfile(
         truckName = spec.name.ifBlank { "Truck" },
         horsepower = hp,
@@ -187,6 +253,26 @@ data class TruckPhysicsProfile(
         tireCorneringGrip = grip,
         springRateAvg = springAvg,
         maxCompressionFt = maxComp,
+        frontMaxCompressionFt = fMaxComp,
+        rearMaxCompressionFt = rMaxComp,
+        frontMaxAngleRad = fMaxAngle,
+        rearMaxAngleRad = rMaxAngle,
+        frontRightSpringArm = spec.frontRightSpringArm,
+        frontLeftSpringArm = spec.frontLeftSpringArm,
+        rearRightSpringArm = spec.rearRightSpringArm,
+        rearLeftSpringArm = spec.rearLeftSpringArm,
+        frontRightTireCF = spec.frontRightTireCF.coerceIn(0.4f, 4.0f),
+        frontLeftTireCF = spec.frontLeftTireCF.coerceIn(0.4f, 4.0f),
+        rearRightTireCF = spec.rearRightTireCF.coerceIn(0.4f, 4.0f),
+        rearLeftTireCF = spec.rearLeftTireCF.coerceIn(0.4f, 4.0f),
+        frontAxleBias = spec.frontAxleBias.coerceIn(0.25f, 2.5f),
+        rearAxleBias = spec.rearAxleBias.coerceIn(0.25f, 2.5f),
+        drivetrainPctLoss = spec.drivetrainPctLoss.coerceIn(0f, 0.85f),
+        engineFrictionCf = spec.engineFrictionCf.coerceAtLeast(0f),
+        redlineTimer = spec.redlineTimer.coerceAtLeast(0f),
+        fuelWeightLbs = fuelWt,
+        brakeBalance = spec.brakeBalance.coerceIn(0f, 1f),
+        collisionPoints = spec.collisionPoints,
         frontSuspType = fSusp,
         rearSuspType = rSusp,
         reverseGearRatio = revRatio,
@@ -213,18 +299,22 @@ data class TruckPhysicsProfile(
         rearAxleWeightLbs = SimVehicleDefaults.REAR_AXLE_WEIGHT_LBS,
         frontTorquePct = fTorqPct,
         rearTorquePct = rTorqPct,
-        ixx = SimVehicleDefaults.IXX * weightScale,
-        iyy = SimVehicleDefaults.IYY * weightScale,
-        izz = SimVehicleDefaults.IZZ * weightScale,
-        cgOffsetYFt = SimVehicleDefaults.CG_OFFSET_Y_FT,
-        refAreaSideSqFt = SimVehicleDefaults.REF_AREA_SIDE_SQFT,
-        refAreaPlanformSqFt = SimVehicleDefaults.REF_AREA_PLANFORM_SQFT,
-        refAreaFrontalSqFt = SimVehicleDefaults.REF_AREA_FRONTAL_SQFT,
-        cl = SimVehicleDefaults.CL,
-        cy = SimVehicleDefaults.CY,
-        clp = SimVehicleDefaults.CLP,
-        cmq = SimVehicleDefaults.CMQ,
-        cnr = SimVehicleDefaults.CNR,
+        ixx = if (spec.ixx > 100f) spec.ixx else SimVehicleDefaults.IXX * weightScale,
+        iyy = if (spec.iyy > 100f) spec.iyy else SimVehicleDefaults.IYY * weightScale,
+        izz = if (spec.izz > 100f) spec.izz else SimVehicleDefaults.IZZ * weightScale,
+        frontAxleStaticYFt = frontAxleStaticY,
+        rearAxleStaticYFt = rearAxleStaticY,
+        cgOffsetXFt = spec.cgModifier.x,
+        cgOffsetYFt = resolvedCgOffsetY,
+        cgOffsetZFt = spec.cgModifier.z,
+        refAreaSideSqFt = spec.refAreaSideSqFt.coerceIn(30f, 400f),
+        refAreaPlanformSqFt = spec.refAreaPlanformSqFt.coerceIn(40f, 500f),
+        refAreaFrontalSqFt = spec.refAreaFrontalSqFt.coerceIn(20f, 250f),
+        cl = spec.liftCoeffCL.coerceIn(0.01f, 5.0f),
+        cy = spec.sideForceCoeffCY.coerceIn(0.5f, 15.0f),
+        clp = spec.clp.coerceIn(-2.0f, -0.05f),
+        cmq = spec.cmq.coerceIn(-2.0f, -0.05f),
+        cnr = spec.cnr.coerceIn(-2.0f, -0.05f),
       )
     }
   }
@@ -697,8 +787,9 @@ object TruckDrivePhysics {
     val allAirborne =
       !body.fRtire.onGnd && !body.fLtire.onGnd && !body.rRtire.onGnd && !body.rLtire.onGnd
     // Anchor visual offset to postAttitude.hCenterFt (matching EvoGlViewport.centerGroundWorldY)
+    val maxPhysicalCompr = max(profile.frontMaxCompressionFt, profile.rearMaxCompressionFt)
     var relVertPosFt = (body.wPosY - (postAttitude.hCenterFt + body.eqHeightAboveGroundFt))
-      .coerceIn(-(profile.maxCompressionFt * 1.25f + 2.0f), 120f)
+      .coerceIn(-(maxPhysicalCompr + 0.5f), 120f)
     val airborne = allAirborne && (body.wPosY - (postAttitude.centerHeightFt + body.eqHeightAboveGroundFt)) > 0.12f
 
     // Heading directly from SIM.C Euler psi (clockwise right)
@@ -737,18 +828,20 @@ object TruckDrivePhysics {
     val planeRl = -halfWb * sinPitch + halfTw * sinRoll * cosPitch
     val planeRr = -halfWb * sinPitch - halfTw * sinRoll * cosPitch
 
-    val maxBumpModel = (profile.maxCompressionFt * 0.95f * verticalScaleRatio).coerceIn(1.1f, 2.4f)
-    val maxDroopModel = (profile.maxCompressionFt * 0.95f * verticalScaleRatio).coerceIn(1.0f, 2.2f)
+    val frontMaxBumpModel = (profile.frontMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
+    val rearMaxBumpModel = (profile.rearMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
+    val frontMaxDroopModel = (profile.frontMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
+    val rearMaxDroopModel = (profile.rearMaxCompressionFt * verticalScaleRatio).coerceIn(0.5f, 3.0f)
 
     var rawFl: Float
     var rawFr: Float
     var rawRl: Float
     var rawRr: Float
     if (airborne) {
-      rawFl = -maxDroopModel
-      rawFr = -maxDroopModel
-      rawRl = -maxDroopModel
-      rawRr = -maxDroopModel
+      rawFl = -frontMaxDroopModel
+      rawFr = -frontMaxDroopModel
+      rawRl = -rearMaxDroopModel
+      rawRr = -rearMaxDroopModel
     } else {
       val chassisBaseFt = postAttitude.hCenterFt + relVertPosFt
       rawFl = ((postAttitude.hFlFt - chassisBaseFt) * verticalScaleRatio - planeFl) / vertCos
@@ -756,14 +849,17 @@ object TruckDrivePhysics {
       rawRl = ((postAttitude.hRlFt - chassisBaseFt) * verticalScaleRatio - planeRl) / vertCos
       rawRr = ((postAttitude.hRrFt - chassisBaseFt) * verticalScaleRatio - planeRr) / vertCos
       // If any corner still wants more upward travel than wheel-well maxBumpModel, raise chassis base so tires never clip terrain
-      val maxRaw = max(max(rawFl, rawFr), max(rawRl, rawRr))
-      if (maxRaw > maxBumpModel) {
-        val excessModel = maxRaw - maxBumpModel
-        relVertPosFt += (excessModel * vertCos) / verticalScaleRatio
-        rawFl -= excessModel
-        rawFr -= excessModel
-        rawRl -= excessModel
-        rawRr -= excessModel
+      val maxFrontRaw = max(rawFl, rawFr)
+      val maxRearRaw = max(rawRl, rawRr)
+      val excessFront = max(0f, maxFrontRaw - frontMaxBumpModel)
+      val excessRear = max(0f, maxRearRaw - rearMaxBumpModel)
+      val maxExcess = max(excessFront, excessRear)
+      if (maxExcess > 0f) {
+        relVertPosFt += (maxExcess * vertCos) / verticalScaleRatio
+        rawFl -= maxExcess
+        rawFr -= maxExcess
+        rawRl -= maxExcess
+        rawRr -= maxExcess
       }
     }
 
@@ -777,8 +873,9 @@ object TruckDrivePhysics {
         prevHeave = state.frontAxleHeaveModel,
         prevRollDeg = state.frontAxleRollDeg,
         halfTrackFt = halfTw,
-        maxBump = maxBumpModel,
-        maxDroop = maxDroopModel,
+        maxBump = frontMaxBumpModel,
+        maxDroop = frontMaxDroopModel,
+        maxAngleRad = profile.frontMaxAngleRad,
         dt = dt,
       )
     val rearArticulation =
@@ -791,8 +888,9 @@ object TruckDrivePhysics {
         prevHeave = state.rearAxleHeaveModel,
         prevRollDeg = state.rearAxleRollDeg,
         halfTrackFt = halfTw,
-        maxBump = maxBumpModel,
-        maxDroop = maxDroopModel,
+        maxBump = rearMaxBumpModel,
+        maxDroop = rearMaxDroopModel,
+        maxAngleRad = profile.rearMaxAngleRad,
         dt = dt,
       )
 
@@ -873,14 +971,14 @@ object TruckDrivePhysics {
       bodyAccY = body.bacc.y.coerceIn(-1000f, 1000f),
       bodyAccZ = body.bacc.z.coerceIn(-1000f, 1000f),
       turboBoost = stepRes.turboBoost,
-      onGroundFL = body.fRtire.onGnd,
-      onGroundFR = body.fLtire.onGnd,
-      onGroundRL = body.rRtire.onGnd,
-      onGroundRR = body.rLtire.onGnd,
-      compFL = body.fRtire.compression,
-      compFR = body.fLtire.compression,
-      compRL = body.rRtire.compression,
-      compRR = body.rLtire.compression,
+      onGroundFL = body.fLtire.onGnd,
+      onGroundFR = body.fRtire.onGnd,
+      onGroundRL = body.rLtire.onGnd,
+      onGroundRR = body.rRtire.onGnd,
+      compFL = body.fLtire.compression,
+      compFR = body.fRtire.compression,
+      compRL = body.rLtire.compression,
+      compRR = body.rRtire.compression,
       groundType = stepRes.centerGroundSample.groundType,
       groundActions = stepRes.centerGroundSample.actionFlags,
       antenna = nextAntenna,
@@ -912,11 +1010,13 @@ object TruckDrivePhysics {
     halfTrackFt: Float,
     maxBump: Float,
     maxDroop: Float,
+    maxAngleRad: Float,
     dt: Float,
   ): AxleArticulation {
     val suspBlend = (18f * dt).coerceIn(0.18f, 1f)
     val clampedLeft = rawLeft.coerceIn(-maxDroop, maxBump)
     val clampedRight = rawRight.coerceIn(-maxDroop, maxBump)
+    val maxAxleRollDeg = (maxAngleRad * SimMath.RAD_TO_DEG).coerceIn(5f, MAX_LIVE_AXLE_ROLL_DEG)
 
     return when (suspType) {
       SuspensionType.INDEPENDENT -> {
@@ -934,7 +1034,7 @@ object TruckDrivePhysics {
         val targetHeave = (0.5f * (clampedLeft + clampedRight)).coerceIn(-maxDroop, maxBump)
         val rawRollDeg =
           Math.toDegrees(atan2((clampedRight - clampedLeft).toDouble(), (2f * halfTrackFt).toDouble())).toFloat()
-        val targetRollDeg = rawRollDeg.coerceIn(-MAX_LIVE_AXLE_ROLL_DEG, MAX_LIVE_AXLE_ROLL_DEG)
+        val targetRollDeg = rawRollDeg.coerceIn(-maxAxleRollDeg, maxAxleRollDeg)
 
         val nextHeave = prevHeave + (targetHeave - prevHeave) * suspBlend
         val nextRollDeg = prevRollDeg + (targetRollDeg - prevRollDeg) * suspBlend
