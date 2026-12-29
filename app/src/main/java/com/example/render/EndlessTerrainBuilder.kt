@@ -59,7 +59,8 @@ object EndlessTerrainBuilder {
 
   /** World-unit scaling so an 80-tile radius window fits comfortably in the GL camera frustum. */
   const val TILE_WORLD_SIZE = 0.09f
-  const val HEIGHT_WORLD_SCALE = 0.0065f
+  /** Exact 1:1 isotropic vertical scale matching GROUND.CPP (fGroundXZ = 32 ft, fGroundY = 1/32 ft). */
+  const val HEIGHT_WORLD_SCALE = TILE_WORLD_SIZE / 32.0f
 
   /** Lower the full unculled distant mesh below the detail mesh to prevent clipping and Z-fighting. */
   const val DISTANT_WORLD_Y_OFFSET = -0.032f

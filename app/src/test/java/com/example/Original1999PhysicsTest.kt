@@ -139,6 +139,65 @@ class Original1999PhysicsTest {
   }
 
   @Test
+  fun groundCpp_eightBitRawAndIsotropicObjectGrounding() {
+    // 1. 8-bit RAW heightmap must scale byte * 2.0 ft (GROUND.CPP::load() line 1730: f.getChar() * 2 * ALT_SCALE)
+    val grid = 16
+    val raw8 = ByteArray(grid * grid) { 100.toByte() }
+    raw8[0] = 0.toByte()
+    raw8[1] = 255.toByte()
+    val terrain8 = EvoSitTrackParser.buildTerrainData(raw8, null, null, null, sitVersion = 2)
+    assertNotNull(terrain8)
+    assertEquals(0f, terrain8!!.heightAt(0, 0), 1e-4f)
+    assertEquals(510f, terrain8.heightAt(1, 0), 1e-4f)
+    assertEquals(200f, terrain8.heightAt(2, 0), 1e-4f)
+
+    // 2. Vertical world scale must match horizontal scale (1 ft = TILE_WORLD_SIZE / 32) so centered props sit flush
+    val expectedScale = com.example.render.EndlessTerrainBuilder.TILE_WORLD_SIZE / 32.0f
+    assertEquals(expectedScale, com.example.render.EndlessTerrainBuilder.HEIGHT_WORLD_SCALE, 1e-6f)
+
+    val groundFt = 100f
+    val halfHeightFt = 10f
+    val box =
+      com.example.model.TrackCollisionBox(
+        index = 1,
+        x = 8f * 32f,
+        y = groundFt + halfHeightFt,
+        z = 8f * 32f,
+        lengthFt = 8f,
+        widthFt = 8f,
+        heightFt = halfHeightFt * 2f,
+        yawDeg = 0f,
+        pitchDeg = 0f,
+        rollDeg = 0f,
+        boxType = 0,
+        flags = 0,
+      )
+    val flatHeights = FloatArray(grid * grid) { groundFt }
+    val track =
+      makeSyntheticTrack(gridSize = grid).copy(
+        heights = flatHeights,
+        terrainData = terrain8.copy(heightMapFt = flatHeights, minHeightFt = groundFt, maxHeightFt = groundFt),
+        collisionBoxes = listOf(box),
+      )
+    val geom =
+      com.example.render.TrackOverlayBuilders.buildCollisionBoxGeometry(
+        track = track,
+        centerX = 8f,
+        centerZ = 8f,
+        renderRadius = 16,
+        refHeightFt = groundFt,
+      )
+    var minY = Float.POSITIVE_INFINITY
+    var i = 1
+    while (i < geom.triFloats.size) {
+      val vy = geom.triFloats[i]
+      if (vy < minY) minY = vy
+      i += com.example.render.TrackOverlayBuilders.FLOATS_PER_VERTEX
+    }
+    assertEquals("Collision box bottom must rest flush on terrain (y=0)", 0f, minY, 1e-5f)
+  }
+
+  @Test
   fun groundCpp_subTileParityAndNormalHeightMatch() {
     val track = makeSyntheticTrack(gridSize = 16, waterHeightFt = 12f)
     val terrain = track.terrainData!!

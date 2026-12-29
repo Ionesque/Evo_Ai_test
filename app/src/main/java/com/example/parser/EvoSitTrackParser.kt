@@ -479,7 +479,8 @@ object EvoSitTrackParser {
       gridSize = side8
       heightMapFt = FloatArray(gridSize * gridSize)
       for (i in heightMapFt.indices) {
-        val hFt = (rawBytes[i].toInt() and 0xFF).toFloat()
+        // GROUND.CPP::load() line 1730: groundArrayY0(z,x) = f.getChar() * 2 * ALT_SCALE -> byte * 2.0 ft
+        val hFt = (rawBytes[i].toInt() and 0xFF) * 2.0f
         heightMapFt[i] = hFt
         if (hFt < minH) minH = hFt
         if (hFt > maxH) maxH = hFt
